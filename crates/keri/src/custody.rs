@@ -409,7 +409,7 @@ impl KeySets {
 #[derive(Debug)]
 enum Custody {
     Fresh,
-    Incepted(KeySets),
+    Incepted { sets: KeySets },
 }
 
 /// Deterministic salt-derived custody over stretched key sets.
@@ -446,7 +446,7 @@ impl Custodian for SaltyCustodian {
     type Error = CustodyError;
 
     fn incept(&mut self, spec: KeySpec) -> Result<KeyCommitment, CustodyError> {
-        if matches!(self.custody, Custody::Incepted(_)) {
+        if matches!(self.custody, Custody::Incepted { .. }) {
             return Err(CustodyError::AlreadyIncepted);
         }
         if spec.count == 0 {
@@ -468,13 +468,13 @@ impl Custodian for SaltyCustodian {
             },
         )?;
         let commitment = KeySets::commitment(&sets.current, spec.transferability, &sets.next)?;
-        self.custody = Custody::Incepted(sets);
+        self.custody = Custody::Incepted { sets };
         Ok(commitment)
     }
 
     fn rotate(&mut self, spec: KeySpec) -> Result<KeyCommitment, CustodyError> {
         let Self { stretcher, custody } = self;
-        let Custody::Incepted(sets) = custody else {
+        let Custody::Incepted { sets } = custody else {
             return Err(CustodyError::NotIncepted);
         };
         let held = sets.coordinates;
@@ -506,7 +506,7 @@ impl Custodian for SaltyCustodian {
         ser: &[u8],
         indices: Option<&[u32]>,
     ) -> Result<Vec<Siger<'static>>, CustodyError> {
-        let Custody::Incepted(sets) = &self.custody else {
+        let Custody::Incepted { sets } = &self.custody else {
             return Err(CustodyError::NotIncepted);
         };
         match indices {
@@ -560,7 +560,7 @@ impl SaltyCustodian {
             pidx: self.stretcher.pidx,
             phase: match &self.custody {
                 Custody::Fresh => CustodyPhase::Fresh,
-                Custody::Incepted(sets) => CustodyPhase::Incepted {
+                Custody::Incepted { sets } => CustodyPhase::Incepted {
                     coordinates: sets.coordinates,
                 },
             },
@@ -585,9 +585,9 @@ impl SaltyCustodian {
         };
         let custody = match params.phase {
             CustodyPhase::Fresh => Custody::Fresh,
-            CustodyPhase::Incepted { coordinates } => {
-                Custody::Incepted(KeySets::stretch(&stretcher, coordinates)?)
-            }
+            CustodyPhase::Incepted { coordinates } => Custody::Incepted {
+                sets: KeySets::stretch(&stretcher, coordinates)?,
+            },
         };
         Ok(Self { stretcher, custody })
     }

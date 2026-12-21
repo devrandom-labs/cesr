@@ -134,9 +134,15 @@ pub enum AttachmentRegion {
     /// The body is followed by no attachment group.
     Absent,
     /// qb64 text-domain groups.
-    Text(FrameSpan),
+    Text {
+        /// Where the groups sit in the frame.
+        span: FrameSpan,
+    },
     /// qb2 binary-domain groups.
-    Binary(FrameSpan),
+    Binary {
+        /// Where the groups sit in the frame.
+        span: FrameSpan,
+    },
 }
 
 impl AttachmentRegion {
@@ -145,7 +151,7 @@ impl AttachmentRegion {
     pub const fn span(self) -> Option<FrameSpan> {
         match self {
             Self::Absent => None,
-            Self::Text(span) | Self::Binary(span) => Some(span),
+            Self::Text { span } | Self::Binary { span } => Some(span),
         }
     }
 }
@@ -173,8 +179,8 @@ impl DecodedEvent {
         };
         let text: Cow<'_, [u8]> = match attachments {
             AttachmentRegion::Absent => return Ok(decoded),
-            AttachmentRegion::Text(span) => Cow::Borrowed(span.slice(raw)),
-            AttachmentRegion::Binary(span) => {
+            AttachmentRegion::Text { span } => Cow::Borrowed(span.slice(raw)),
+            AttachmentRegion::Binary { span } => {
                 let mut text = Vec::new();
                 Qb2(span.slice(raw)).encode_into(&mut text)?;
                 Cow::Owned(text)
@@ -255,8 +261,12 @@ impl ParsedCesrFrame {
         let attachment_span = FrameSpan::within(offsets.attachments(), raw.len())?;
         let attachments = match offsets.attachment_domain() {
             None => AttachmentRegion::Absent,
-            Some(FrameDomain::Text) => AttachmentRegion::Text(attachment_span),
-            Some(FrameDomain::Binary) => AttachmentRegion::Binary(attachment_span),
+            Some(FrameDomain::Text) => AttachmentRegion::Text {
+                span: attachment_span,
+            },
+            Some(FrameDomain::Binary) => AttachmentRegion::Binary {
+                span: attachment_span,
+            },
         };
         let body_bytes = body.slice(&raw);
         if let Some(&first) = body_bytes.first()

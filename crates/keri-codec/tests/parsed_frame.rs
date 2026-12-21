@@ -201,8 +201,8 @@ fn assert_frame(
     let raw_len = u32::try_from(parsed.raw().len()).unwrap();
     let span = parsed.attachments().span().unwrap();
     let expected = match domain {
-        Domain::Text => AttachmentRegion::Text(span),
-        Domain::Binary => AttachmentRegion::Binary(span),
+        Domain::Text => AttachmentRegion::Text { span },
+        Domain::Binary => AttachmentRegion::Binary { span },
     };
     assert_eq!(parsed.attachments(), expected);
     assert_eq!(span.offset(), body.len());
@@ -313,7 +313,10 @@ fn keripy_fixture_transcoded_to_binary_parses_to_the_same_frame() -> Fallible<()
     let mut binary = text.body().to_vec();
     Qb64(text.attachment_bytes()).decode_into(&mut binary)?;
     let parsed = ParsedCesrFrame::parse(Bytes::from(binary), limits())?;
-    assert!(matches!(parsed.attachments(), AttachmentRegion::Binary(_)));
+    assert!(matches!(
+        parsed.attachments(),
+        AttachmentRegion::Binary { .. }
+    ));
     assert_eq!(parsed.event(), text.event());
     assert_eq!(parsed.body(), text.body());
     assert_eq!(parsed.controller_sigs(), text.controller_sigs());
@@ -592,7 +595,7 @@ fn agrees_with_event_message(wire: &[u8]) -> Result<(), TestCaseError> {
     let borrowed = EventMessage::parse(wire, common::message_limits());
     let owned_text = owned
         .as_ref()
-        .is_ok_and(|p| !matches!(p.attachments(), AttachmentRegion::Binary(_)));
+        .is_ok_and(|p| !matches!(p.attachments(), AttachmentRegion::Binary { .. }));
     let borrowed_whole = borrowed.as_ref().is_ok_and(|(_, rest)| rest.is_empty());
     match (owned, borrowed) {
         (Ok(parsed), Ok((message, rest))) if owned_text || borrowed_whole => {
