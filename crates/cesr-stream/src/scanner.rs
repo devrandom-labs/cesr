@@ -30,7 +30,7 @@ use thiserror::Error as ThisError;
 
 use crate::cold::ColdCode;
 use crate::error::{LimitKind, ParseError, SpanKind};
-use crate::framing::FrameLimits;
+use crate::framing::{EnclosureScan, FrameLimits};
 use crate::group::GroupFrameCursor;
 use crate::message::JsonVersionHead;
 
@@ -55,9 +55,11 @@ pub struct FrameWorkLimits {
     /// attachment envelope.
     pub max_attachment_groups: u16,
     /// Maximum signatures declared across one frame, including those inside
-    /// attachment envelopes.
+    /// attachment envelopes, body enclosures and pathed-material (`-L`)
+    /// payloads.
     pub max_signatures: u16,
-    /// Maximum attachment-envelope nesting depth (the outer envelope is one).
+    /// Maximum nesting depth of attachment envelopes, body enclosures and
+    /// `-L` payloads (the outermost is one).
     pub max_nesting_depth: u8,
 }
 
@@ -109,6 +111,31 @@ pub enum FrameDomain {
     Binary,
 }
 
+impl FrameDomain {
+    /// The domain of the attachment group a byte opens, or `None` when the
+    /// byte cannot open one. Every counter's first sextet is `-`: the text
+    /// character itself, or a binary lead byte in `0xF8..=0xFB`.
+    const fn of_counter_lead(byte: u8) -> Option<Self> {
+        match byte {
+            b'-' => Some(Self::Text),
+            0xf8..=0xfb => Some(Self::Binary),
+            _ => None,
+        }
+    }
+}
+
+/// What a frame's attachment groups carry, which decides the domains they
+/// can be re-encoded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttachmentContent {
+    /// CESR counters and primitives only: re-encodable in either domain.
+    Primitives,
+    /// At least one body-enclosing group (`-T` generic or `-U`
+    /// body-with-attachment). Its enclosed serialized bodies are native
+    /// bytes that only the text domain frames, so the frame stays text.
+    BodyEnclosures,
+}
+
 /// The validated layout of one frame, relative to the start of the buffer
 /// passed to the scan that produced it.
 ///
@@ -119,6 +146,7 @@ pub struct RawFrameOffsets {
     body: Option<Range<usize>>,
     attachments: Range<usize>,
     attachment_domain: Option<FrameDomain>,
+    content: AttachmentContent,
 }
 
 impl RawFrameOffsets {
@@ -138,6 +166,12 @@ impl RawFrameOffsets {
     #[must_use]
     pub const fn attachment_domain(&self) -> Option<FrameDomain> {
         self.attachment_domain
+    }
+
+    /// What the attachment groups carry.
+    #[must_use]
+    pub const fn attachment_content(&self) -> AttachmentContent {
+        self.content
     }
 
     /// Total bytes of the frame.
@@ -160,8 +194,10 @@ impl RawFrameOffsets {
     /// # Errors
     ///
     /// [`TranscodeError::FrameLength`] when `frame` is not this frame's
-    /// length; [`TranscodeError::Base64`] when the attachments do not
-    /// transcode. `out` is unchanged on error.
+    /// length; [`TranscodeError::BodyEnclosure`] when re-encoding
+    /// [`AttachmentContent::BodyEnclosures`] in the binary domain;
+    /// [`TranscodeError::Base64`] when the attachments do not transcode.
+    /// `out` is unchanged on error.
     pub fn transcode_into(
         &self,
         frame: &[u8],
@@ -173,6 +209,11 @@ impl RawFrameOffsets {
                 expected: self.len(),
                 actual: frame.len(),
             });
+        }
+        if self.content == AttachmentContent::BodyEnclosures
+            && self.attachment_domain != Some(domain)
+        {
+            return Err(TranscodeError::BodyEnclosure);
         }
         let (body, attachments) = frame.split_at(self.attachments.start);
         let mark = out.len();
@@ -203,6 +244,10 @@ pub enum TranscodeError {
         /// Length passed.
         actual: usize,
     },
+    /// The attachments enclose serialized bodies, which only the text
+    /// domain carries natively.
+    #[error("attachments enclose serialized bodies; only the text domain frames them")]
+    BodyEnclosure,
     /// The attachment bytes are not whole quadlets/triplets of CESR.
     #[error(transparent)]
     Base64(#[from] Base64Error),
@@ -575,8 +620,12 @@ impl Engine {
             cold @ (ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack) => {
                 Ok(FrameProgress::new(Some(self.body_size(input, cold)?)))
             }
-            ColdCode::CesrBase64 => FrameProgress::standalone(FrameDomain::Text, self.limits),
-            ColdCode::CesrBinary => FrameProgress::standalone(FrameDomain::Binary, self.limits),
+            ColdCode::CesrBase64 | ColdCode::CesrBinary => {
+                let domain = FrameDomain::of_counter_lead(first).ok_or(Halt::Reject(
+                    FrameRejectReason::InvalidColdStart { byte: first },
+                ))?;
+                FrameProgress::standalone(domain, self.limits)
+            }
         }
     }
 
@@ -628,6 +677,7 @@ struct FrameProgress {
     cursor: usize,
     groups: usize,
     signatures: usize,
+    body_enclosures: usize,
     domain: Option<FrameDomain>,
     group: Option<GroupScan>,
 }
@@ -637,6 +687,7 @@ struct FrameProgress {
 struct GroupEnd {
     len: usize,
     signatures: usize,
+    body_enclosures: usize,
     envelope: bool,
 }
 
@@ -659,6 +710,7 @@ impl FrameProgress {
             cursor,
             groups: 0,
             signatures: 0,
+            body_enclosures: 0,
             domain: None,
             group: None,
         }
@@ -690,12 +742,10 @@ impl FrameProgress {
             let Some(&next) = input.get(self.cursor) else {
                 return boundary.after_groups().map(|()| self.offsets());
             };
-            let domain = match ColdCode::detect(next)? {
-                ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack => {
-                    return Ok(self.offsets());
-                }
-                ColdCode::CesrBase64 => FrameDomain::Text,
-                ColdCode::CesrBinary => FrameDomain::Binary,
+            // A byte that opens no group cannot belong to this frame: the
+            // frame ends here and the byte is judged as the next cold start.
+            let Some(domain) = FrameDomain::of_counter_lead(next) else {
+                return Ok(self.offsets());
             };
             self.begin(domain, limits)?;
         }
@@ -707,6 +757,11 @@ impl FrameProgress {
             body: self.body.map(|len| 0..len),
             attachments: start..self.cursor,
             attachment_domain: self.domain,
+            content: if self.body_enclosures == 0 {
+                AttachmentContent::Primitives
+            } else {
+                AttachmentContent::BodyEnclosures
+            },
         }
     }
 
@@ -763,6 +818,7 @@ impl FrameProgress {
         };
         let end = group.scan(tail, budget, limits)?;
         self.signatures = checked_sum(self.signatures, end.signatures)?;
+        self.body_enclosures = checked_sum(self.body_enclosures, end.body_enclosures)?;
         self.cursor = checked_sum(self.cursor, end.len)?;
         self.groups = checked_sum(self.groups, 1)?;
         self.group = None;
@@ -778,7 +834,7 @@ enum GroupScan {
 impl GroupScan {
     fn scan(&mut self, tail: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupEnd, Halt> {
         match self {
-            Self::Text(cursor) => walk(cursor, tail, budget, limits),
+            Self::Text(cursor) => walk(cursor, tail, budget, limits, FrameDomain::Text),
             Self::Binary(group) => group.scan(tail, budget, limits),
         }
     }
@@ -790,10 +846,11 @@ fn walk(
     text: &[u8],
     budget: Budget,
     limits: FrameLimits,
+    domain: FrameDomain,
 ) -> Result<GroupEnd, Halt> {
     let cursor = match slot {
         Some(cursor) => cursor,
-        None => slot.insert(open_group(text, budget, limits)?),
+        None => slot.insert(open_group(text, budget, limits, domain)?),
     };
     let signature_room = limits
         .max_signatures
@@ -816,12 +873,19 @@ fn walk(
     let direct = cursor.signature_count();
     let prior = checked_sum(budget.prior_signatures, direct)?;
     let nested = match cursor.enclosing_payload(text)? {
-        Some(payload) => limits.scan_enclosure(payload, prior, CesrVersion::V1)?,
-        None => 0,
+        Some(payload) => limits.scan_enclosure(payload, prior, CesrVersion::V1, domain)?,
+        None => EnclosureScan {
+            signatures: 0,
+            body_enclosures: 0,
+        },
     };
     Ok(GroupEnd {
         len,
-        signatures: checked_sum(direct, nested)?,
+        signatures: checked_sum(direct, nested.signatures)?,
+        body_enclosures: checked_sum(
+            usize::from(cursor.is_body_enclosure()),
+            nested.body_enclosures,
+        )?,
         envelope: cursor.is_attachment_envelope(),
     })
 }
@@ -850,7 +914,12 @@ fn frame_relative(error: ParseError, budget: Budget, limits: FrameLimits) -> Hal
 
 /// Reads a group's counter from the bytes within budget only, so a rejection
 /// does not depend on how much input happens to be buffered.
-fn open_group(text: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupFrameCursor, Halt> {
+fn open_group(
+    text: &[u8],
+    budget: Budget,
+    limits: FrameLimits,
+    domain: FrameDomain,
+) -> Result<GroupFrameCursor, Halt> {
     let counter = text.get(..budget.remaining).unwrap_or(text);
     let cursor = match GroupFrameCursor::new_v1(counter) {
         Err(ParseError::NeedBytes(missing)) => {
@@ -859,6 +928,9 @@ fn open_group(text: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupF
         }
         other => other?,
     };
+    if domain == FrameDomain::Binary && cursor.is_body_enclosure() {
+        return Err(ParseError::BinaryBodyEnclosure.into());
+    }
     limits.check_elements(&cursor)?;
     Ok(cursor)
 }
@@ -873,23 +945,44 @@ struct BinaryGroup {
 }
 
 impl BinaryGroup {
+    /// Largest binary span whose text transcoding fits in `usize`. Bytes
+    /// beyond it could never be buffered, so a larger budget (a `u32` limit
+    /// on a 32-bit target) bounds the text window here instead of
+    /// overflowing it.
+    const TRANSCODABLE: usize = usize::MAX / 4 * 3;
+
     fn scan(&mut self, tail: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupEnd, Halt> {
-        let text_budget = Budget {
-            remaining: Self::text_units(budget.remaining)?,
-            used: Self::text_units(budget.used)?,
-            prior_signatures: budget.prior_signatures,
-        };
+        let text_budget = Self::text_budget(budget, Self::TRANSCODABLE)?;
         let text_limits = FrameLimits {
             max_attachment_bytes: checked_sum(text_budget.used, text_budget.remaining)?,
             ..limits
         };
         loop {
-            match walk(&mut self.cursor, &self.text, text_budget, text_limits) {
+            match walk(
+                &mut self.cursor,
+                &self.text,
+                text_budget,
+                text_limits,
+                FrameDomain::Binary,
+            ) {
                 Ok(end) => return Self::binary_end(end),
                 Err(Halt::Need(missing)) => self.extend(tail, missing, budget, limits)?,
                 Err(Halt::Reject(reason)) => return Err(Self::rebase(reason, limits)),
             }
         }
+    }
+
+    /// The text-window budget of a binary budget, bounded so the window
+    /// stays within `transcodable` binary bytes.
+    fn text_budget(budget: Budget, transcodable: usize) -> Result<Budget, Halt> {
+        let room = transcodable
+            .checked_sub(budget.used)
+            .ok_or(overflow(SpanKind::QuadletSpan))?;
+        Ok(Budget {
+            remaining: Self::text_units(budget.remaining.min(room))?,
+            used: Self::text_units(budget.used)?,
+            prior_signatures: budget.prior_signatures,
+        })
     }
 
     /// Text characters of the whole triplets within `binary` bytes.
@@ -966,5 +1059,37 @@ impl BinaryGroup {
                     binary,
                 )
             })
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test code: unwrap and panic document the failing invariant"
+)]
+mod tests {
+    use super::{BinaryGroup, Budget};
+
+    /// At the largest `u32` attachment limit, the text window of a binary
+    /// group stays within a 32-bit address space (wasm32), whatever share
+    /// of the budget is already used.
+    #[test]
+    fn text_window_fits_a_32_bit_usize_at_the_largest_u32_limit() {
+        let address_space = usize::try_from(u32::MAX).unwrap();
+        let transcodable = address_space / 4 * 3;
+        for used in [0, 3, 1 << 20, transcodable] {
+            let budget = Budget {
+                remaining: address_space - used,
+                used,
+                prior_signatures: 0,
+            };
+            let Ok(text) = BinaryGroup::text_budget(budget, transcodable) else {
+                panic!("text budget rejected {used} used bytes");
+            };
+            assert_eq!(text.used, used / 3 * 4);
+            assert_eq!(text.remaining, (transcodable - used) / 3 * 4);
+            assert!(text.used.checked_add(text.remaining).unwrap() <= address_space);
+        }
     }
 }

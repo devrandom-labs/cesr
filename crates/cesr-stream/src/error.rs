@@ -113,6 +113,13 @@ pub enum ParseError {
         actual: usize,
     },
 
+    /// A body-enclosing group (`-T` generic, `-U` body-with-attachment) in
+    /// the binary domain: a serialized body's lead byte is not
+    /// distinguishable from a qb2 primitive's, so only the text domain
+    /// frames body enclosures.
+    #[error("body-enclosing group in the binary domain")]
+    BinaryBodyEnclosure,
+
     /// The detected stream domain is not implemented by this framer.
     #[error("unsupported cold-start domain: {domain:?}")]
     UnsupportedColdStart {

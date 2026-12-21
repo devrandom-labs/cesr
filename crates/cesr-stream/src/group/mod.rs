@@ -739,9 +739,22 @@ pub(crate) struct GroupFrameCursor {
     nested_counted: bool,
     signature_total: usize,
     version: CesrVersion,
-    attachment_envelope: bool,
-    enclosing: bool,
+    enclosure: Enclosure,
     payload_start: Option<usize>,
+}
+
+/// How a group's payload relates to the groups and bodies inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Enclosure {
+    /// Elements or quadlets the framer does not look inside.
+    Opaque,
+    /// An attachment group (`-V`): nested groups, closing the frame.
+    AttachmentEnvelope,
+    /// A generic (`-T`) or body-with-attachment (`-U`) group: nested groups
+    /// and serialized bodies, framed natively only in the text domain.
+    Bodies,
+    /// Pathed material (`-L`): a path primitive then nested groups.
+    PathedMaterial,
 }
 
 impl GroupFrameCursor {
@@ -759,8 +772,7 @@ impl GroupFrameCursor {
                 .unwrap_or(usize::MAX)
                 .saturating_mul(K::SIGNATURES_PER_ELEMENT),
             version,
-            attachment_envelope: false,
-            enclosing: false,
+            enclosure: Enclosure::Opaque,
             payload_start: None,
         }
     }
@@ -782,8 +794,7 @@ impl GroupFrameCursor {
             nested_counted: false,
             signature_total: 0,
             version,
-            attachment_envelope: false,
-            enclosing: false,
+            enclosure: Enclosure::Opaque,
             payload_start: Some(start),
         })
     }
@@ -797,14 +808,20 @@ impl GroupFrameCursor {
     }
 
     pub(crate) const fn is_attachment_envelope(&self) -> bool {
-        self.attachment_envelope
+        matches!(self.enclosure, Enclosure::AttachmentEnvelope)
+    }
+
+    /// Whether this group encloses serialized bodies (`-T` generic, `-U`
+    /// body-with-attachment), which only the text domain frames natively.
+    pub(crate) const fn is_body_enclosure(&self) -> bool {
+        matches!(self.enclosure, Enclosure::Bodies)
     }
 
     pub(crate) fn enclosing_payload<'a>(
         &self,
         input: &'a [u8],
     ) -> Result<Option<&'a [u8]>, ParseError> {
-        if !self.enclosing {
+        if self.enclosure == Enclosure::Opaque {
             return Ok(None);
         }
         let start = self
@@ -972,22 +989,20 @@ impl GroupFrameCursor {
             | CounterCodeV1::BigPathedMaterialCouples => Self::quadlets(start, count, version),
             CounterCodeV1::KERIACDCGenusVersion => Err(ParseError::GenusVersionNotAGroup),
         }?;
-        Ok(Self {
-            attachment_envelope: matches!(
-                code,
-                CounterCodeV1::AttachmentGroup | CounterCodeV1::BigAttachmentGroup
-            ),
-            enclosing: matches!(
-                code,
-                CounterCodeV1::GenericGroup
-                    | CounterCodeV1::BigGenericGroup
-                    | CounterCodeV1::BodyWithAttachmentGroup
-                    | CounterCodeV1::BigBodyWithAttachmentGroup
-                    | CounterCodeV1::AttachmentGroup
-                    | CounterCodeV1::BigAttachmentGroup
-            ),
-            ..frame
-        })
+        let enclosure = match code {
+            CounterCodeV1::AttachmentGroup | CounterCodeV1::BigAttachmentGroup => {
+                Enclosure::AttachmentEnvelope
+            }
+            CounterCodeV1::GenericGroup
+            | CounterCodeV1::BigGenericGroup
+            | CounterCodeV1::BodyWithAttachmentGroup
+            | CounterCodeV1::BigBodyWithAttachmentGroup => Enclosure::Bodies,
+            CounterCodeV1::PathedMaterialCouples | CounterCodeV1::BigPathedMaterialCouples => {
+                Enclosure::PathedMaterial
+            }
+            _ => Enclosure::Opaque,
+        };
+        Ok(Self { enclosure, ..frame })
     }
 
     pub(crate) fn new_v2(input: &[u8]) -> Result<Self, ParseError> {
@@ -1024,18 +1039,20 @@ impl GroupFrameCursor {
             _ => Self::v2_elements(code, start, count)
                 .ok_or(ParseError::NotAnAttachmentGroup { got: code.as_str() }),
         }?;
-        Ok(Self {
-            enclosing: matches!(
-                code,
-                CounterCodeV2::GenericGroup
-                    | CounterCodeV2::BigGenericGroup
-                    | CounterCodeV2::BodyWithAttachmentGroup
-                    | CounterCodeV2::BigBodyWithAttachmentGroup
-                    | CounterCodeV2::AttachmentGroup
-                    | CounterCodeV2::BigAttachmentGroup
-            ),
-            ..frame
-        })
+        let enclosure = match code {
+            CounterCodeV2::AttachmentGroup | CounterCodeV2::BigAttachmentGroup => {
+                Enclosure::AttachmentEnvelope
+            }
+            CounterCodeV2::GenericGroup
+            | CounterCodeV2::BigGenericGroup
+            | CounterCodeV2::BodyWithAttachmentGroup
+            | CounterCodeV2::BigBodyWithAttachmentGroup => Enclosure::Bodies,
+            CounterCodeV2::PathedMaterialCouples | CounterCodeV2::BigPathedMaterialCouples => {
+                Enclosure::PathedMaterial
+            }
+            _ => Enclosure::Opaque,
+        };
+        Ok(Self { enclosure, ..frame })
     }
 
     fn v2_elements(code: CounterCodeV2, start: usize, count: u32) -> Option<Self> {

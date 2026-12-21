@@ -11,15 +11,16 @@ use core::num::NonZeroUsize;
 use core::ops::Range;
 
 use cesr::b64::Qb64;
+use cesr::b64::error::Error as Base64Error;
 use cesr::core::counter::CounterCodeV1;
 use cesr::core::indexer::IndexerBuilder;
 use cesr::core::indexer::code::IndexedSigCode;
 use cesr::core::indexer::error::IndexerParseError;
 use cesr_stream::scanner::{
-    CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason, FrameWorkLimits,
-    OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
+    AttachmentContent, CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason,
+    FrameWorkLimits, OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
 };
-use cesr_stream::{LimitKind, ParseError};
+use cesr_stream::{ColdCode, LimitKind, ParseError};
 use proptest::prelude::*;
 
 const LIMITS: FrameWorkLimits = FrameWorkLimits {
@@ -699,4 +700,303 @@ fn empty_input_is_exhausted_at_end_of_input() {
         }
     );
     assert_eq!(scanner.into_eof().scan(&[]), FinalStep::Exhausted);
+}
+
+#[test]
+fn every_two_chunk_split_matches_construction() {
+    let (stream, expected) = compose(&every_shape());
+    for split in 1..stream.len() {
+        let chunked = scan_chunked(&stream, [split], LIMITS);
+        assert_eq!(chunked.unwrap(), expected, "split at {split}");
+    }
+}
+
+/// A lone first byte: a counter's first sextet waits for the rest of the
+/// counter, a body's cold start is judged by the body grammar, and every
+/// other byte is rejected as a cold start.
+fn assert_cold_start(byte: u8, step: &StreamStep<RawFrameOffsets>) {
+    let body_start = matches!(
+        ColdCode::detect(byte),
+        Ok(ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack)
+    );
+    if byte == b'-' || (0xf8..=0xfb).contains(&byte) {
+        assert!(
+            matches!(step, StreamStep::Incomplete { .. }),
+            "{byte:#04x}: {step:?}"
+        );
+    } else if body_start {
+        assert!(
+            !matches!(
+                step,
+                StreamStep::Complete { .. }
+                    | StreamStep::Malformed(FrameRejectReason::InvalidColdStart { .. })
+            ),
+            "{byte:#04x}: {step:?}"
+        );
+    } else {
+        assert_eq!(
+            step,
+            &StreamStep::Malformed(FrameRejectReason::InvalidColdStart { byte }),
+            "{byte:#04x}"
+        );
+    }
+}
+
+/// Exhaustive over every byte, at a frame start and after each frame shape
+/// whose end depends on the next byte: a counter of the frame's domain
+/// extends it, a counter of the other domain is a mixed frame, and any other
+/// byte ends the frame intact and is judged as the next cold start.
+#[test]
+fn every_byte_at_a_frame_start_and_after_an_open_frame() {
+    let body_only = body("icp");
+    let with_text = concat(&[&body_only, &signatures(1)]);
+    let with_binary = concat(&[&body_only, &binary(&signatures(1))]);
+    let contexts = [
+        (&body_only, None),
+        (&with_text, Some(FrameDomain::Text)),
+        (&with_binary, Some(FrameDomain::Binary)),
+    ];
+    for byte in 0u8..=255 {
+        assert_cold_start(byte, &CesrStreamScanner::new(LIMITS).scan(&[byte]));
+        let lead = match byte {
+            b'-' => Some(FrameDomain::Text),
+            0xf8..=0xfb => Some(FrameDomain::Binary),
+            _ => None,
+        };
+        for (context, domain) in contexts {
+            let stream = concat(&[context, &[byte]]);
+            let mut scanner = CesrStreamScanner::new(LIMITS);
+            let step = scanner.scan(&stream);
+            match (domain, lead) {
+                (_, None) => {
+                    let StreamStep::Complete { frame, consumed } = step else {
+                        panic!("{byte:#04x} after {domain:?}: {step:?}");
+                    };
+                    assert_eq!(consumed.get(), context.len());
+                    assert_eq!(frame.body(), Some(0..body_only.len()));
+                    assert_eq!(frame.attachment_domain(), domain);
+                    assert_cold_start(byte, &scanner.scan(&[byte]));
+                }
+                (Some(expected), Some(found)) if expected != found => assert_eq!(
+                    step,
+                    StreamStep::Malformed(FrameRejectReason::MixedAttachmentDomains {
+                        expected,
+                        found
+                    }),
+                    "{byte:#04x}"
+                ),
+                (_, Some(_)) => assert!(
+                    matches!(step, StreamStep::Incomplete { .. }),
+                    "{byte:#04x} after {domain:?}: {step:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// A non-map `MessagePack` head after a complete body is not an attachment:
+/// the body frame is returned, then the byte is rejected as a cold start.
+#[test]
+fn non_frame_byte_after_a_body_returns_the_body_then_rejects() {
+    for byte in [0x90, 0xc0, 0xe0, 0xfc, b'A'] {
+        let head = body("icp");
+        let stream = concat(&[&head, &[byte, 0, 0]]);
+        let mut scanner = CesrStreamScanner::new(LIMITS);
+        let StreamStep::Complete { frame, consumed } = scanner.scan(&stream) else {
+            panic!("{byte:#04x}: body frame was not returned");
+        };
+        assert_eq!(consumed.get(), head.len());
+        assert_eq!(layout(&frame), (Some(0..head.len()), head.len()..head.len(), None));
+        assert_eq!(
+            scanner.scan(&stream[head.len()..]),
+            StreamStep::Malformed(FrameRejectReason::InvalidColdStart { byte })
+        );
+    }
+}
+
+fn pathed(signature_count: usize) -> Vec<u8> {
+    let material = concat(&[b"4AACA-e-acdc", &signatures(signature_count)]);
+    concat(&[
+        &counter(CounterCodeV1::PathedMaterialCouples, material.len() / 4),
+        &material,
+    ])
+}
+
+/// Signatures inside a pathed-material (`-L`) payload count against the
+/// frame's signature budget, and the payload counts as one nesting level.
+#[test]
+fn pathed_material_counts_signatures_and_depth() {
+    let unenclosed = concat(&[&signatures(1), &pathed(3)]);
+    let enveloped = envelope(&pathed(3));
+    for (attachments, total, depth) in [
+        (unenclosed.clone(), 4, 1),
+        (binary(&unenclosed), 4, 1),
+        (enveloped.clone(), 3, 2),
+        (binary(&enveloped), 3, 2),
+    ] {
+        let stream = concat(&[&body("exn"), &attachments]);
+        let exact = FrameWorkLimits {
+            max_signatures: u16::try_from(total).unwrap(),
+            max_nesting_depth: depth,
+            ..LIMITS
+        };
+        assert_eq!(scan_whole(&stream, exact).unwrap().len(), 1);
+        let fewer_signatures = FrameWorkLimits {
+            max_signatures: u16::try_from(total - 1).unwrap(),
+            ..exact
+        };
+        assert_eq!(
+            reject(&stream, fewer_signatures),
+            exceeded(LimitKind::Signatures, total - 1, total)
+        );
+        let shallower = FrameWorkLimits {
+            max_nesting_depth: depth - 1,
+            ..exact
+        };
+        assert_eq!(
+            reject(&stream, shallower),
+            exceeded(
+                LimitKind::NestingDepth,
+                usize::from(depth - 1),
+                usize::from(depth)
+            )
+        );
+    }
+}
+
+fn body_with_attachments() -> Vec<u8> {
+    let embedded = concat(&[
+        &body("icpx"),
+        &counter(CounterCodeV1::ControllerIdxSigs, 0),
+    ]);
+    assert_eq!(embedded.len() % 4, 0);
+    concat(&[
+        &counter(CounterCodeV1::BodyWithAttachmentGroup, embedded.len() / 4),
+        &embedded,
+    ])
+}
+
+fn generic_primitive() -> Vec<u8> {
+    let primitive = concat(&[b"D", &[b'A'; 43]]);
+    concat(&[&counter(CounterCodeV1::GenericGroup, 11), &primitive])
+}
+
+/// A body enclosure frames in the text domain, copies unchanged into it, and
+/// refuses re-encoding into binary with `out` untouched.
+#[test]
+fn text_body_enclosures_frame_but_never_transcode_to_binary() {
+    for group in [body_with_attachments(), generic_primitive()] {
+        let frames = scan_whole(&group, LIMITS).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, (None, 0..group.len(), Some(FrameDomain::Text)));
+        let offsets = rebuild(&group);
+        assert_eq!(
+            offsets.attachment_content(),
+            AttachmentContent::BodyEnclosures
+        );
+        let mut out = vec![1, 2];
+        assert_eq!(
+            offsets.transcode_into(&group, FrameDomain::Binary, &mut out),
+            Err(TranscodeError::BodyEnclosure)
+        );
+        assert_eq!(out, vec![1, 2]);
+        offsets
+            .transcode_into(&group, FrameDomain::Text, &mut out)
+            .unwrap();
+        assert_eq!(out, concat(&[&[1, 2], &group]));
+    }
+    let plain = rebuild(&signatures(1));
+    assert_eq!(plain.attachment_content(), AttachmentContent::Primitives);
+}
+
+/// Body-enclosing groups, top-level or nested, are rejected in binary.
+#[test]
+fn binary_body_enclosures_are_rejected() {
+    let native_body = body("icpx");
+    assert_eq!(native_body.len() % 3, 0);
+    let binary_message = concat(&[
+        &binary(&counter(
+            CounterCodeV1::BodyWithAttachmentGroup,
+            native_body.len() / 3,
+        )),
+        &native_body,
+    ]);
+    for group in [
+        binary_message,
+        binary(&generic_primitive()),
+        binary(&envelope(&generic_primitive())),
+    ] {
+        assert_eq!(
+            reject(&group, LIMITS),
+            FrameRejectReason::Malformed(ParseError::BinaryBodyEnclosure)
+        );
+        let after_body = concat(&[&body("icp"), &group]);
+        assert_eq!(
+            reject(&after_body, LIMITS),
+            FrameRejectReason::Malformed(ParseError::BinaryBodyEnclosure)
+        );
+    }
+}
+
+/// A corrupt attachment character fails the transcode with the Base64
+/// error and rolls `out` back to its prior contents.
+#[test]
+fn transcode_base64_failure_rolls_back_out() {
+    let stream = concat(&[&body("icp"), &envelope(&signatures(1))]);
+    let offsets = rebuild(&stream);
+    let mut corrupt = stream;
+    *corrupt.last_mut().unwrap() = b'*';
+    let mut out = vec![7, 8];
+    assert_eq!(
+        offsets.transcode_into(&corrupt, FrameDomain::Binary, &mut out),
+        Err(TranscodeError::Base64(Base64Error::InvalidBase64Char('*')))
+    );
+    assert_eq!(out, vec![7, 8]);
+}
+
+/// A hostile declaration is rejected from its header alone: the scanner
+/// never waits for the declared payload before applying its limits.
+#[test]
+fn header_only_declarations_are_rejected_immediately() {
+    let huge_envelope = b"--V_____".to_vec();
+    let huge_signatures = b"-A__".to_vec();
+    let cases = [
+        (
+            b"{\"v\":\"KERI10JSONffffff_\"".to_vec(),
+            exceeded(LimitKind::BodyBytes, 4096, 0xff_ffff),
+        ),
+        (
+            huge_envelope.clone(),
+            exceeded(LimitKind::AttachmentBytes, 4096, 8 + 4 * 1_073_741_823),
+        ),
+        (
+            binary(&huge_envelope),
+            exceeded(LimitKind::AttachmentBytes, 4096, 6 + 3 * 1_073_741_823),
+        ),
+        (
+            huge_signatures.clone(),
+            exceeded(LimitKind::GroupElements, 1365, 4095),
+        ),
+        (
+            binary(&huge_signatures),
+            exceeded(LimitKind::GroupElements, 1365, 4095),
+        ),
+        (
+            concat(&[&body("icp"), &huge_envelope]),
+            exceeded(LimitKind::AttachmentBytes, 4096, 8 + 4 * 1_073_741_823),
+        ),
+        (
+            concat(&[&body("icp"), &binary(&huge_envelope)]),
+            exceeded(LimitKind::AttachmentBytes, 4096, 6 + 3 * 1_073_741_823),
+        ),
+    ];
+    for (header, expected) in cases {
+        let mut scanner = CesrStreamScanner::new(LIMITS);
+        assert_eq!(
+            scanner.scan(&header),
+            StreamStep::Malformed(expected),
+            "{:?}",
+            String::from_utf8_lossy(&header)
+        );
+    }
 }

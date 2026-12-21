@@ -45,18 +45,6 @@ impl Tritet {
     }
 }
 
-impl From<Tritet> for ColdCode {
-    fn from(t: Tritet) -> Self {
-        match t {
-            Tritet::AnB64 | Tritet::CtB64 | Tritet::OpB64 => Self::CesrBase64,
-            Tritet::Json => Self::Json,
-            Tritet::Mgpk1 | Tritet::Mgpk2 => Self::MessagePack,
-            Tritet::Cbor => Self::Cbor,
-            Tritet::CtOpB2 => Self::CesrBinary,
-        }
-    }
-}
-
 /// Encoding format of a CESR stream detected from the first byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColdCode {
@@ -75,6 +63,12 @@ pub enum ColdCode {
 impl ColdCode {
     /// Detect stream encoding from the first byte.
     ///
+    /// A [`Tritet`] alone does not determine the frame: a CBOR or
+    /// `MessagePack` body must open with a map head, and a binary frame opens
+    /// with a counter whose first sextet is `-` (62), so its lead byte is
+    /// `0xF8..=0xFB`. Every other byte of the `0b100`, `0b110` and `0b111`
+    /// tritets starts no frame.
+    ///
     /// # Errors
     ///
     /// Returns [`ParseError::UnknownColdStart`] if the byte starts no known
@@ -84,7 +78,7 @@ impl ColdCode {
             b'{' => Ok(Self::Json),
             0xa0..=0xbf => Ok(Self::Cbor),
             0x80..=0x8f | 0xde | 0xdf => Ok(Self::MessagePack),
-            b if b & 0x80 != 0 => Ok(Self::CesrBinary),
+            0xf8..=0xfb => Ok(Self::CesrBinary),
             b if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' => Ok(Self::CesrBase64),
             _ => Err(ParseError::UnknownColdStart { byte: first_byte }),
         }
@@ -136,8 +130,32 @@ mod tests {
 
     #[test]
     fn detect_cesr_binary() {
-        assert_eq!(ColdCode::detect(0xC0), Ok(ColdCode::CesrBinary));
-        assert_eq!(ColdCode::detect(0xFF), Ok(ColdCode::CesrBinary));
+        assert_eq!(ColdCode::detect(0xF8), Ok(ColdCode::CesrBinary));
+        assert_eq!(ColdCode::detect(0xFB), Ok(ColdCode::CesrBinary));
+    }
+
+    /// Exhaustive over every byte: a byte is a binary cold start exactly when
+    /// its transcoded first sextet is the counter selector `-`, and no
+    /// non-map `MessagePack` head or binary op-code byte starts a frame.
+    #[test]
+    fn binary_cold_start_is_exactly_the_counter_sextet() {
+        for byte in 0u8..=255 {
+            let text = cesr::b64::Qb2(&[byte, 0, 0]).encode().unwrap();
+            let counter_lead = text[0] == b'-';
+            let detected = ColdCode::detect(byte);
+            assert_eq!(
+                detected == Ok(ColdCode::CesrBinary),
+                counter_lead,
+                "{byte:#04x}: {detected:?}"
+            );
+            if matches!(byte, 0x90..=0x9f | 0xc0..=0xdd | 0xe0..=0xf7 | 0xfc..=0xff) {
+                assert_eq!(
+                    detected,
+                    Err(ParseError::UnknownColdStart { byte }),
+                    "{byte:#04x}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -158,23 +176,22 @@ mod tests {
         assert_eq!(Tritet::detect(b'0'), Tritet::CtB64); // 0x30 >> 5 = 1
     }
 
+    /// Every byte the exact detector accepts lies in the tritet keripy's
+    /// coarse sniff assigns the same family.
     #[test]
-    fn tritet_to_cold_code() {
-        assert_eq!(ColdCode::from(Tritet::CtB64), ColdCode::CesrBase64);
-        assert_eq!(ColdCode::from(Tritet::OpB64), ColdCode::CesrBase64);
-        assert_eq!(ColdCode::from(Tritet::AnB64), ColdCode::CesrBase64);
-        assert_eq!(ColdCode::from(Tritet::CtOpB2), ColdCode::CesrBinary);
-        assert_eq!(ColdCode::from(Tritet::Json), ColdCode::Json);
-        assert_eq!(ColdCode::from(Tritet::Mgpk1), ColdCode::MessagePack);
-        assert_eq!(ColdCode::from(Tritet::Mgpk2), ColdCode::MessagePack);
-        assert_eq!(ColdCode::from(Tritet::Cbor), ColdCode::Cbor);
-    }
-
-    #[test]
-    fn tritet_all_bytes_covered() {
+    fn detected_bytes_refine_their_tritet() {
         for byte in 0u8..=255 {
             let tritet = Tritet::detect(byte);
-            let _cold: ColdCode = tritet.into();
+            match ColdCode::detect(byte) {
+                Ok(ColdCode::CesrBinary) => assert_eq!(tritet, Tritet::CtOpB2),
+                Ok(ColdCode::Cbor) => assert_eq!(tritet, Tritet::Cbor),
+                Ok(ColdCode::MessagePack) => {
+                    assert!(matches!(tritet, Tritet::Mgpk1 | Tritet::Mgpk2), "{byte:#04x}");
+                }
+                Ok(ColdCode::Json) => assert_eq!(tritet, Tritet::Json),
+                Ok(ColdCode::CesrBase64) => assert!(byte.is_ascii(), "{byte:#04x}"),
+                Err(_) => {}
+            }
         }
     }
 

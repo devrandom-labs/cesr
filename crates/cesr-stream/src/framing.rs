@@ -6,13 +6,23 @@
 //! either the next top-level body or explicit EOF to establish its boundary.
 
 use crate::cold::ColdCode;
-use crate::error::{LimitKind, ParseError};
+use crate::error::{LimitKind, ParseError, SpanKind};
 use crate::group::{GroupFrameCursor, UnwrapGeneric};
 use crate::message::JsonVersionHead;
 use crate::parse::TextStream;
+use crate::scanner::FrameDomain;
 use alloc::vec;
 use cesr::core::matter::code::{MatterCode, SignatureCode};
 use cesr::core::version::CesrVersion;
+
+/// Work found inside one enclosure payload, its nested enclosures included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EnclosureScan {
+    /// Signature primitives declared inside the payload.
+    pub(crate) signatures: usize,
+    /// Nested body-enclosing groups (`-T`, `-U`).
+    pub(crate) body_enclosures: usize,
+}
 
 /// Caller-selected limits for V1 messages and V1/V2 attachment groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,12 +35,14 @@ pub struct FrameLimits {
     pub max_attachment_groups: usize,
     /// Maximum element count declared by any one group.
     pub max_group_elements: usize,
-    /// Maximum recognized signature primitives across direct groups and V1
-    /// universal enclosures, including nested table switches.
+    /// Maximum recognized signature primitives across direct groups, V1
+    /// universal enclosures and pathed-material (`-L`) payloads, including
+    /// nested table switches.
     pub max_signatures: usize,
-    /// Maximum child groups inside each universal enclosure.
+    /// Maximum child groups inside each universal enclosure or `-L` payload.
     pub max_nested_groups: usize,
-    /// Maximum universal-enclosure nesting depth (outer enclosure is one).
+    /// Maximum nesting depth of universal enclosures and `-L` payloads
+    /// (the outer enclosure is one).
     pub max_nesting_depth: usize,
 }
 
@@ -54,7 +66,10 @@ impl FrameLimits {
         )?;
         let direct = group.signature_count();
         let nested = match group.enclosing_payload(input)? {
-            Some(payload) => self.scan_enclosure(payload, direct, CesrVersion::V1)?,
+            Some(payload) => {
+                self.scan_enclosure(payload, direct, CesrVersion::V1, FrameDomain::Text)?
+                    .signatures
+            }
             None => 0,
         };
         Ok((len, direct.saturating_add(nested)))
@@ -65,7 +80,8 @@ impl FrameLimits {
         payload: &[u8],
         prior_signatures: usize,
         version: CesrVersion,
-    ) -> Result<usize, ParseError> {
+        domain: FrameDomain,
+    ) -> Result<EnclosureScan, ParseError> {
         if self.max_nesting_depth == 0 {
             return Err(ParseError::LimitExceeded {
                 kind: LimitKind::NestingDepth,
@@ -76,6 +92,7 @@ impl FrameLimits {
         let (initial_version, initial_offset) = Self::enclosed_version(payload, version)?;
         let mut stack = vec![(payload, initial_offset, 1usize, initial_version)];
         let mut nested_groups = 0usize;
+        let mut body_enclosures = 0usize;
         let mut signatures = prior_signatures;
         while let Some((bytes, cursor, depth, level_version)) = stack.pop() {
             if cursor == bytes.len() {
@@ -83,7 +100,7 @@ impl FrameLimits {
             }
             let tail = bytes
                 .get(cursor..)
-                .ok_or(ParseError::Overflow(crate::error::SpanKind::GroupSpan))?;
+                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
             if tail.first() != Some(&b'-') {
                 let (consumed, atom_signatures) = self.skip_enclosed_atom(tail)?;
                 signatures = signatures.saturating_add(atom_signatures);
@@ -98,15 +115,12 @@ impl FrameLimits {
                 continue;
             }
             self.enter_nested_group(&mut nested_groups)?;
-            let next = match level_version {
-                CesrVersion::V1 => GroupFrameCursor::new_v1(tail),
-                CesrVersion::V2 => GroupFrameCursor::new_v2(tail),
-            };
-            let mut group = next.map_err(|error| match error {
-                ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
-                other => other,
-            })?;
-            self.check_elements(&group)?;
+            let mut group = self.open_enclosed_group(tail, level_version, domain)?;
+            if group.is_body_enclosure() {
+                body_enclosures = body_enclosures
+                    .checked_add(1)
+                    .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+            }
             let end = group
                 .advance_limited(
                     tail,
@@ -142,7 +156,33 @@ impl FrameLimits {
                 stack.push((inner, inner_offset, next_depth, inner_version));
             }
         }
-        Ok(signatures - prior_signatures)
+        Ok(EnclosureScan {
+            signatures: signatures - prior_signatures,
+            body_enclosures,
+        })
+    }
+
+    /// Reads a nested group's counter inside a complete enclosure payload,
+    /// where a short read is truncation rather than a wait for more bytes.
+    fn open_enclosed_group(
+        self,
+        tail: &[u8],
+        version: CesrVersion,
+        domain: FrameDomain,
+    ) -> Result<GroupFrameCursor, ParseError> {
+        let next = match version {
+            CesrVersion::V1 => GroupFrameCursor::new_v1(tail),
+            CesrVersion::V2 => GroupFrameCursor::new_v2(tail),
+        };
+        let group = next.map_err(|error| match error {
+            ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
+            other => other,
+        })?;
+        if domain == FrameDomain::Binary && group.is_body_enclosure() {
+            return Err(ParseError::BinaryBodyEnclosure);
+        }
+        self.check_elements(&group)?;
+        Ok(group)
     }
 
     fn skip_enclosed_atom(self, input: &[u8]) -> Result<(usize, usize), ParseError> {
@@ -311,6 +351,7 @@ impl MessageFramer {
                                 payload,
                                 group.signature_count(),
                                 CesrVersion::V1,
+                                FrameDomain::Text,
                             )?;
                         }
                         Ok(Some(FrameSpan {
@@ -514,11 +555,16 @@ impl EventProgress {
         let envelope = group.is_attachment_envelope();
         let direct = group.signature_count();
         let nested = match group.enclosing_payload(&input[self.cursor..])? {
-            Some(payload) => limits.scan_enclosure(
-                payload,
-                self.signatures.saturating_add(direct),
-                CesrVersion::V1,
-            )?,
+            Some(payload) => {
+                limits
+                    .scan_enclosure(
+                        payload,
+                        self.signatures.saturating_add(direct),
+                        CesrVersion::V1,
+                        FrameDomain::Text,
+                    )?
+                    .signatures
+            }
             None => 0,
         };
         self.signatures = self

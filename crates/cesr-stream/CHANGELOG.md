@@ -33,9 +33,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed `ParseError::Io` and `From<std::io::Error> for ParseError`.
 - One frame's attachment groups must share a domain; a switch between text and
   binary inside a frame is `FrameRejectReason::MixedAttachmentDomains`.
+- `ColdCode::detect` classifies a byte as `CesrBinary` only for a binary
+  counter lead (`0xF8..=0xFB`, first sextet `-`). Non-map `MessagePack` heads
+  (`0x90..=0x9F`, `0xC0..=0xDD`) and the other `0b111`-tritet bytes are
+  `ParseError::UnknownColdStart`. `From<Tritet> for ColdCode` is removed: a
+  tritet does not determine a frame's cold start.
+- Pathed-material groups (`-L`, `--L`) are enclosures: their path primitive is
+  skipped and their nested groups count against the signature, nested-group
+  and nesting-depth limits (`FrameLimits`, `FrameWorkLimits`).
+- `ParseError::BinaryBodyEnclosure`: a body-enclosing group (`-T`, `-U`) in
+  the binary domain is rejected at its counter, top-level or nested.
+- `RawFrameOffsets::attachment_content` returns the new `AttachmentContent`
+  (`Primitives` / `BodyEnclosures`); `transcode_into` refuses to re-encode
+  body enclosures into the binary domain with the new
+  `TranscodeError::BodyEnclosure`, leaving `out` unchanged.
 
 ### Fixed
 
+- `CesrStreamScanner`: a byte that opens no attachment group ends the current
+  frame, which is returned intact; the byte is then judged as the next cold
+  start. Previously a high-bit byte after a body stalled the stream, reported
+  a transcoded character that was never on the wire, and dropped the complete
+  frame. A standalone frame must start with a counter (`-` or `0xF8..=0xFB`).
+- `CesrStreamScanner`: a binary group's text window is bounded by what fits in
+  `usize`, so a `u32::MAX` attachment limit no longer overflows on 32-bit
+  targets (wasm32).
+- `GroupFrameCursor::new_v2` marks `-C`/`--C` as the attachment envelope.
 - A group cut off by the attachment budget now reports the byte position its
   element would have reached (`max_bytes + missing`) instead of adding the
   bytes past the budget twice.
