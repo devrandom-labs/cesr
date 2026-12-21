@@ -85,17 +85,18 @@ pub use builder::{
     RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
 };
 pub use error::{
-    BuilderError, CodecError, DeserializeError, EventMessageError, FrameError, InternalError,
-    MessageError, OpaqueScanError, ReceiptMessageError, SadCodesError, SaidError,
-    VersionGrammarError,
+    BuilderError, CodecError, DeserializeError, EventMessageError, FrameError, FrameSpanError,
+    InternalError, MessageError, OpaqueScanError, ParsedFrameError, ReceiptMessageError,
+    SadCodesError, SaidError, VersionGrammarError,
 };
 pub use exn::{Exn, ExnAttributes, ExnEmbeds};
 pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };
 pub use message::{
-    EventMessage, ExnMessage, Message, MessageLimits, PathedAttachment, ReceiptCouple,
-    ReceiptMessage, RoutedMessage, TelMessage, TelSource, TransferableReceipt,
+    AttachmentRegion, CesrFrameLimits, EventMessage, ExnMessage, FrameSpan, Message, MessageLimits,
+    ParsedCesrFrame, PathedAttachment, ReceiptCouple, ReceiptMessage, RoutedMessage, TelMessage,
+    TelSource, TransferableReceipt,
 };
 pub use routed::{DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody};
 pub use said::{ParsedSad, SAD_CODES_MAX, SadCodes};

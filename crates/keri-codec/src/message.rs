@@ -51,6 +51,10 @@ use keri_events::{BasicPrefix, Identifier, KeriEvent, MessageType, Receipt, Said
 use crate::Exn;
 use crate::RoutedBody;
 
+mod frame;
+
+pub use frame::{AttachmentRegion, CesrFrameLimits, FrameSpan, ParsedCesrFrame};
+
 /// Work policy for one typed message: CESR framing and canonical JSON body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageLimits {
@@ -1286,10 +1290,10 @@ fn seqner_number(seqner: &Matter<'_, MatterCode>) -> Result<Number, ReceiptMessa
 /// A top-level `-V` attachment frame delimits its own contents by quadlet
 /// count; its inner groups are routed one level deep, keeping the walk
 /// iterative.
-fn consume_attachments<'i>(
+fn consume_attachments<'i, S: Extend<Siger<'static>>>(
     input: &'i [u8],
-    sigs: &mut Vec<Siger<'static>>,
-    wigs: &mut Vec<Siger<'static>>,
+    sigs: &mut S,
+    wigs: &mut S,
 ) -> Result<&'i [u8], EventMessageError> {
     let mut rest = input;
     while let Some(&first) = rest.first() {
@@ -1315,10 +1319,10 @@ fn consume_attachments<'i>(
 
 /// Route one signature-bearing group; anything else cannot belong to a key
 /// event message.
-fn route_signature_group(
+fn route_signature_group<S: Extend<Siger<'static>>>(
     group: CesrGroup,
-    sigs: &mut Vec<Siger<'static>>,
-    wigs: &mut Vec<Siger<'static>>,
+    sigs: &mut S,
+    wigs: &mut S,
 ) -> Result<(), EventMessageError> {
     match group {
         CesrGroup::ControllerIdxSigs(g) => {

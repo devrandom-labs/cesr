@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ParsedCesrFrame::parse(Bytes, CesrFrameLimits)`: one complete key event
+  message as an owned, lifetime-free, `Send + Sync + 'static` value. It frames
+  the buffer with `cesr_stream::CesrStreamScanner` in end-of-input mode,
+  decodes the body as canonical KERI 1.0 JSON with SAID verification, and
+  routes text- or binary-domain attachments into controller and witness
+  `Siger`s (`SmallVec<[_; 3]>`). Regions are validated `FrameSpan { offset:
+  u32, len: u32 }`s into the shared buffer (`FrameSpan::slice` never
+  panics); `AttachmentRegion` (`Absent` | `Text` | `Binary`) records the
+  domain. Clones share the buffer and the decoded event (two reference-count
+  increments). `sequence_no()` is the event's full 128-bit `Number` ordinal
+  (keripy's `MaxON`), matching `EventMessage::parse`. Rejections are typed
+  `ParsedFrameError` / `FrameSpanError` variants, including `TrailingBytes`,
+  `BareAttachment`, `UnsupportedBody` and `UnroutedAttachmentBytes`.
+
 ### Changed
 
 - [**breaking**] Production event construction goes through the checked

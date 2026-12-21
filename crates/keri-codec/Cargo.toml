@@ -34,6 +34,7 @@ exclude = [
     "tests/keripy_semantics.rs",
     "tests/keripy_tel.rs",
     "tests/message_allocation.rs",
+    "tests/parsed_frame.rs",
     "tests/properties.rs",
     "tests/registry_fold.rs",
     "tests/review_numeric.jsonl",
@@ -65,6 +66,7 @@ serde_json = { version = "1.0.149", default-features = false, features = [
     "float_roundtrip",
     "arbitrary_precision",
 ], optional = true }
+smallvec = { version = "1.16.2", default-features = false }
 thiserror = { workspace = true }
 
 [dev-dependencies]

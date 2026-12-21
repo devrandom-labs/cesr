@@ -22,13 +22,16 @@
 )]
 use alloc::string::String;
 
+use cesr::b64::error::Error as Base64Error;
 use cesr::core::matter::error::{MatterBuildError, ParsingError, ValidationError};
 use cesr::core::version::{
     CesrVersion, Protocol, SerializationKind, VersionError, VersionStringV2,
 };
 use cesr::crypto::error::DigestError;
+use cesr_stream::FrameRejectReason;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::ParseError;
+use core::num::TryFromIntError;
 use keri_events::toad::ToadError;
 use keri_events::{
     BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
@@ -804,4 +807,90 @@ pub enum MessageError {
     /// The body is a routed query or reply and its message parse failed.
     #[error(transparent)]
     Routed(ReceiptMessageError),
+}
+
+/// A frame region that cannot be represented as a [`FrameSpan`](crate::FrameSpan)
+/// of its buffer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FrameSpanError {
+    /// The region ends before it starts.
+    #[error("frame region {start}..{end} is inverted")]
+    Inverted {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+    },
+    /// The region ends past the end of the buffer.
+    #[error("frame region {start}..{end} exceeds the {raw_len}-byte buffer")]
+    OutOfBounds {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+        /// Buffer length.
+        raw_len: usize,
+    },
+    /// An offset or length does not fit the span's 32-bit fields.
+    #[error("frame region {start}..{end} exceeds 32-bit offsets")]
+    ExceedsU32 {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+        /// The failed narrowing.
+        #[source]
+        source: TryFromIntError,
+    },
+}
+
+/// Why [`ParsedCesrFrame::parse`](crate::ParsedCesrFrame::parse) rejected a
+/// buffer.
+#[derive(Debug, thiserror::Error)]
+pub enum ParsedFrameError {
+    /// The buffer is empty.
+    #[error("buffer holds no frame")]
+    Empty,
+    /// Stream framing rejected the buffer (limits, truncation, cold start,
+    /// malformed groups).
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+    /// Bytes follow the one frame the buffer must hold.
+    #[error("{trailing} bytes follow the {frame_len}-byte frame")]
+    TrailingBytes {
+        /// Length of the frame at the head of the buffer.
+        frame_len: usize,
+        /// Bytes after it.
+        trailing: usize,
+    },
+    /// The frame is a standalone attachment group with no event body.
+    #[error("frame is a bare attachment group, not an event message")]
+    BareAttachment,
+    /// The body is a serialization this codec does not decode.
+    #[error("unsupported {domain:?} event body; only JSON is decoded")]
+    UnsupportedBody {
+        /// The body's cold-start domain.
+        domain: ColdCode,
+    },
+    /// A frame region does not fit a [`FrameSpan`](crate::FrameSpan).
+    #[error(transparent)]
+    Span(#[from] FrameSpanError),
+    /// The body is not a canonical KERI 1.0 JSON key event, or its SAID does
+    /// not verify.
+    #[error(transparent)]
+    Body(#[from] CodecError),
+    /// Binary-domain attachments do not transcode to text.
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+    /// An attachment group is malformed or is not controller or witness
+    /// indexed signatures.
+    #[error(transparent)]
+    Attachments(#[from] EventMessageError),
+    /// The framed attachment region holds bytes that are not signature
+    /// groups the router consumed: framing and routing disagree.
+    #[error("{unrouted} framed attachment bytes were not routed")]
+    UnroutedAttachmentBytes {
+        /// Bytes left after routing.
+        unrouted: usize,
+    },
 }

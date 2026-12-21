@@ -1,5 +1,6 @@
 //! Optional wire-edge adapter (feature `wire`): a parsed
-//! [`keri_codec::EventMessage`] converts straight into [`Signed`].
+//! [`keri_codec::EventMessage`] or owned [`keri_codec::ParsedCesrFrame`]
+//! converts straight into [`Signed`].
 //!
 //! The #128 sans-io boundary holds: the default crate takes parsed borrowed
 //! values and exact bytes to verify, but does not parse wire format. This
@@ -12,8 +13,8 @@
 
 use alloc::borrow::Cow;
 use keri_codec::{
-    DiscoveryClaim, EventMessage, ExnMessage, KeyStateNotice, RoutedMessage, TelMessage,
-    TransferableReceipt,
+    DiscoveryClaim, EventMessage, ExnMessage, KeyStateNotice, ParsedCesrFrame, RoutedMessage,
+    TelMessage, TransferableReceipt,
 };
 
 use crate::authority::{Authority, Verified};
@@ -32,6 +33,19 @@ impl<'e> From<&'e EventMessage<'e>> for Signed<'e> {
             body: msg.body(),
             sigs: Cow::Borrowed(msg.sigs()),
             wigs: Cow::Borrowed(msg.wigs()),
+        }
+    }
+}
+
+impl<'e> From<&'e ParsedCesrFrame> for Signed<'e> {
+    /// Borrow an owned frame for the fold: the body span is, by construction,
+    /// the bytes the attached signatures sign.
+    fn from(frame: &'e ParsedCesrFrame) -> Self {
+        Self {
+            event: frame.event(),
+            body: frame.body(),
+            sigs: Cow::Borrowed(frame.controller_sigs()),
+            wigs: Cow::Borrowed(frame.witness_sigs()),
         }
     }
 }

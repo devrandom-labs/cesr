@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `wire`: `Signed::from(&keri_codec::ParsedCesrFrame)` borrows an owned
+  frame's event, signed body, controller signatures and witness receipts for
+  the fold.
+
 ### Changed
 
 - [**breaking**] Threshold judgment in the fold no longer allocates.

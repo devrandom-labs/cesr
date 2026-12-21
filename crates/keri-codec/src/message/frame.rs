@@ -1,0 +1,346 @@
+//! An owned, `'static` key event frame over one shared buffer.
+//!
+//! [`ParsedCesrFrame::parse`] frames a [`Bytes`] buffer with
+//! [`CesrStreamScanner`] (end-of-input mode, so the frame must be complete),
+//! decodes the body as strict canonical JSON with SAID verification, and
+//! routes the attachment groups — text or binary domain — into controller and
+//! witness indexed signatures. Byte regions are stored as validated
+//! [`FrameSpan`]s into the shared buffer rather than as borrows, so the frame
+//! carries no lifetime, is `Send + Sync + 'static`, and clones in O(1): one
+//! reference-count increment for the buffer and one for the decoded event.
+
+use alloc::borrow::Cow;
+use alloc::sync::Arc;
+#[cfg(feature = "alloc")]
+#[allow(
+    unused_imports,
+    reason = "alloc prelude items; subset used per cfg/feature combination"
+)]
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use bytes::Bytes;
+use cesr::b64::Qb2;
+use cesr::core::primitives::{Number, Siger};
+use cesr_stream::cold::ColdCode;
+use cesr_stream::{CesrStreamScanner, FinalStep, FrameDomain, FrameWorkLimits};
+use keri_events::{Identifier, KeriEvent, Said};
+use smallvec::SmallVec;
+
+use super::consume_attachments;
+use crate::error::{FrameSpanError, ParsedFrameError};
+use crate::traits::{Deserialize, JsonLimits};
+
+const _: () = assert!(
+    usize::BITS >= u32::BITS,
+    "keri-codec frame spans require a usize of at least 32 bits"
+);
+
+/// Work policy for [`ParsedCesrFrame::parse`]: stream framing and canonical
+/// JSON body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CesrFrameLimits {
+    /// Body, attachment, group, signature and nesting bounds for framing.
+    pub work: FrameWorkLimits,
+    /// Cumulative object-member and open-container bounds for the body.
+    pub json: JsonLimits,
+}
+
+impl CesrFrameLimits {
+    /// Combine caller-selected framing and JSON work limits.
+    #[must_use]
+    pub const fn new(work: FrameWorkLimits, json: JsonLimits) -> Self {
+        Self { work, json }
+    }
+}
+
+/// A validated byte region of the buffer a [`ParsedCesrFrame`] owns.
+///
+/// Constructed only by [`ParsedCesrFrame::parse`], which checks
+/// `offset + len <= raw.len()` against the frame's own buffer, so
+/// [`ParsedCesrFrame::body`] and [`ParsedCesrFrame::attachment_bytes`] are
+/// always exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameSpan {
+    offset: u32,
+    len: u32,
+}
+
+impl FrameSpan {
+    fn within(range: Range<usize>, raw_len: usize) -> Result<Self, FrameSpanError> {
+        let Range { start, end } = range;
+        let len = end
+            .checked_sub(start)
+            .ok_or(FrameSpanError::Inverted { start, end })?;
+        if end > raw_len {
+            return Err(FrameSpanError::OutOfBounds {
+                start,
+                end,
+                raw_len,
+            });
+        }
+        let narrow = |value: usize| {
+            u32::try_from(value).map_err(|source| FrameSpanError::ExceedsU32 { start, end, source })
+        };
+        Ok(Self {
+            offset: narrow(start)?,
+            len: narrow(len)?,
+        })
+    }
+
+    #[allow(
+        clippy::as_conversions,
+        reason = "usize is at least 32 bits (asserted at compile time above); `From<u32> for usize` does not exist"
+    )]
+    const fn widen(value: u32) -> usize {
+        value as usize
+    }
+
+    /// Byte offset of the region from the start of the frame.
+    #[must_use]
+    pub const fn offset(self) -> u32 {
+        self.offset
+    }
+
+    /// Byte length of the region.
+    #[must_use]
+    pub const fn len(self) -> u32 {
+        self.len
+    }
+
+    /// Whether the region holds no bytes.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// The bytes of this region within `raw`.
+    ///
+    /// Against the buffer of the frame that produced the span this is exactly
+    /// the region. Against any other buffer it is the intersection of the
+    /// region with that buffer, which is shorter (possibly empty) when the
+    /// buffer ends before the region does; it never panics.
+    #[inline]
+    #[must_use]
+    pub fn slice(self, raw: &Bytes) -> &[u8] {
+        let tail = raw.get(Self::widen(self.offset)..).unwrap_or_default();
+        tail.get(..Self::widen(self.len)).unwrap_or(tail)
+    }
+}
+
+/// Where a frame's attachment groups sit and which CESR domain they use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttachmentRegion {
+    /// The body is followed by no attachment group.
+    Absent,
+    /// qb64 text-domain groups.
+    Text(FrameSpan),
+    /// qb2 binary-domain groups.
+    Binary(FrameSpan),
+}
+
+impl AttachmentRegion {
+    /// The region's span, or `None` when there are no attachments.
+    #[must_use]
+    pub const fn span(self) -> Option<FrameSpan> {
+        match self {
+            Self::Absent => None,
+            Self::Text(span) | Self::Binary(span) => Some(span),
+        }
+    }
+}
+
+/// The decoded part of a frame, shared between clones.
+#[derive(Debug)]
+struct DecodedEvent {
+    event: KeriEvent<'static>,
+    controller_sigs: SmallVec<[Siger<'static>; 3]>,
+    witness_sigs: SmallVec<[Siger<'static>; 3]>,
+}
+
+impl DecodedEvent {
+    /// Route the frame's attachment groups into `event`'s controller and
+    /// witness signatures; binary groups are transcoded to text first.
+    fn attach(
+        event: KeriEvent<'static>,
+        raw: &Bytes,
+        attachments: AttachmentRegion,
+    ) -> Result<Self, ParsedFrameError> {
+        let mut decoded = Self {
+            event,
+            controller_sigs: SmallVec::new(),
+            witness_sigs: SmallVec::new(),
+        };
+        let text: Cow<'_, [u8]> = match attachments {
+            AttachmentRegion::Absent => return Ok(decoded),
+            AttachmentRegion::Text(span) => Cow::Borrowed(span.slice(raw)),
+            AttachmentRegion::Binary(span) => {
+                let mut text = Vec::new();
+                Qb2(span.slice(raw)).encode_into(&mut text)?;
+                Cow::Owned(text)
+            }
+        };
+        let rest = consume_attachments(
+            &text,
+            &mut decoded.controller_sigs,
+            &mut decoded.witness_sigs,
+        )?;
+        if !rest.is_empty() {
+            return Err(ParsedFrameError::UnroutedAttachmentBytes {
+                unrouted: rest.len(),
+            });
+        }
+        Ok(decoded)
+    }
+}
+
+/// One complete key event message, owned and `'static`.
+///
+/// The buffer is the exact frame (body followed by its attachment groups);
+/// the body span is what the attached signatures sign. The event and its
+/// signatures are decoded once and shared by every clone.
+#[derive(Debug, Clone)]
+pub struct ParsedCesrFrame {
+    raw: Bytes,
+    body: FrameSpan,
+    attachments: AttachmentRegion,
+    decoded: Arc<DecodedEvent>,
+}
+
+impl ParsedCesrFrame {
+    /// Parse `raw` as exactly one complete key event message.
+    ///
+    /// # Errors
+    ///
+    /// - [`ParsedFrameError::Empty`] for an empty buffer.
+    /// - [`ParsedFrameError::Scan`] when framing rejects the buffer: a limit
+    ///   in `limits.work` is exceeded, the buffer ends inside the frame, the
+    ///   first byte cannot start a frame, or a group is malformed.
+    /// - [`ParsedFrameError::TrailingBytes`] when bytes follow the frame.
+    /// - [`ParsedFrameError::BareAttachment`] when the frame has no body.
+    /// - [`ParsedFrameError::UnsupportedBody`] for a CBOR or `MessagePack`
+    ///   body.
+    /// - [`ParsedFrameError::Body`] when the body is not a canonical KERI
+    ///   1.0 JSON key event or its SAID does not verify.
+    /// - [`ParsedFrameError::BinaryAttachments`] when binary attachments do
+    ///   not transcode, [`ParsedFrameError::Attachments`] when a group is not
+    ///   controller or witness indexed signatures.
+    /// - [`ParsedFrameError::UnroutedAttachmentBytes`] when the framed
+    ///   attachment region holds bytes the signature router does not consume.
+    /// - [`ParsedFrameError::Span`] when the frame exceeds `u32` offsets.
+    pub fn parse(raw: Bytes, limits: CesrFrameLimits) -> Result<Self, ParsedFrameError> {
+        let offsets = match CesrStreamScanner::new(limits.work).into_eof().scan(&raw) {
+            FinalStep::Complete { frame, consumed } => {
+                let frame_len = consumed.get();
+                let trailing = raw.len().checked_sub(frame_len).ok_or_else(|| {
+                    FrameSpanError::OutOfBounds {
+                        start: 0,
+                        end: frame_len,
+                        raw_len: raw.len(),
+                    }
+                })?;
+                if trailing > 0 {
+                    return Err(ParsedFrameError::TrailingBytes {
+                        frame_len,
+                        trailing,
+                    });
+                }
+                frame
+            }
+            FinalStep::Exhausted => return Err(ParsedFrameError::Empty),
+            FinalStep::Malformed(reason) => return Err(ParsedFrameError::Scan(reason)),
+        };
+        let body_range = offsets.body().ok_or(ParsedFrameError::BareAttachment)?;
+        let body = FrameSpan::within(body_range, raw.len())?;
+        let attachment_span = FrameSpan::within(offsets.attachments(), raw.len())?;
+        let attachments = match offsets.attachment_domain() {
+            None => AttachmentRegion::Absent,
+            Some(FrameDomain::Text) => AttachmentRegion::Text(attachment_span),
+            Some(FrameDomain::Binary) => AttachmentRegion::Binary(attachment_span),
+        };
+        let body_bytes = body.slice(&raw);
+        if let Some(&first) = body_bytes.first()
+            && let domain @ (ColdCode::Cbor | ColdCode::MessagePack) =
+                ColdCode::detect(first).map_err(|source| ParsedFrameError::Scan(source.into()))?
+        {
+            return Err(ParsedFrameError::UnsupportedBody { domain });
+        }
+        let event = KeriEvent::deserialize(body_bytes, limits.json)?.into_static();
+        let decoded = DecodedEvent::attach(event, &raw, attachments)?;
+        Ok(Self {
+            raw,
+            body,
+            attachments,
+            decoded: Arc::new(decoded),
+        })
+    }
+
+    /// The exact frame: body followed by its attachment groups.
+    #[must_use]
+    pub const fn raw(&self) -> &Bytes {
+        &self.raw
+    }
+
+    /// The serialized body the attached signatures sign.
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        self.body.slice(&self.raw)
+    }
+
+    /// The body's span within [`raw`](Self::raw).
+    #[must_use]
+    pub const fn body_span(&self) -> FrameSpan {
+        self.body
+    }
+
+    /// The attachment groups' span and domain.
+    #[must_use]
+    pub const fn attachments(&self) -> AttachmentRegion {
+        self.attachments
+    }
+
+    /// The attachment groups as received (empty when there are none).
+    #[must_use]
+    pub fn attachment_bytes(&self) -> &[u8] {
+        self.attachments
+            .span()
+            .map_or(&[], |span| span.slice(&self.raw))
+    }
+
+    /// The decoded key event.
+    #[must_use]
+    pub fn event(&self) -> &KeriEvent<'static> {
+        &self.decoded.event
+    }
+
+    /// The event's SAID (`d`), verified against the body.
+    #[must_use]
+    pub fn event_said(&self) -> &Said<'static> {
+        self.decoded.event.said()
+    }
+
+    /// The identifier the event belongs to (`i`).
+    #[must_use]
+    pub fn subject_aid(&self) -> &Identifier<'static> {
+        self.decoded.event.prefix()
+    }
+
+    /// The event's sequence number (`s`), over the full 128-bit ordinal range
+    /// keripy accepts.
+    #[must_use]
+    pub fn sequence_no(&self) -> Number {
+        self.decoded.event.sn()
+    }
+
+    /// Controller indexed signatures (`-A`).
+    #[must_use]
+    pub fn controller_sigs(&self) -> &[Siger<'static>] {
+        &self.decoded.controller_sigs
+    }
+
+    /// Witness indexed signatures (`-B`).
+    #[must_use]
+    pub fn witness_sigs(&self) -> &[Siger<'static>] {
+        &self.decoded.witness_sigs
+    }
+}
