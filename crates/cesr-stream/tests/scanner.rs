@@ -806,7 +806,10 @@ fn non_frame_byte_after_a_body_returns_the_body_then_rejects() {
             panic!("{byte:#04x}: body frame was not returned");
         };
         assert_eq!(consumed.get(), head.len());
-        assert_eq!(layout(&frame), (Some(0..head.len()), head.len()..head.len(), None));
+        assert_eq!(
+            layout(&frame),
+            (Some(0..head.len()), head.len()..head.len(), None)
+        );
         assert_eq!(
             scanner.scan(&stream[head.len()..]),
             StreamStep::Malformed(FrameRejectReason::InvalidColdStart { byte })
@@ -865,10 +868,7 @@ fn pathed_material_counts_signatures_and_depth() {
 }
 
 fn body_with_attachments() -> Vec<u8> {
-    let embedded = concat(&[
-        &body("icpx"),
-        &counter(CounterCodeV1::ControllerIdxSigs, 0),
-    ]);
+    let embedded = concat(&[&body("icpx"), &counter(CounterCodeV1::ControllerIdxSigs, 0)]);
     assert_eq!(embedded.len() % 4, 0);
     concat(&[
         &counter(CounterCodeV1::BodyWithAttachmentGroup, embedded.len() / 4),

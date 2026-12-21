@@ -350,7 +350,10 @@ fn hostile_declarations_allocate_only_for_received_bytes() {
             matches!(waiting, StreamStep::Incomplete { min_additional_bytes } if min_additional_bytes.get() >= 1 << 20),
             "{waiting:?}"
         );
-        assert!(waiting_bytes <= 64, "{waiting_bytes} bytes allocated for {header:?}");
+        assert!(
+            waiting_bytes <= 64,
+            "{waiting_bytes} bytes allocated for {header:?}"
+        );
 
         let (step, allocations, bytes) = measure(|| CesrStreamScanner::new(tight).scan(header));
         assert!(
@@ -364,6 +367,9 @@ fn hostile_declarations_allocate_only_for_received_bytes() {
             ),
             "{step:?}"
         );
-        assert!(bytes <= 64, "{allocations} allocations / {bytes} bytes for {header:?}");
+        assert!(
+            bytes <= 64,
+            "{allocations} allocations / {bytes} bytes for {header:?}"
+        );
     }
 }

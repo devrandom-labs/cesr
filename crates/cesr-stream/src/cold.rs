@@ -186,7 +186,10 @@ mod tests {
                 Ok(ColdCode::CesrBinary) => assert_eq!(tritet, Tritet::CtOpB2),
                 Ok(ColdCode::Cbor) => assert_eq!(tritet, Tritet::Cbor),
                 Ok(ColdCode::MessagePack) => {
-                    assert!(matches!(tritet, Tritet::Mgpk1 | Tritet::Mgpk2), "{byte:#04x}");
+                    assert!(
+                        matches!(tritet, Tritet::Mgpk1 | Tritet::Mgpk2),
+                        "{byte:#04x}"
+                    );
                 }
                 Ok(ColdCode::Json) => assert_eq!(tritet, Tritet::Json),
                 Ok(ColdCode::CesrBase64) => assert!(byte.is_ascii(), "{byte:#04x}"),

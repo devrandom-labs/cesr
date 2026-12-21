@@ -345,7 +345,10 @@ fn matter_qb64_rejects_base64_padding() {
             );
         }
     }
-    for forged in [&b"MA=="[..], &[b"D".as_slice(), &[b'A'; 41], b"=="].concat()] {
+    for forged in [
+        &b"MA=="[..],
+        &[b"D".as_slice(), &[b'A'; 41], b"=="].concat(),
+    ] {
         let result = MatterBuilder::new().from_qualified_base64(forged);
         assert!(
             matches!(
@@ -402,7 +405,13 @@ fn post_quantum_indexed_pad_and_lead_bits_are_rejected_exhaustively() {
         let binary = indexer(*code, 0, 0, &raw_bytes(layout.raw_bytes(), 3)).to_qb2();
         let pad_bits = 2 * layout.pad_size();
         let flips = (0..pad_bits)
-            .map(|bit| (layout.code_bytes() - 1, 1u8 << bit, PayloadError::NonZeroPadBits))
+            .map(|bit| {
+                (
+                    layout.code_bytes() - 1,
+                    1u8 << bit,
+                    PayloadError::NonZeroPadBits,
+                )
+            })
             .chain((0..8 * layout.lead_bytes()).map(|bit| {
                 (
                     layout.code_bytes() + bit / 8,
