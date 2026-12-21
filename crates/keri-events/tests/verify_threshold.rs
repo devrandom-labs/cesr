@@ -5,7 +5,7 @@ use cesr::core::matter::code::VerKeyCode;
 use cesr::crypto::algo::Ed25519;
 use cesr::crypto::keypair::KeyPair;
 use cesr::crypto::verify_indexed;
-use keri_events::SigningThreshold;
+use keri_events::{SigningThreshold, ThresholdBitmask, ThresholdVerdict};
 
 #[test]
 fn verified_indices_satisfy_threshold() {
@@ -20,6 +20,14 @@ fn verified_indices_satisfy_threshold() {
     let indices: Vec<u32> = verify_indexed(&keys, message, &signatures)
         .collect::<Result<_, _>>()
         .unwrap();
-    assert!(SigningThreshold::Simple(3).satisfied_by(indices.iter().copied()));
-    assert!(!SigningThreshold::Simple(4).satisfied_by(indices));
+    assert_eq!(indices, [0, 1, 2]);
+    let signers = ThresholdBitmask::from_indices(indices).unwrap();
+    assert_eq!(
+        SigningThreshold::Simple(3).judge(signers),
+        Ok(ThresholdVerdict::Satisfied)
+    );
+    assert_eq!(
+        SigningThreshold::Simple(4).judge(signers),
+        Ok(ThresholdVerdict::Unsatisfied)
+    );
 }

@@ -5,7 +5,9 @@ use alloc::vec::Vec;
 
 use cesr::core::primitives::{Siger, Verfer};
 use cesr::crypto::verify;
-use keri_events::{BasicPrefix, SigningThreshold, VerifyingKey};
+use keri_events::{
+    BasicPrefix, SigningThreshold, ThresholdBitmask, ThresholdVerdict, VerifyingKey,
+};
 
 use crate::error::Rejection;
 
@@ -83,8 +85,9 @@ impl Verifier {
         bytes: &[u8],
         sigs: &'s [Siger<'s>],
     ) -> Result<Vec<&'s Siger<'s>>, Rejection> {
+        ThresholdBitmask::check_capacity(keys.len())?;
         let mut seen = SeenWireSignatures::default();
-        let mut indices = Vec::new();
+        let mut signers = ThresholdBitmask::new();
         let mut valid = Vec::new();
         for sig in sigs {
             if !seen.insert(sig) {
@@ -97,17 +100,15 @@ impl Verifier {
                 continue;
             };
             if verify(key.as_verfer(), bytes, sig).is_ok() {
-                indices.push(sig.index());
+                signers.insert(sig.index())?;
                 valid.push(sig);
             }
         }
-        indices.sort_unstable();
-        indices.dedup();
-        let verified = indices.len();
-        if threshold.satisfied_by_sorted_unique(&indices) {
-            Ok(valid)
-        } else {
-            Err(Rejection::MissingSignatures { verified })
+        match threshold.judge(signers)? {
+            ThresholdVerdict::Satisfied => Ok(valid),
+            ThresholdVerdict::Unsatisfied => Err(Rejection::MissingSignatures {
+                verified: signers.positions().len(),
+            }),
         }
     }
 }

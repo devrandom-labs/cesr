@@ -289,9 +289,9 @@ mod tests {
         assert_eq!(event.sn().value(), 0);
         assert_eq!(*event.said().code(), DigestCode::Blake3_256);
         assert_eq!(event.keys().len(), 1);
-        assert!(event.threshold().satisfied_by([0]));
+        assert_eq!(event.threshold(), &SigningThreshold::Simple(1));
         assert_eq!(event.next_keys().len(), 1);
-        assert!(event.next_threshold().satisfied_by([0]));
+        assert_eq!(event.next_threshold(), &SigningThreshold::Simple(1));
         assert_eq!(event.witnesses().len(), 1);
         assert_eq!(event.witness_threshold().value(), 1);
         assert_eq!(event.config(), &[ConfigTrait::EstOnly]);

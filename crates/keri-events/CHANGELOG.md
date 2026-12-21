@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ThresholdBitmask`: a zero-allocation, `Copy` set of up to 128 distinct
+  signer positions in one `u128` (`insert` is idempotent and rejects
+  positions `>= 128` with `ThresholdBitmaskError::IndexOutOfRange`;
+  `contains`, `count` (`u128::count_ones`), ascending `positions()`
+  iteration, and `check_capacity` for whole signer lists, which fails with
+  `ThresholdBitmaskError::CapacityExceeded`).
+- `SigningThreshold::judge(ThresholdBitmask)` returns a closed
+  `ThresholdVerdict` (`Satisfied` | `Unsatisfied`) or a typed
+  `ThresholdSatisfactionError` (`ZeroDenominator`, `WeightSumOverflow`).
+  Weighted clauses are summed in exact `u128` rationals over the least
+  common denominator, reduced by the greatest common divisor after each
+  term (`checked_mul` / `checked_add` throughout), and stop as soon as a
+  clause reaches one. An overflow is reported only when no other clause
+  already makes the verdict exactly unsatisfied.
+
+### Changed
+
+- [**breaking**] `SigningThreshold::satisfied_by` and
+  `SigningThreshold::satisfied_by_sorted_unique` are removed. Both returned
+  `bool` and folded unrepresentable input into `false`; verifiers now build
+  a `ThresholdBitmask` (which rejects positions `>= 128`) and call `judge`,
+  which keeps every failure typed.
+- Weighted satisfaction no longer overflows on legitimate sums whose
+  unreduced product of denominators exceeds `u64` (for example two
+  `1/u64::MAX` weights, previously `false` via overflow, are now judged
+  exactly as `2/u64::MAX < 1`).
+
 ## [0.6.0](https://github.com/devrandom-labs/cesr/compare/keri-events-v0.5.0...keri-events-v0.6.0) - 2026-10-02
 
 ### Added

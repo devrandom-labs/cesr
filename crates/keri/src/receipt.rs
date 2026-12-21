@@ -35,11 +35,11 @@
 //! (the K4 [`DelegationEvidence`](crate::DelegationEvidence) precedent),
 //! and failures classify via [`ReceiptError::disposition`].
 
-use alloc::vec::Vec;
-
 use cesr::core::primitives::{Number, Siger};
 use cesr::crypto::{IndexedVerifyError, verify};
-use keri_events::{BasicPrefix, Identifier, Receipt, Said, VerifyingKey};
+use keri_events::{
+    BasicPrefix, Identifier, Receipt, Said, ThresholdBitmask, ThresholdBitmaskError, VerifyingKey,
+};
 
 use crate::authority::Witnessing;
 use crate::error::{Disposition, EvidenceKind};
@@ -263,7 +263,7 @@ impl Witnessing<'_> {
     ///
     /// The set is host state — the host collects one [`WitnessIndex`] per
     /// accepted receipt (wig or promoted couple) and asks for the verdict
-    /// here. Duplicates count once (sort + dedup, matching
+    /// here. Duplicates count once (a [`ThresholdBitmask`], matching
     /// [`receipted_by`](Self::receipted_by)'s distinct-index semantics);
     /// positions beyond the witness count are dropped defensively — this
     /// module validates at its own boundary, because a [`WitnessIndex`]
@@ -278,7 +278,9 @@ impl Witnessing<'_> {
     /// # Errors
     ///
     /// Returns [`ReceiptError::InsufficientReceipts`] if fewer than TOAD
-    /// distinct in-range positions are present.
+    /// distinct in-range positions are present, or
+    /// [`ReceiptError::WitnessCapacity`] if the witness set exceeds
+    /// [`ThresholdBitmask::CAPACITY`].
     pub fn accounted_by<I>(&self, indices: I) -> Result<(), ReceiptError>
     where
         I: IntoIterator<Item = WitnessIndex>,
@@ -287,14 +289,15 @@ impl Witnessing<'_> {
         if required == 0 {
             return Ok(());
         }
-        let mut positions: Vec<u32> = indices
-            .into_iter()
-            .map(WitnessIndex::value)
-            .filter(|position| usize::try_from(*position).is_ok_and(|i| i < self.witnesses().len()))
-            .collect();
-        positions.sort_unstable();
-        positions.dedup();
-        let valid = positions.len();
+        let witness_count = self.witnesses().len();
+        ThresholdBitmask::check_capacity(witness_count)?;
+        let present = ThresholdBitmask::from_indices(
+            indices
+                .into_iter()
+                .map(WitnessIndex::value)
+                .filter(|position| usize::try_from(*position).is_ok_and(|i| i < witness_count)),
+        )?;
+        let valid = present.positions().len();
         if usize::try_from(required).is_ok_and(|r| valid >= r) {
             Ok(())
         } else {
@@ -390,6 +393,15 @@ pub enum ReceiptError {
     #[error("no endorsement signature verified")]
     NoVerifiedSignatures,
 
+    /// The governing witness set is longer than the 128 positions a
+    /// [`ThresholdBitmask`] accounts.
+    ///
+    /// Disposition: [`Terminal`](Disposition::Terminal) — the witness set
+    /// is fixed by accepted state. keripy has no such bound; this is a
+    /// recorded divergence (`docs/keripy-parity/ledger.md`).
+    #[error(transparent)]
+    WitnessCapacity(#[from] ThresholdBitmaskError),
+
     /// Fewer distinct witnesses than the TOAD requires have a valid
     /// receipt over the event.
     ///
@@ -426,7 +438,8 @@ impl ReceiptError {
             | Self::EstablishmentMismatch
             | Self::NoAuthorityKeys
             | Self::EndorsementIndexOutOfRange { .. }
-            | Self::NoVerifiedSignatures => Disposition::Terminal,
+            | Self::NoVerifiedSignatures
+            | Self::WitnessCapacity(_) => Disposition::Terminal,
             Self::EvidenceRequired => Disposition::Awaiting(EvidenceKind::ReceiptorEstablishment),
             Self::InsufficientReceipts { valid, required } => {
                 Disposition::Awaiting(EvidenceKind::WitnessReceipts {
@@ -645,6 +658,34 @@ mod tests {
         // set, not this one — the out-of-range position is dropped, and
         // the in-range one still satisfies the toad.
         assert!(witnessing.accounted_by([index, WitnessIndex(9)]).is_ok());
+    }
+
+    #[test]
+    fn accounting_counts_the_last_bitmask_position() {
+        let (_, prefixes) = witnesses(128);
+        let witnessing = Witnessing::new(&prefixes, Toad::from_wire(2));
+        let last = witnessing.witness_index(&prefixes[127]).unwrap();
+        assert_eq!(last.value(), 127);
+        assert!(witnessing.accounted_by([WitnessIndex(0), last]).is_ok());
+        assert!(matches!(
+            witnessing.accounted_by([last, last]),
+            Err(ReceiptError::InsufficientReceipts {
+                valid: 1,
+                required: 2
+            })
+        ));
+    }
+
+    #[test]
+    fn accounting_rejects_a_witness_set_beyond_bitmask_capacity() {
+        let (_, prefixes) = witnesses(129);
+        let witnessing = Witnessing::new(&prefixes, Toad::from_wire(1));
+        let err = witnessing.accounted_by([WitnessIndex(0)]).unwrap_err();
+        assert!(matches!(
+            err,
+            ReceiptError::WitnessCapacity(ThresholdBitmaskError::CapacityExceeded { count: 129 })
+        ));
+        assert_eq!(err.disposition(), Disposition::Terminal);
     }
 
     #[test]

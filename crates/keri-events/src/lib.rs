@@ -68,7 +68,10 @@ pub use seal::{OpaqueSeal, Seal};
 pub use tel::{
     BackedIssue, BackedRevoke, Issue, RegistryInception, RegistryRotation, Revoke, TelEvent,
 };
-pub use threshold::{SigningThreshold, SigningThresholdError, WeightedThreshold};
+pub use threshold::{
+    Positions, SigningThreshold, SigningThresholdError, ThresholdBitmask, ThresholdBitmaskError,
+    ThresholdSatisfactionError, ThresholdVerdict, WeightedThreshold,
+};
 pub use threshold_form::ThresholdForm;
 pub use toad::{Toad, ToadError};
 

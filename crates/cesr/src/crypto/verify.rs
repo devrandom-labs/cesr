@@ -69,8 +69,8 @@ pub fn verify<S: Signature>(
 /// index is CESR framing metadata and is not part of the signed payload.
 ///
 /// Compose threshold satisfaction over the yielded indices:
-/// `verify_indexed(keys, data, sigs).collect::<Result<Vec<_>, _>>()?` then
-/// `threshold.satisfied_by(indices)`.
+/// collect the yielded indices into a `keri_events::ThresholdBitmask`, then
+/// `threshold.judge(signers)`.
 pub fn verify_indexed<'a>(
     keys: &'a [Verfer<'a>],
     data: &'a [u8],

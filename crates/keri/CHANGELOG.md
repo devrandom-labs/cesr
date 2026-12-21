@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- [**breaking**] Threshold judgment in the fold no longer allocates.
+  Controller signatures (`Authority::verify`), prior-next exposure
+  (`Commitment::verify_opening`), witness receipts
+  (`Witnessing::receipted_by`), and TOAD accounting
+  (`Witnessing::accounted_by`) now collect distinct positions in a
+  `keri_events::ThresholdBitmask` instead of a sorted, deduplicated `Vec`,
+  and match the closed `keri_events::ThresholdVerdict`.
+- [**breaking**] New `Rejection::SignerCapacity(ThresholdBitmaskError)`
+  (terminal): a key list, committed next-digest list, or witness set longer
+  than 128 positions is rejected. keripy has no such bound. The divergence
+  is recorded in `docs/keripy-parity/ledger.md`, and no keripy corpus row
+  comes close to the bound.
+- [**breaking**] New `Rejection::ThresholdEvaluation(ThresholdSatisfactionError)`
+  (terminal): a weighted threshold with a zero-denominator weight, or with an
+  exact sum beyond 128-bit rational arithmetic, is rejected as a typed error
+  instead of failing as `MissingSignatures`.
+- [**breaking**] New `ReceiptError::WitnessCapacity(ThresholdBitmaskError)`
+  (terminal) for `accounted_by` over a witness set longer than 128.
+
 ## [0.1.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.0.15...keri-rs-v0.1.0) - 2026-10-02
 
 ### Added
