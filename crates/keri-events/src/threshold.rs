@@ -119,7 +119,7 @@ pub struct WeightedThreshold {
 
 /// Why a [`SigningThreshold`] is not well-formed for a given key count, or
 /// cannot be represented.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum SigningThresholdError {
     /// A simple threshold that requires zero signatures.
     #[error("simple threshold must require at least one signature")]

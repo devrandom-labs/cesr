@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `SigningThresholdError` is `Clone` and `Copy`.
 - [**breaking**] `RegistryInception::{config, backers}` and
   `RegistryRotation::{backer_cuts, backer_additions}` return slices
   (`&[T]`) instead of `&Vec<T>`.

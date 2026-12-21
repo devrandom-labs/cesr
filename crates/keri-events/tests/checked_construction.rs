@@ -17,7 +17,7 @@ use keri_events::{
     InceptionEvent, InceptionFields, InceptionIdentityError, MemberSetError, RegistryInception,
     RegistryInceptionError, RegistryInceptionFields, RegistryRotation, RegistryRotationFields,
     RotationError, RotationEvent, RotationFields, Said, Seal, SigningThreshold,
-    SigningThresholdError, ThresholdForm, Toad, ToadError, VerifyingKey,
+    SigningThresholdError, ThresholdForm, Toad, ToadError, VerifyingKey, Weight, WeightedThreshold,
 };
 
 fn nonce() -> Noncer<'static> {
@@ -189,6 +189,111 @@ fn inception_rejects_each_structural_law() {
     );
 }
 
+fn weighted(clauses: &[&[(u64, u64)]]) -> SigningThreshold {
+    SigningThreshold::Weighted(
+        WeightedThreshold::from_nested(
+            clauses
+                .iter()
+                .map(|clause| {
+                    clause
+                        .iter()
+                        .map(|&(num, den)| Weight::new(num, den).unwrap())
+                        .collect()
+                })
+                .collect(),
+        )
+        .unwrap(),
+    )
+}
+
+/// A basic-prefix inception controlled by the key with `code`/`fill`.
+fn basic(code: VerKeyCode, fill: u8) -> InceptionFields<'static> {
+    let only = key(code, fill);
+    InceptionFields {
+        prefix: Identifier::Basic(BasicPrefix::from_matter(only.as_matter().clone())),
+        keys: vec![only],
+        threshold: SigningThreshold::Simple(1),
+        ..icp()
+    }
+}
+
+#[test]
+fn inception_rejects_each_identity_law() {
+    let transferable = basic(VerKeyCode::Ed25519, 7);
+    assert!(InceptionEvent::new(transferable.clone()).is_ok());
+
+    let mut threshold = transferable.clone();
+    threshold.threshold = weighted(&[&[(1, 1)]]);
+    let mut mismatch = transferable;
+    mismatch.keys = vec![key(VerKeyCode::Ed25519, 8)];
+
+    let mut next_keys = basic(VerKeyCode::Ed25519N, 7);
+    next_keys.witnesses = vec![];
+    next_keys.witness_threshold = Toad::from_wire(0);
+    let mut witnesses = next_keys.clone();
+    witnesses.next_keys = vec![];
+    witnesses.next_threshold = SigningThreshold::Simple(0);
+    let mut anchors = witnesses.clone();
+    witnesses.witnesses = vec![witness(4)];
+    witnesses.witness_threshold = Toad::from_wire(1);
+    anchors.anchors = vec![event_seal()];
+    let mut nontransferable = anchors.clone();
+    nontransferable.anchors = vec![];
+    assert!(InceptionEvent::new(nontransferable).is_ok());
+
+    for (fields, expected) in [
+        (threshold, InceptionIdentityError::BasicThreshold),
+        (mismatch, InceptionIdentityError::BasicKeyMismatch),
+        (next_keys, InceptionIdentityError::NonTransferableNextKeys),
+        (witnesses, InceptionIdentityError::NonTransferableWitnesses),
+        (anchors, InceptionIdentityError::NonTransferableAnchors),
+    ] {
+        assert_eq!(
+            InceptionEvent::new(fields),
+            Err(InceptionError::Identity(expected))
+        );
+    }
+}
+
+#[test]
+fn inception_rejects_each_weighted_threshold_law() {
+    for (threshold, expected) in [
+        (weighted(&[]), SigningThresholdError::EmptyClauseList),
+        (
+            weighted(&[&[(1, 1)], &[]]),
+            SigningThresholdError::EmptyClause,
+        ),
+        (
+            weighted(&[&[(1, 2), (1, 2), (1, 2)]]),
+            SigningThresholdError::ExceedsKeyCount {
+                required: 3,
+                key_count: 2,
+            },
+        ),
+        (
+            weighted(&[&[(1, 1)], &[(1, 2)]]),
+            SigningThresholdError::UnsatisfiableClause { clause: 1 },
+        ),
+    ] {
+        let mut kt = icp();
+        kt.threshold = threshold.clone();
+        assert_eq!(
+            InceptionEvent::new(kt),
+            Err(InceptionError::SigningThreshold { source: expected })
+        );
+        let mut nt = icp();
+        nt.next_keys = vec![digest(3), digest(4)];
+        nt.next_threshold = threshold;
+        assert_eq!(
+            InceptionEvent::new(nt),
+            Err(InceptionError::NextThreshold { source: expected })
+        );
+    }
+    let mut half = icp();
+    half.threshold = weighted(&[&[(1, 2), (1, 2)]]);
+    assert!(InceptionEvent::new(half).is_ok());
+}
+
 #[test]
 fn abandoned_inception_skips_the_next_threshold_law() {
     let mut abandoned = icp();
@@ -247,6 +352,25 @@ fn rotation_rejects_each_structural_law() {
             }
         ))
     );
+}
+
+#[test]
+fn rotation_rejects_a_witness_repeated_within_one_delta() {
+    let mut removals = rot();
+    removals.witness_removals = vec![witness(4), witness(4)];
+    let mut additions = rot();
+    additions.witness_additions = vec![witness(6), witness(6)];
+    for (fields, set) in [
+        (removals, "witness removals"),
+        (additions, "witness additions"),
+    ] {
+        assert_eq!(
+            RotationEvent::new(fields),
+            Err(RotationError::WitnessDeltas(MemberSetError::Duplicate {
+                set
+            }))
+        );
+    }
 }
 
 #[test]
@@ -321,6 +445,16 @@ fn registry_rotation_rejects_overlapping_deltas() {
         Err(MemberSetError::CutAddOverlap {
             cuts: "backer cuts",
             additions: "backer additions"
+        })
+    );
+    assert_eq!(
+        RegistryRotation::new(fields(vec![witness(1), witness(1)], vec![])),
+        Err(MemberSetError::Duplicate { set: "backer cuts" })
+    );
+    assert_eq!(
+        RegistryRotation::new(fields(vec![], vec![witness(2), witness(2)])),
+        Err(MemberSetError::Duplicate {
+            set: "backer additions"
         })
     );
 }
