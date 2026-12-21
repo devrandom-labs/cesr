@@ -250,13 +250,19 @@ fn ml_dsa_sign_verify_round_trip_through_material_and_cesr() {
 
 #[test]
 fn slh_dsa_sign_verify_round_trip_through_material_and_cesr() {
-    let key = SlhDsaSigningKey::generate(SlhDsaParameterSet::Shake128s).unwrap();
-    let message = b"post-quantum key event";
-    let hedged = key.sign(message).unwrap();
-    assert_ne!(hedged, key.sign_deterministic(message).unwrap());
-    let material = VerifyingKeyMaterial::from(key.verifying_key());
-    material.verify(message, &hedged).unwrap();
-    assert_cesr_primitives_verify(&material, message, &hedged);
+    for set in SLH_DSA {
+        let key = SlhDsaSigningKey::generate(set).unwrap();
+        let message = b"post-quantum key event";
+        let hedged = key.sign(message).unwrap();
+        let deterministic = key.sign_deterministic(message).unwrap();
+        assert_eq!(deterministic, key.sign_deterministic(message).unwrap());
+        assert_ne!(hedged, deterministic, "{set:?}");
+        let material = VerifyingKeyMaterial::from(key.verifying_key());
+        for signature in [&hedged, &deterministic] {
+            material.verify(message, signature).unwrap();
+        }
+        assert_cesr_primitives_verify(&material, message, &hedged);
+    }
 }
 
 /// A post-quantum key and signature carried as CESR primitives (`Verfer`,
@@ -314,35 +320,96 @@ fn verify_rejects_a_signature_from_another_post_quantum_algorithm() {
 
 // ── Structural rejection (RUSTSEC-2026-0077 class) ─────────────────────
 
-/// ML-DSA signature `c̃ ‖ z ‖ h`: `c̃` is λ/4 bytes (48 for ML-DSA-65, 64 for
-/// ML-DSA-87; FIPS 204 Table 1) and each coefficient of `z` is packed as
-/// `γ1 − z` in 20 bits (γ1 = 2¹⁹, Algorithm 26). Zeroing the first packed
-/// coefficient sets `z₀ = γ1`, past the `γ1 − β` bound Algorithm 8 enforces.
+/// ML-DSA signature `c̃ ‖ z ‖ h` (FIPS 204 Algorithm 26): `c̃` is λ/4 bytes,
+/// and each of the `ℓ·256` coefficients of `z` is packed little-endian as
+/// `u = γ1 − z` in 20 bits (γ1 = 2¹⁹). Verification rejects
+/// `‖z‖∞ ≥ γ1 − β` (Algorithm 8), with β = τ·η: 49·4 = 196 for ML-DSA-65 and
+/// 60·2 = 120 for ML-DSA-87 (Table 1; libcrux-ml-dsa 0.0.13
+/// `constants.rs`, `ml_dsa_generic.rs` verify).
+struct ResponseLayout {
+    set: MlDsaParameterSet,
+    commitment_len: usize,
+    coefficients: usize,
+    beta: u32,
+}
+
+const RESPONSE_LAYOUTS: [ResponseLayout; 2] = [
+    ResponseLayout {
+        set: MlDsaParameterSet::MlDsa65,
+        commitment_len: 48,
+        coefficients: 5 * 256,
+        beta: 196,
+    },
+    ResponseLayout {
+        set: MlDsaParameterSet::MlDsa87,
+        commitment_len: 64,
+        coefficients: 7 * 256,
+        beta: 120,
+    },
+];
+
+const GAMMA1: u32 = 1 << 19;
+
+fn pack_response_coefficient(signature: &mut [u8], commitment_len: usize, index: usize, u: u32) {
+    for bit in 0..20 {
+        let position = 20 * index + bit;
+        let byte = &mut signature[commitment_len + position / 8];
+        let mask = 1u8 << (position % 8);
+        if (u >> bit) & 1 == 1 {
+            *byte |= mask;
+        } else {
+            *byte &= !mask;
+        }
+    }
+}
+
+/// The first and last coefficients of `z`, packed at `|z| = γ1 − β` from
+/// either side, are rejected by the norm bound; one step inside the bound
+/// passes it and fails only the commitment check. `u = 0` (`z = γ1`) is the
+/// RUSTSEC-2026-0077 overflow class.
 #[test]
-fn ml_dsa_response_beyond_gamma1_bound_is_a_typed_rejection() {
-    for (set, commitment_len) in [
-        (MlDsaParameterSet::MlDsa65, 48),
-        (MlDsaParameterSet::MlDsa87, 64),
-    ] {
-        let key = MlDsaSigningKey::from_seed(set, &[9; 32]);
-        let mut signature = key
-            .sign_deterministic(b"gamma")
-            .unwrap()
-            .as_bytes()
-            .to_vec();
-        signature[commitment_len] = 0;
-        signature[commitment_len + 1] = 0;
-        signature[commitment_len + 2] &= 0xF0;
-        assert!(
-            matches!(
-                SignatureAlgorithm::MlDsa(set).verify(
+fn ml_dsa_response_norm_bound_is_exact_at_both_signs_and_both_ends() {
+    for layout in RESPONSE_LAYOUTS {
+        let key = MlDsaSigningKey::from_seed(layout.set, &[9; 32]);
+        let signature = key.sign_deterministic(b"gamma").unwrap();
+        let beta = layout.beta;
+        // (packed u, whether |z| = |γ1 − u| reaches the γ1 − β bound)
+        let cases = [
+            (0, true),
+            (beta, true),
+            (2 * GAMMA1 - beta, true),
+            (beta + 1, false),
+            (2 * GAMMA1 - beta - 1, false),
+        ];
+        for index in [0, layout.coefficients - 1] {
+            for (u, beyond_bound) in cases {
+                let mut forged = signature.as_bytes().to_vec();
+                pack_response_coefficient(&mut forged, layout.commitment_len, index, u);
+                let verdict = SignatureAlgorithm::MlDsa(layout.set).verify(
                     key.verifying_key().as_bytes(),
                     b"gamma",
-                    &signature
-                ),
-                Err(SignatureError::ResponseNormExceeded)
-            ),
-            "{set:?}"
+                    &forged,
+                );
+                let rejected_as_expected = if beyond_bound {
+                    matches!(verdict, Err(SignatureError::ResponseNormExceeded))
+                } else {
+                    matches!(verdict, Err(SignatureError::Invalid))
+                };
+                assert!(
+                    rejected_as_expected,
+                    "{:?} coefficient {index} u={u}: {verdict:?}",
+                    layout.set
+                );
+            }
+        }
+        assert!(
+            SignatureAlgorithm::MlDsa(layout.set)
+                .verify(
+                    key.verifying_key().as_bytes(),
+                    b"gamma",
+                    signature.as_bytes()
+                )
+                .is_ok()
         );
     }
 }

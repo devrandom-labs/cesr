@@ -5,7 +5,8 @@ Selects, from usnistgov/ACVP-Server `gen-val/json-files/*/internalProjection.jso
 
 * ML-DSA-65/87 keyGen: the first two cases per parameter set (seed -> pk).
 * ML-DSA-65/87 sigGen: the first deterministic, pure, external-interface case
-  with an EMPTY context (keripy signs pure ML-DSA with an empty context).
+  with an EMPTY context (keripy signs pure ML-DSA with an empty context),
+  with its expanded secret key so deterministic signing is a byte-exact KAT.
 * SLH-DSA-SHAKE-128s/192s/256s keyGen: the first two cases per set, with the
   seed recorded as skSeed || skPrf || pkSeed (the 3n-byte CESR seed raw).
 * SLH-DSA-SHAKE-128s/192s/256s sigGen: the first deterministic, pure,
@@ -52,7 +53,8 @@ def main():
         if pure_det(g, ML):
             t = first_empty_ctx(g)
             out["ml_dsa_siggen"].append({"parameter_set": g["parameterSet"], "tc_id": t["tcId"],
-                                         "pk": t["pk"], "message": t["message"],
+                                         "sk": t["sk"], "pk": t["pk"],
+                                         "message": t["message"],
                                          "signature": t["signature"]})
     for g in load(a.acvp, "SLH-DSA-keyGen-FIPS205"):
         if g["parameterSet"] in SLH:

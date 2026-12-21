@@ -209,3 +209,99 @@ const fn signing_failure(error: &MlDsaSigningError) -> SignatureError {
         MlDsaSigningError::ContextTooLongError => SignatureError::ContextTooLong,
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test assertions: a malformed pinned fixture fails loudly"
+)]
+mod tests {
+    use super::*;
+
+    use alloc::vec::Vec;
+
+    /// One NIST ACVP-Server 3adf0837 ML-DSA sigGen case (deterministic, pure,
+    /// external interface, empty context), with its expanded secret key.
+    struct SigGenCase {
+        parameter_set: MlDsaParameterSet,
+        sk: Vec<u8>,
+        pk: Vec<u8>,
+        message: Vec<u8>,
+        signature: Vec<u8>,
+    }
+
+    fn siggen_cases() -> Vec<SigGenCase> {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/nist_acvp_pq_vectors.json"
+        ))
+        .unwrap();
+        let field = |case: &serde_json::Value, name: &str| {
+            hex::decode(case[name].as_str().unwrap()).unwrap()
+        };
+        fixture["ml_dsa_siggen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| SigGenCase {
+                parameter_set: match case["parameter_set"].as_str().unwrap() {
+                    "ML-DSA-65" => MlDsaParameterSet::MlDsa65,
+                    "ML-DSA-87" => MlDsaParameterSet::MlDsa87,
+                    other => panic!("unexpected parameter set {other}"),
+                },
+                sk: field(case, "sk"),
+                pk: field(case, "pk"),
+                message: field(case, "message"),
+                signature: field(case, "signature"),
+            })
+            .collect()
+    }
+
+    fn from_expanded(case: &SigGenCase) -> MlDsaSigningKey {
+        match case.parameter_set {
+            MlDsaParameterSet::MlDsa65 => MlDsaSigningKey {
+                expanded: ExpandedKey::MlDsa65(Box::new(MLDSA65SigningKey::new(
+                    case.sk.as_slice().try_into().unwrap(),
+                ))),
+                verifying_key: VerifyingKeyMaterial::MlDsa65(FixedBytes::from_array(
+                    case.pk.as_slice().try_into().unwrap(),
+                )),
+            },
+            MlDsaParameterSet::MlDsa87 => MlDsaSigningKey {
+                expanded: ExpandedKey::MlDsa87(Box::new(MLDSA87SigningKey::new(
+                    case.sk.as_slice().try_into().unwrap(),
+                ))),
+                verifying_key: VerifyingKeyMaterial::MlDsa87(FixedBytes::from_array(
+                    case.pk.as_slice().try_into().unwrap(),
+                )),
+            },
+        }
+    }
+
+    #[test]
+    fn deterministic_signatures_match_nist_acvp_byte_for_byte() {
+        let cases = siggen_cases();
+        let sets: Vec<_> = cases.iter().map(|case| case.parameter_set).collect();
+        assert_eq!(
+            sets,
+            [MlDsaParameterSet::MlDsa65, MlDsaParameterSet::MlDsa87]
+        );
+        for case in &cases {
+            let key = from_expanded(case);
+            let signature = key.sign_deterministic(&case.message).unwrap();
+            assert_eq!(
+                signature.as_bytes(),
+                case.signature.as_slice(),
+                "{:?}",
+                case.parameter_set
+            );
+            assert_ne!(
+                key.sign(&case.message).unwrap().as_bytes(),
+                case.signature.as_slice(),
+                "{:?}: hedged signing must not reproduce the deterministic KAT",
+                case.parameter_set
+            );
+        }
+    }
+}
