@@ -19,7 +19,7 @@ use keri_events::toad::Toad;
 use keri_events::{
     ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
     InteractionEvent, KeriEvent, MessageType, OpaqueSeal, RotationEvent, Seal, SigningThreshold,
-    WeightedThreshold,
+    Weight, WeightedThreshold,
 };
 use serde_json::Value;
 
@@ -152,42 +152,25 @@ fn parse_sn(s: &str) -> Result<u128, DeserializeError> {
     })
 }
 
-fn parse_weight(s: &str) -> Result<(u64, u64), CodecError> {
-    if let Some((num_s, den_s)) = s.split_once('/') {
-        let num: u64 = num_s
-            .parse()
+fn parse_weight(s: &str) -> Result<Weight, CodecError> {
+    let decimal = |part: &str| {
+        part.parse::<u64>()
             .map_err(|_| DeserializeError::InvalidPrimitive {
                 field: "kt",
-                source: ValidationError::UnknownMatterCode(format!(
-                    "invalid fraction numerator: {s}"
-                )),
-            })?;
-        let den: u64 = den_s
-            .parse()
-            .map_err(|_| DeserializeError::InvalidPrimitive {
-                field: "kt",
-                source: ValidationError::UnknownMatterCode(format!(
-                    "invalid fraction denominator: {s}"
-                )),
-            })?;
-        if den == 0 {
-            return Err(CodecError::Deserialize(
-                DeserializeError::InvalidPrimitive {
-                    field: "kt",
-                    source: ValidationError::UnknownMatterCode(format!(
-                        "zero denominator in weight: {s}"
-                    )),
-                },
-            ));
-        }
-        Ok((num, den))
-    } else {
-        let val: u64 = s.parse().map_err(|_| DeserializeError::InvalidPrimitive {
+                source: ValidationError::UnknownMatterCode(format!("invalid weight: {s}")),
+            })
+    };
+    let (num, den) = match s.split_once('/') {
+        Some((num, den)) => (decimal(num)?, decimal(den)?),
+        None => (decimal(s)?, 1),
+    };
+    Weight::new(num, den).map_err(|source| {
+        DeserializeError::InvalidWeight {
             field: "kt",
-            source: ValidationError::UnknownMatterCode(format!("invalid weight: {s}")),
-        })?;
-        Ok((val, 1))
-    }
+            source,
+        }
+        .into()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -664,9 +647,9 @@ pub(crate) fn tholder_from_json(
         // first element is a string (flat) or an array (nested).
         let is_flat = outer.first().is_some_and(Value::is_string);
 
-        let clauses: Result<Vec<Vec<(u64, u64)>>, CodecError> = if is_flat {
+        let clauses: Result<Vec<Vec<Weight>>, CodecError> = if is_flat {
             // Flat list of fraction strings → single clause
-            let clause: Result<Vec<(u64, u64)>, CodecError> = outer
+            let clause: Result<Vec<Weight>, CodecError> = outer
                 .iter()
                 .map(|frac_val| {
                     let frac_str = frac_val
@@ -929,7 +912,20 @@ mod tests {
     use keri_events::{InceptionFields, RotationFields};
 
     fn weighted(clauses: Vec<Vec<(u64, u64)>>) -> SigningThreshold {
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(clauses).unwrap())
+        SigningThreshold::Weighted(
+            WeightedThreshold::from_nested(
+                clauses
+                    .into_iter()
+                    .map(|clause| {
+                        clause
+                            .into_iter()
+                            .map(|(num, den)| Weight::new(num, den).unwrap())
+                            .collect()
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        )
     }
 
     fn make_prefixer() -> BasicPrefix<'static> {

@@ -35,7 +35,7 @@ use core::num::TryFromIntError;
 use keri_events::toad::ToadError;
 use keri_events::{
     BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
-    MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError,
+    MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError, WeightError,
 };
 
 /// Version-string grammar failures: parsing or constructing the CESR version
@@ -314,6 +314,18 @@ pub enum DeserializeError {
         source: SigningThresholdError,
     },
 
+    /// A weighted-threshold fraction read off the wire is not a weight in
+    /// `[0, 1]` (a zero denominator or a numerator above its denominator);
+    /// keripy's `Tholder` rejects the same values.
+    #[error("{field} threshold weight: {source}")]
+    InvalidWeight {
+        /// Which threshold: "kt" or "nt".
+        field: &'static str,
+        /// The specific weight rule violated.
+        #[source]
+        source: WeightError,
+    },
+
     /// An exchange envelope's route is not one of the typed IPEX routes —
     /// the envelope itself parses, but [`crate::ipex::IpexMessage::parse`]
     /// has no typed lift for it.
@@ -323,8 +335,13 @@ pub enum DeserializeError {
     /// An exchange embeds map carries a label outside the typed route's
     /// verified shape (e.g. `iss` on an offer, or an arbitrary label on a
     /// grant).
-    #[error("unknown exchange embed {1} for route {0}")]
-    UnknownEmbed(String, String),
+    #[error("unknown exchange embed {embed} for route {route}")]
+    UnknownEmbed {
+        /// The exchange route whose verified shape lacks the label.
+        route: String,
+        /// The embed label outside that shape.
+        embed: String,
+    },
 
     /// An exchange route's `a` (attributes) carries the v1 ESSR bare-SAID
     /// form; the six typed IPEX routes' verified shape is a payload map,

@@ -12,7 +12,7 @@ use keri_codec::{
 use keri_events::{
     DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
     InceptionIdentityError, KeriEvent, RotationEvent, Seal, SigningThreshold, ThresholdForm, Toad,
-    VerifyingKey, WeightedThreshold,
+    VerifyingKey, Weight, WeightedThreshold,
 };
 use keri_events::{DelegatedPrefixError, InceptionFields, RotationFields};
 
@@ -84,7 +84,7 @@ fn basic_inception_shape_rejects_cardinality_threshold_and_nontransferable_extra
     let nontransferable = common::nontransferable_prefix_of(&key)?;
     let nontransferable_key = VerifyingKey::from_matter(nontransferable.as_matter().clone());
     let weighted_one =
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(vec![vec![(1, 1)]])?);
+        SigningThreshold::Weighted(WeightedThreshold::from_nested(vec![vec![Weight::ONE]])?);
     let cases = vec![
         (
             Identifier::Basic(common::prefix_of(&key)),

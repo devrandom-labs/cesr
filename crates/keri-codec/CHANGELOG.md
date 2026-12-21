@@ -36,8 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [**breaking**] `BuilderError::AcdcAlternateAttributes` is removed: an ACDC
   holding both `a` and `A` is unrepresentable in `keri-events`, and the parser
   still rejects such bodies.
+- [**breaking**] `DeserializeError::UnknownEmbed` has named fields
+  `{ route, embed }`.
+- [**breaking**] New `DeserializeError::InvalidWeight { field, source:
+  WeightError }`: a `kt`/`nt` weight with a zero denominator or a value above
+  one (`"3/2"`) is rejected on read, as keripy `Tholder.weight` rejects it.
 
 ### Fixed
+
+- A weighted `kt`/`nt` clause summing below one is rejected on read
+  (`ThresholdOutOfRange` / `UnsatisfiableClause`), so the codec accepts
+  exactly the thresholds keripy accepts and `decode(encode(x))` holds for
+  every accepted threshold.
 
 - Serialization validates opaque seal payloads and ACDC block payloads before
   splicing them: a non-canonical, truncated, non-object or duplicate-key

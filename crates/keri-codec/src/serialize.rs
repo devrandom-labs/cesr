@@ -1661,7 +1661,7 @@ mod tests {
         use super::*;
         use keri_events::ConfigTrait;
         use keri_events::InceptionFields;
-        use keri_events::WeightedThreshold;
+        use keri_events::{Weight, WeightedThreshold};
         use serde_json::Value;
 
         fn make_event() -> InceptionEvent<'static> {
@@ -1813,8 +1813,8 @@ mod tests {
                 keys: vec![make_verfer(), make_verfer()],
                 threshold: SigningThreshold::Weighted(
                     WeightedThreshold::from_nested(vec![
-                        vec![(1, 2), (1, 2)],
-                        vec![(1, 3), (1, 3), (1, 3)],
+                        vec![Weight::new(1, 2).unwrap(); 2],
+                        vec![Weight::new(1, 3).unwrap(); 3],
                     ])
                     .unwrap(),
                 ),

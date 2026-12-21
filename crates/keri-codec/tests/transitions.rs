@@ -15,7 +15,7 @@ use keri_codec::{
 };
 use keri_events::{
     ConfigTrait, InceptionEvent, KeriEvent, MemberSetError, MessageType, RotationEvent,
-    SigningThreshold, ThresholdForm, Toad, WeightedThreshold,
+    SigningThreshold, ThresholdForm, Toad, Weight, WeightedThreshold,
 };
 
 use common::{
@@ -180,9 +180,9 @@ fn multisig_inception_accepts_a_threshold_signed_set() -> Fallible<()> {
 #[test]
 fn weighted_threshold_inception_validates_when_signed() -> Fallible<()> {
     let (k0, k1, next) = (Key::new()?, Key::new()?, Key::new()?);
-    let weighted = SigningThreshold::Weighted(
-        WeightedThreshold::from_nested(vec![vec![(1, 2), (1, 2)]]).unwrap(),
-    );
+    let weighted = SigningThreshold::Weighted(WeightedThreshold::from_nested(vec![
+        vec![Weight::new(1, 2)?; 2],
+    ])?);
     let icp = inception_multi(&[&k0, &k1], &next, weighted)?;
 
     // Both half-weights signing sum to 1 and satisfy the clause.

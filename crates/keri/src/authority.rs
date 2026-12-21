@@ -66,9 +66,7 @@ impl<'e> Authority<'e> {
     /// Returns [`Rejection::MissingSignatures`] if the valid subset does not
     /// satisfy the threshold; the carried `verified` counts distinct valid
     /// signature indices. Returns [`Rejection::SignerCapacity`] if the key
-    /// list exceeds [`ThresholdBitmask::CAPACITY`], and
-    /// [`Rejection::ThresholdEvaluation`] if a weighted threshold cannot be
-    /// judged exactly.
+    /// list exceeds [`ThresholdBitmask::CAPACITY`].
     pub fn verify<'s>(
         &self,
         bytes: &[u8],
@@ -193,8 +191,7 @@ impl<'e> Commitment<'e> {
     /// Returns [`Rejection::PriorNextThresholdUnsatisfied`] if the exposed
     /// prior-next keys do not satisfy the prior next threshold,
     /// [`Rejection::SignerCapacity`] if the committed digest list exceeds
-    /// [`ThresholdBitmask::CAPACITY`], and [`Rejection::ThresholdEvaluation`]
-    /// if a weighted next threshold cannot be judged exactly.
+    /// [`ThresholdBitmask::CAPACITY`].
     pub(crate) fn opened_by(
         &self,
         revealed: &Authority<'_>,
@@ -207,7 +204,7 @@ impl<'e> Commitment<'e> {
             let key = revealed.keys.get(usize::try_from(sig.index()).ok()?)?;
             digest.verify(&key.to_qb64b()).then_some(ondex)
         }))?;
-        match self.next_threshold.judge(exposed)? {
+        match self.next_threshold.judge(exposed) {
             ThresholdVerdict::Satisfied => Ok(()),
             ThresholdVerdict::Unsatisfied => Err(Rejection::PriorNextThresholdUnsatisfied {
                 exposed: exposed.positions().len(),
@@ -348,7 +345,7 @@ mod tests {
     use cesr::core::indexer::code::{IndexMode, IndexedSigCode};
     use cesr::core::matter::code::{DigestCode, VerKeyCode};
     use cesr::crypto::{Ed25519, KeyPair, digest};
-    use keri_events::{ThresholdBitmaskError, ThresholdSatisfactionError, WeightedThreshold};
+    use keri_events::{ThresholdBitmaskError, Weight, WeightedThreshold};
 
     /// `n` distinct keys, each signing `msg` at its own index.
     fn keyed(msg: &[u8], n: u32) -> (Vec<VerifyingKey<'static>>, Vec<Siger<'static>>) {
@@ -583,29 +580,38 @@ mod tests {
     }
 
     #[test]
-    fn unrepresentable_weighted_sum_is_a_threshold_evaluation_rejection() {
+    fn weighted_sum_beyond_u128_is_judged_exactly() {
+        // Regression: once a partial sum's common denominator exceeded u128
+        // the verdict was a terminal `ThresholdEvaluation` rejection; keripy
+        // sums unbounded `Fraction`s. With M = u64::MAX the pairwise-coprime
+        // denominators M, M-1, M-2 overflow u128 only at the third term, and
+        // 1/M + 1/(M-1) + (M-3)/(M-2) exceeds one only with that term.
         let msg = b"event bytes";
         let (keys, sigs) = keyed(msg, 3);
+        let weights = [
+            (1, u64::MAX),
+            (1, u64::MAX - 1),
+            (u64::MAX - 3, u64::MAX - 2),
+        ]
+        .map(|(num, den)| Weight::new(num, den).unwrap());
         let th = SigningThreshold::Weighted(
-            WeightedThreshold::from_nested(vec![vec![
-                (1, u64::MAX),
-                (1, u64::MAX - 1),
-                (1, u64::MAX - 2),
-            ]])
-            .unwrap(),
+            WeightedThreshold::from_nested(vec![weights.to_vec()]).unwrap(),
         );
-        let err = Authority::new(&keys, &th).verify(msg, &sigs).unwrap_err();
-        assert!(matches!(
-            err,
-            Rejection::ThresholdEvaluation(ThresholdSatisfactionError::WeightSumOverflow {
-                clause: 0
-            })
-        ));
-        assert_eq!(err.disposition(), Disposition::Terminal);
-        // Two of the three weights still sum exactly (and fall short).
+        assert_eq!(
+            Authority::new(&keys, &th)
+                .verify(msg, &sigs)
+                .unwrap()
+                .sigs()
+                .len(),
+            3
+        );
         assert!(matches!(
             Authority::new(&keys, &th).verify(msg, &sigs[..2]),
             Err(Rejection::MissingSignatures { verified: 2 })
+        ));
+        assert!(matches!(
+            Authority::new(&keys, &th).verify(msg, &sigs[2..]),
+            Err(Rejection::MissingSignatures { verified: 1 })
         ));
     }
 

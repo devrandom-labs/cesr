@@ -17,7 +17,7 @@ use keri_events::threshold_form::ThresholdForm;
 use keri_events::toad::Toad;
 use keri_events::{
     BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InteractionEvent, OpaqueSeal,
-    RotationEvent, Said, Seal, SigningThreshold, VerifyingKey, WeightedThreshold,
+    RotationEvent, Said, Seal, SigningThreshold, VerifyingKey, Weight, WeightedThreshold,
 };
 use keri_events::{InceptionFields, RotationFields};
 use proptest::prelude::*;
@@ -164,7 +164,8 @@ pub(crate) type IdSpec = (bool, [u8; 32]);
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) type SealSpec = (u8, [u8; 32], [u8; 32], u128, bool);
-/// (simple?, simple value, weighted clauses) -> Tholder
+/// (simple?, simple value, weighted clauses) -> Tholder; every weighted pair
+/// is a valid [`Weight`] (`1 <= den <= 3`, `num <= den`).
 #[allow(
     clippy::redundant_pub_crate,
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
@@ -289,7 +290,10 @@ impl EventSpec for TholderSpec {
             any::<bool>(),
             prop_oneof![Just(0_u64), Just(1_u64), Just(u64::MAX), any::<u64>()],
             proptest::collection::vec(
-                proptest::collection::vec((0_u64..=3, 0_u64..=3), 0..4),
+                proptest::collection::vec(
+                    (1_u64..=3).prop_flat_map(|den| (0..=den, Just(den))),
+                    0..4,
+                ),
                 0..4,
             ),
         )
@@ -301,8 +305,21 @@ impl EventSpec for TholderSpec {
             SigningThreshold::Simple(value)
         } else {
             SigningThreshold::Weighted(
-                WeightedThreshold::from_nested(clauses)
-                    .expect("strategy clauses stay well within the u32 weight bound"),
+                WeightedThreshold::from_nested(
+                    clauses
+                        .into_iter()
+                        .map(|clause| {
+                            clause
+                                .into_iter()
+                                .map(|(num, den)| {
+                                    Weight::new(num, den)
+                                        .expect("strategy draws num <= den, den > 0")
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                )
+                .expect("strategy clauses stay well within the u32 weight bound"),
             )
         }
     }

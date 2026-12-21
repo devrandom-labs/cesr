@@ -814,13 +814,26 @@ mod tests {
     use keri_events::toad::ToadError;
     use keri_events::{
         DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
-        InteractionEvent, OpaqueSeal, RotationEvent, Seal, SigningThresholdError,
-        WeightedThreshold,
+        InteractionEvent, OpaqueSeal, RotationEvent, Seal, SigningThresholdError, Weight,
+        WeightError, WeightedThreshold,
     };
     use serde_json::Value;
 
     fn weighted(clauses: Vec<Vec<(u64, u64)>>) -> SigningThreshold {
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(clauses).unwrap())
+        SigningThreshold::Weighted(
+            WeightedThreshold::from_nested(
+                clauses
+                    .into_iter()
+                    .map(|clause| {
+                        clause
+                            .into_iter()
+                            .map(|(num, den)| Weight::new(num, den).unwrap())
+                            .collect()
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        )
     }
 
     /// The one genuine JSON-path borrow: an opaque seal's verbatim payload
@@ -1877,6 +1890,96 @@ mod tests {
         ));
     }
 
+    /// A weighted `kt` clause whose full weight sum is below one can never be
+    /// satisfied; keripy `Tholder._processWeighted` rejects it, so both read
+    /// paths must too (and with the builder's exact payload), or a decoded
+    /// event would carry a threshold keripy refuses to construct.
+    #[test]
+    fn weighted_kt_clause_below_one_is_rejected_by_both_paths() {
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer(), make_verfer(), make_verfer()],
+            threshold: weighted(vec![vec![(1, 1)], vec![(1, 2), (1, 3)]]),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
+        let serialized = event.serialize().unwrap();
+        let expected = |result| {
+            matches!(
+                result,
+                Err(CodecError::Builder(
+                    BuilderError::SigningThresholdOutOfRange {
+                        field: "signing",
+                        source: SigningThresholdError::UnsatisfiableClause { clause: 1 }
+                    }
+                ))
+            )
+        };
+        assert!(expected(deserialize_inception(
+            serialized.as_bytes(),
+            crate::JsonLimits::new(4096, 64)
+        )));
+        assert!(expected(reference::deserialize_inception(
+            serialized.as_bytes()
+        )));
+    }
+
+    /// A `kt` weight above one (`"3/2"`) is not a keripy weight; both read
+    /// paths reject it as `InvalidWeight` before any threshold check.
+    #[test]
+    fn weight_above_one_is_rejected_by_both_paths() {
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer(), make_verfer()],
+            threshold: weighted(vec![vec![(1, 2), (1, 2)]]),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
+        let raw = event.serialize().unwrap().as_bytes().to_vec();
+        let needle = br#""kt":["1/2","1/2"]"#;
+        let pos = raw.windows(needle.len()).position(|w| w == needle).unwrap();
+        let mut mutated = raw;
+        mutated[pos + 7] = b'3';
+        mutated[pos + 9] = b'2';
+        let canonical = resaid(mutated);
+        let expected = WeightError::ExceedsOne {
+            numerator: 3,
+            denominator: 2,
+        };
+        let invalid_weight = |err: Option<CodecError>| match err {
+            Some(CodecError::Deserialize(DeserializeError::InvalidWeight { field, source })) => {
+                Some((field, source))
+            }
+            _ => None,
+        };
+        assert_eq!(
+            invalid_weight(
+                deserialize_inception(&canonical, crate::JsonLimits::new(4096, 64)).err()
+            ),
+            Some(("kt", expected)),
+            "strict path"
+        );
+        assert_eq!(
+            invalid_weight(reference::deserialize_inception(&canonical).err()),
+            Some(("kt", expected)),
+            "reference path"
+        );
+    }
+
     /// Phase 3 (spine §3): `nt` must be well-formed against the next-key
     /// count (when next keys are committed), exactly as the builder enforces.
     #[test]
@@ -2108,17 +2211,6 @@ mod tests {
         use crate::event_strategies::{EventSpec, IcpSpec, IdSpec, IxnSpec, RotSpec, TholderSpec};
         use proptest::prelude::*;
 
-        /// The reference oracle is the single source of validity truth: a
-        /// `TholderSpec` is only usable in a differential test if the oracle
-        /// itself would accept the weighted clauses it produces (rejects
-        /// zero-denominator fractions via `parse_weight`, shared by both
-        /// parsers). Filtering here keeps that rule in one place instead of
-        /// duplicating `parse_weight`'s validity logic in the strategy layer.
-        fn has_valid_weights(spec: &TholderSpec) -> bool {
-            let (simple, _, clauses) = spec;
-            *simple || clauses.iter().flatten().all(|(_, den)| *den != 0)
-        }
-
         /// `build_inception` now validates `bt` against the wire witness
         /// count via [`Toad::exact`] (icp/dip are read-time-validated;
         /// rotation stays [`Toad::from_wire`], unvalidated). The icp/dip
@@ -2138,8 +2230,11 @@ mod tests {
         /// reject virtually every draw — instead REPAIR the drawn spec into
         /// the accepted domain: clamp a simple value into `1..=len(keys)`
         /// (seeding one key if the list is empty), drop empty weighted
-        /// clauses (seeding one `1/1` clause if none remain), and grow the
-        /// key list to the weighted arity so weighted coverage survives. The
+        /// clauses (seeding one `1/1` clause if none remain), complete each
+        /// clause whose weights sum below one with a `1/1` weight (the
+        /// strategy's denominators divide 6, so the sum is exact in sixths),
+        /// and grow the key list to the weighted arity so weighted coverage
+        /// survives. The
         /// repaired spec is checked against the SUT's own
         /// `check_well_formed`, so drift between repair and validation fails
         /// the test rather than silently re-starving it.
@@ -2152,8 +2247,17 @@ mod tests {
                 let max = u64::try_from(keys.len()).expect("bounded strategy key count");
                 (true, value.clamp(1, max), clauses)
             } else {
-                let mut kept: Vec<Vec<(u64, u64)>> =
-                    clauses.into_iter().filter(|c| !c.is_empty()).collect();
+                let mut kept: Vec<Vec<(u64, u64)>> = clauses
+                    .into_iter()
+                    .filter(|c| !c.is_empty())
+                    .map(|mut clause| {
+                        let sixths: u64 = clause.iter().map(|(num, den)| num * (6 / den)).sum();
+                        if sixths < 6 {
+                            clause.push((1, 1));
+                        }
+                        clause
+                    })
+                    .collect();
                 if kept.is_empty() {
                     kept.push(vec![(1, 1)]);
                 }
@@ -2235,7 +2339,6 @@ mod tests {
 
             #[test]
             fn icp_strict_equals_reference(spec in IcpSpec::strategy()) {
-                prop_assume!(has_valid_weights(&spec.4) && has_valid_weights(&spec.6));
                 prop_assume!(has_valid_toad(spec.8, spec.7.len()));
                 let event = repair_icp_thresholds(spec).build();
                 let bytes = event.serialize().unwrap();
@@ -2256,7 +2359,6 @@ mod tests {
 
             #[test]
             fn rot_strict_equals_reference(spec in RotSpec::strategy()) {
-                prop_assume!(has_valid_weights(&spec.5) && has_valid_weights(&spec.7));
                 let event = repair_rot_thresholds(spec).build();
                 let bytes = event.serialize().unwrap();
                 if let Err(expected) = keri_events::member_set::MemberSet::check_witness_deltas(
@@ -2291,7 +2393,6 @@ mod tests {
 
             #[test]
             fn dip_strict_equals_reference(mut spec in IcpSpec::strategy(), delegator in any::<IdSpec>()) {
-                prop_assume!(has_valid_weights(&spec.4) && has_valid_weights(&spec.6));
                 prop_assume!(has_valid_toad(spec.8, spec.7.len()));
                 spec.0.0 = false;
                 let dip = DelegatedInceptionEvent::new_unchecked(
@@ -2316,7 +2417,6 @@ mod tests {
 
             #[test]
             fn drt_strict_equals_reference(mut spec in RotSpec::strategy()) {
-                prop_assume!(has_valid_weights(&spec.5) && has_valid_weights(&spec.7));
                 spec.0.0 = false;
                 let drt = DelegatedRotationEvent::new_unchecked(repair_rot_thresholds(spec).build());
                 let bytes = drt.serialize().unwrap();

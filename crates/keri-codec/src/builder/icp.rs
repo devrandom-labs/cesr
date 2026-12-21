@@ -278,10 +278,23 @@ mod tests {
     use cesr::core::matter::builder::MatterBuilder;
     use cesr::core::matter::code::{DigestCode, VerKeyCode};
     use keri_events::primitive::{Digest, VerifyingKey};
-    use keri_events::{SigningThresholdError, WeightedThreshold};
+    use keri_events::{SigningThresholdError, Weight, WeightedThreshold};
 
     fn weighted(clauses: alloc::vec::Vec<alloc::vec::Vec<(u64, u64)>>) -> SigningThreshold {
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(clauses).unwrap())
+        SigningThreshold::Weighted(
+            WeightedThreshold::from_nested(
+                clauses
+                    .into_iter()
+                    .map(|clause| {
+                        clause
+                            .into_iter()
+                            .map(|(num, den)| Weight::new(num, den).unwrap())
+                            .collect()
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        )
     }
     use keri_events::toad::ToadError;
 
@@ -561,6 +574,24 @@ mod tests {
         };
         assert_eq!(field, "signing");
         assert_eq!(source, SigningThresholdError::EmptyClause);
+    }
+
+    #[test]
+    fn weighted_clause_below_one_rejected() {
+        let result = InceptionBuilder::new()
+            .keys(vec![make_verfer(), make_verfer()])
+            .threshold(weighted(vec![vec![(1, 2), (0, 1)]]))
+            .build();
+        let Err(CodecError::Builder(BuilderError::SigningThresholdOutOfRange { field, source })) =
+            result
+        else {
+            panic!("expected error");
+        };
+        assert_eq!(field, "signing");
+        assert_eq!(
+            source,
+            SigningThresholdError::UnsatisfiableClause { clause: 0 }
+        );
     }
 
     #[test]

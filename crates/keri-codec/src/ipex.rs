@@ -481,10 +481,10 @@ fn typed_embeds<'a>(
                 typed.anc = Some(block.clone());
             }
             _ => {
-                return Err(DeserializeError::UnknownEmbed(
-                    route.route().to_owned(),
-                    label.to_string(),
-                )
+                return Err(DeserializeError::UnknownEmbed {
+                    route: route.route().to_owned(),
+                    embed: label.to_string(),
+                }
                 .into());
             }
         }
@@ -808,10 +808,10 @@ fn embeds_map(
                 KeriEvent::deserialize(block.payload().as_bytes(), limits)?;
             }
             _ => {
-                return Err(DeserializeError::UnknownEmbed(
-                    IpexRoute::Grant.route().to_owned(),
-                    label.to_owned(),
-                )
+                return Err(DeserializeError::UnknownEmbed {
+                    route: IpexRoute::Grant.route().to_owned(),
+                    embed: label.to_owned(),
+                }
                 .into());
             }
         }

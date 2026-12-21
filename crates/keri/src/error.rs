@@ -1,10 +1,7 @@
 //! Validation verdict types for the key-state fold.
 use keri_events::MemberSetError;
 use keri_events::ToadError;
-use keri_events::{
-    InceptionIdentityError, SigningThresholdError, ThresholdBitmaskError,
-    ThresholdSatisfactionError,
-};
+use keri_events::{InceptionIdentityError, SigningThresholdError, ThresholdBitmaskError};
 
 /// Why an event was not accepted by the fold.
 ///
@@ -88,17 +85,6 @@ pub enum Rejection {
     /// (`docs/keripy-parity/ledger.md`).
     #[error(transparent)]
     SignerCapacity(#[from] ThresholdBitmaskError),
-
-    /// The signing threshold could not be judged exactly: a weight has a
-    /// zero denominator, or a weighted clause's exact sum exceeds 128-bit
-    /// rational arithmetic.
-    ///
-    /// Disposition: [`Terminal`](Disposition::Terminal) — the verdict is
-    /// fail-closed rather than approximated. keripy sums Python `Fraction`s
-    /// without a bound; this is a recorded divergence
-    /// (`docs/keripy-parity/ledger.md`).
-    #[error(transparent)]
-    ThresholdEvaluation(#[from] ThresholdSatisfactionError),
 
     /// The verified signatures do not expose enough prior next keys to
     /// satisfy the prior next threshold.
@@ -340,7 +326,6 @@ impl Rejection {
             | Self::InceptionIdentity(_)
             | Self::MalformedThreshold(_)
             | Self::SignerCapacity(_)
-            | Self::ThresholdEvaluation(_)
             | Self::WitnessSet(_)
             | Self::WitnessThresholdExceeded { .. }
             | Self::WitnessThresholdZeroWithWitnesses { .. }

@@ -128,12 +128,13 @@ rejected by the `keri-rs` fold as `Rejection::SignerCapacity` /
 keripy corpus row exceeds the bound: the largest key list in
 `events.jsonl` has 12 keys and the largest witness list has 8.
 
-Weighted sums are exact `u128` rationals in cesr, reduced after every
-term. A clause whose signed weights have pairwise-coprime denominators
-with a product above `u128::MAX` is reported as
-`ThresholdSatisfactionError::WeightSumOverflow` (fold:
-`Rejection::ThresholdEvaluation`, terminal), unless another clause already
-makes the verdict unsatisfied. keripy sums unbounded `Fraction`s.
+Weighted sums are exact and unbounded in cesr, as keripy's `Fraction`
+sums are: a `u128` fast path falls back to arbitrary-precision limbs
+(`keri-events/src/threshold/sum.rs`), so `judge` is total and monotone in
+the signer set. The former `WeightSumOverflow` divergence is closed.
+Weights are validated as keripy's `Tholder.weight` does (`0 <= w <= 1`,
+`coring.py`), and a clause whose full weight sum is below one is rejected
+by `check_well_formed` as `_processWeighted` rejects it.
 
 Two older corners keep cesr's own semantics and also differ from keripy.
 These choices predate the bitmask:

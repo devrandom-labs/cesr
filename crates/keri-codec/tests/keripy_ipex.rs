@@ -192,7 +192,7 @@ fn rejected_by(err: &CodecError, why: &str) -> bool {
         "unknown_embed" => {
             matches!(
                 err,
-                CodecError::Deserialize(DeserializeError::UnknownEmbed(_, _))
+                CodecError::Deserialize(DeserializeError::UnknownEmbed { .. })
             )
         }
         "missing_field" => {

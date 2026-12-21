@@ -104,7 +104,7 @@ impl Verifier {
                 valid.push(sig);
             }
         }
-        match threshold.judge(signers)? {
+        match threshold.judge(signers) {
             ThresholdVerdict::Satisfied => Ok(valid),
             ThresholdVerdict::Unsatisfied => Err(Rejection::MissingSignatures {
                 verified: signers.positions().len(),

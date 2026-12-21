@@ -24,10 +24,10 @@ fn verified_indices_satisfy_threshold() {
     let signers = ThresholdBitmask::from_indices(indices).unwrap();
     assert_eq!(
         SigningThreshold::Simple(3).judge(signers),
-        Ok(ThresholdVerdict::Satisfied)
+        ThresholdVerdict::Satisfied
     );
     assert_eq!(
         SigningThreshold::Simple(4).judge(signers),
-        Ok(ThresholdVerdict::Unsatisfied)
+        ThresholdVerdict::Unsatisfied
     );
 }

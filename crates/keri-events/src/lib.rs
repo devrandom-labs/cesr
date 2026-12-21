@@ -85,7 +85,7 @@ pub use tel::{
 };
 pub use threshold::{
     Positions, SigningThreshold, SigningThresholdError, ThresholdBitmask, ThresholdBitmaskError,
-    ThresholdSatisfactionError, ThresholdVerdict, WeightedThreshold,
+    ThresholdVerdict, Weight, WeightError, WeightedThreshold,
 };
 pub use threshold_form::ThresholdForm;
 pub use toad::{Toad, ToadError};

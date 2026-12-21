@@ -41,7 +41,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 
 use keri_codec::Deserialize;
-use keri_events::{Identifier, KeriEvent, SigningThreshold, WeightedThreshold};
+use keri_events::{Identifier, KeriEvent, SigningThreshold, Weight, WeightedThreshold};
 
 use common::siger_from_qb64;
 use keri::{Disposition, EvidenceKind, KeyState, Rejection, Signed};
@@ -127,15 +127,16 @@ fn prefix_qb64(id: &Identifier<'_>) -> String {
 
 /// A weighted-sith weight ("1", "0", or "n/d") as a (numerator, denominator)
 /// fraction; whole numbers get an implicit denominator of 1.
-fn fraction_from_weight(weight: &str) -> Fallible<(u64, u64)> {
-    match weight.split_once('/') {
-        Some((n, d)) => Ok((n.parse()?, d.parse()?)),
-        None => Ok((weight.parse()?, 1)),
-    }
+fn fraction_from_weight(weight: &str) -> Fallible<Weight> {
+    let (num, den) = match weight.split_once('/') {
+        Some((n, d)) => (n.parse()?, d.parse()?),
+        None => (weight.parse()?, 1),
+    };
+    Ok(Weight::new(num, den)?)
 }
 
 /// One weighted-sith clause (a JSON array of weight strings) as fractions.
-fn clause_from_sith(clause: &Value) -> Fallible<Vec<(u64, u64)>> {
+fn clause_from_sith(clause: &Value) -> Fallible<Vec<Weight>> {
     clause
         .as_array()
         .ok_or("weighted sith clause must be an array")?

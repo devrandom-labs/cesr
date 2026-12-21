@@ -15,11 +15,11 @@ use keri_events::{SigningThreshold, ThresholdBitmask, ThresholdVerdict};
 use super::load_formulas;
 
 /// keripy `Tholder.satisfy` at the differential boundary: keripy catches every
-/// exception and answers `False`, so an unrepresentable signer set or an
-/// unevaluable weighted sum maps to `false` here and nowhere else.
+/// exception and answers `False`, so a signer set beyond the bitmask capacity
+/// maps to `false` here and nowhere else.
 fn keripy_satisfy(tholder: &SigningThreshold, indices: &[u32]) -> bool {
     ThresholdBitmask::from_indices(indices.iter().copied())
-        .is_ok_and(|signers| tholder.judge(signers) == Ok(ThresholdVerdict::Satisfied))
+        .is_ok_and(|signers| tholder.judge(signers) == ThresholdVerdict::Satisfied)
 }
 
 #[test]

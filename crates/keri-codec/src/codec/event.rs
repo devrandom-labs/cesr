@@ -1351,7 +1351,12 @@ mod write_tests {
                         Value::Array(
                             clause
                                 .iter()
-                                .map(|(n, d)| Value::String(fraction(*n, *d)))
+                                .map(|weight| {
+                                    Value::String(fraction(
+                                        weight.numerator(),
+                                        weight.denominator().get(),
+                                    ))
+                                })
                                 .collect(),
                         )
                     })

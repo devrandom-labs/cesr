@@ -27,10 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than 128 positions is rejected. keripy has no such bound. The divergence
   is recorded in `docs/keripy-parity/ledger.md`, and no keripy corpus row
   comes close to the bound.
-- [**breaking**] New `Rejection::ThresholdEvaluation(ThresholdSatisfactionError)`
-  (terminal): a weighted threshold with a zero-denominator weight, or with an
-  exact sum beyond 128-bit rational arithmetic, is rejected as a typed error
-  instead of failing as `MissingSignatures`.
+- Weighted thresholds are judged exactly at any magnitude; a signer set
+  whose exact weight sum reaches one is accepted rather than rejected for
+  exceeding 128-bit arithmetic.
 - [**breaking**] New `ReceiptError::WitnessCapacity(ThresholdBitmaskError)`
   (terminal) for `accounted_by` over a witness set longer than 128.
 - [**breaking**] Salty custody no longer runs Argon2id per signature

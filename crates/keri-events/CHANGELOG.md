@@ -16,13 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   iteration, and `check_capacity` for whole signer lists, which fails with
   `ThresholdBitmaskError::CapacityExceeded`).
 - `SigningThreshold::judge(ThresholdBitmask)` returns a closed
-  `ThresholdVerdict` (`Satisfied` | `Unsatisfied`) or a typed
-  `ThresholdSatisfactionError` (`ZeroDenominator`, `WeightSumOverflow`).
-  Weighted clauses are summed in exact `u128` rationals over the least
-  common denominator, reduced by the greatest common divisor after each
-  term (`checked_mul` / `checked_add` throughout), and stop as soon as a
-  clause reaches one. An overflow is reported only when no other clause
-  already makes the verdict exactly unsatisfied.
+  `ThresholdVerdict` (`Satisfied` | `Unsatisfied`) and is total: weighted
+  clauses are summed exactly, in a `u128` fast path that falls back to
+  arbitrary-precision limbs, so adding a signer never turns a satisfied
+  threshold unsatisfied (keripy unbounded `Fraction` parity).
+- [**breaking**] Weighted thresholds carry a named `Weight` (`numerator`,
+  non-zero `denominator`, value in `[0, 1]`); `Weight::new` fails with
+  `WeightError::{ZeroDenominator, ExceedsOne}`. `WeightedThreshold::from_nested`
+  takes `Vec<Vec<Weight>>` and `clauses()` yields `&[Weight]`.
+- [**breaking**] `SigningThreshold::check_well_formed` rejects a clause whose
+  full weight sum is below one as `SigningThresholdError::UnsatisfiableClause`
+  (keripy `Tholder._processWeighted`).
 - Checked construction: `InceptionEvent::new(InceptionFields)`,
   `RotationEvent::new(RotationFields)`, `DelegatedInceptionEvent::new`,
   `DelegatedRotationEvent::new`, `RegistryInception::new(RegistryInceptionFields)`,
