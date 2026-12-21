@@ -488,7 +488,7 @@ impl RegistryState {
             issuer: vcp.issuer().clone().into_static(),
             sn: vcp.sn(),
             latest: vcp.said().clone().into_static(),
-            config: vcp.config().clone(),
+            config: vcp.config().to_vec(),
             backer_threshold: vcp.backer_threshold(),
             backers: vcp
                 .backers()

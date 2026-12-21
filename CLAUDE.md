@@ -29,8 +29,8 @@ Environment features:
 
 Extra capability features:
 
-- `keri-events` constituent-field constructors are named `new_unchecked` and are always available; Cargo features are not an access boundary. Checked wire construction belongs to `keri-codec`.
-- `test-utils` — test-only escape hatches (`new_unchecked`, etc.) preserved from `cesr-core`.
+- `keri-events` constituent-field constructors (`new_unchecked`) exist only under `cfg(test)` or the `test-utils` feature; production code uses the checked constructors, and `compile_fail` doctests prove the unchecked ones are absent without `test-utils`. Checked wire construction belongs to `keri-codec`.
+- `test-utils` — test-only escape hatches (`new_unchecked`, etc.) for tests that forge law-violating events; never enable it in a production dependency.
 
 `cesr-rs` defaults to `["std", "core", "b64"]`; the other four crates default to
 `["std"]`. `keri-rs` defaults to a sans-I/O core without the `wire` dependency.

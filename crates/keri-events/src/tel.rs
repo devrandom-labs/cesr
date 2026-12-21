@@ -114,6 +114,15 @@ impl<'a> RegistryInception<'a> {
     ///
     /// Returns the [`RegistryInceptionError`] variant naming the first
     /// violated law.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::RegistryInception::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(fields: RegistryInceptionFields<'a>) -> Result<Self, RegistryInceptionError> {
         MemberSet::check_members(&fields.backers, "backers")?;
         Toad::exact(fields.backer_threshold.value(), fields.backers.len())?;
@@ -161,8 +170,8 @@ impl<'a> RegistryInception<'a> {
 
     /// Configuration traits (`c`).
     #[must_use]
-    pub const fn config(&self) -> &Vec<ConfigTrait> {
-        &self.config
+    pub const fn config(&self) -> &[ConfigTrait] {
+        self.config.as_slice()
     }
 
     /// Backer threshold (`bt`) — 0 exactly when [`Self::backers`] is empty.
@@ -173,8 +182,8 @@ impl<'a> RegistryInception<'a> {
 
     /// Backers (`b`).
     #[must_use]
-    pub const fn backers(&self) -> &Vec<BasicPrefix<'a>> {
-        &self.backers
+    pub const fn backers(&self) -> &[BasicPrefix<'a>] {
+        self.backers.as_slice()
     }
 
     /// Registry nonce (`n`).
@@ -277,6 +286,15 @@ impl<'a> RegistryRotation<'a> {
     ///
     /// Returns [`MemberSetError`] when the cuts or additions repeat an
     /// identifier or overlap.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::RegistryRotation::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(fields: RegistryRotationFields<'a>) -> Result<Self, MemberSetError> {
         MemberSet::check_deltas(
             &fields.backer_cuts,
@@ -349,14 +367,14 @@ impl<'a> RegistryRotation<'a> {
 
     /// Backers cut (`br`).
     #[must_use]
-    pub const fn backer_cuts(&self) -> &Vec<BasicPrefix<'a>> {
-        &self.backer_cuts
+    pub const fn backer_cuts(&self) -> &[BasicPrefix<'a>] {
+        self.backer_cuts.as_slice()
     }
 
     /// Backers added (`ba`).
     #[must_use]
-    pub const fn backer_additions(&self) -> &Vec<BasicPrefix<'a>> {
-        &self.backer_additions
+    pub const fn backer_additions(&self) -> &[BasicPrefix<'a>] {
+        self.backer_additions.as_slice()
     }
 
     /// Detach from the source buffer by owning every borrowed field.
@@ -604,6 +622,15 @@ impl<'a> BackedIssue<'a> {
     /// # Errors
     ///
     /// Returns [`BackedAnchorError`] when `anchor` is not a [`Seal::Event`].
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::BackedIssue::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(
         said: Said<'a>,
         credential_said: Said<'a>,
@@ -731,6 +758,15 @@ impl<'a> BackedRevoke<'a> {
     /// # Errors
     ///
     /// Returns [`BackedAnchorError`] when `anchor` is not a [`Seal::Event`].
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::BackedRevoke::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(
         said: Said<'a>,
         credential_said: Said<'a>,

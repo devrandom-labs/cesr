@@ -534,7 +534,7 @@ fn duplicate_backer_vcp_wire_and_fold_are_rejected() -> Fallible<()> {
         TelEvent::RegistryInception(RegistryInception::new_unchecked(RegistryInceptionFields {
             said: vcp.said().clone(),
             issuer: vcp.issuer().clone(),
-            config: vcp.config().clone(),
+            config: vcp.config().to_vec(),
             backer_threshold: Toad::exact(2, 2)?,
             backers: vec![duplicate.clone(), duplicate],
             nonce: vcp.nonce().clone(),
@@ -1710,7 +1710,7 @@ fn duplicate_backer_cut_vrt_wire_and_fold_are_rejected() -> Fallible<()> {
             sn: body.sn(),
             backer_threshold: body.backer_threshold(),
             backer_cuts: vec![cut.clone(), cut],
-            backer_additions: body.backer_additions().clone(),
+            backer_additions: body.backer_additions().to_vec(),
         }));
     let serialized = malformed.serialize()?;
     assert!(matches!(
@@ -1728,7 +1728,7 @@ fn duplicate_backer_cut_vrt_wire_and_fold_are_rejected() -> Fallible<()> {
                 sn: body.sn(),
                 backer_threshold: body.backer_threshold(),
                 backer_cuts: vec![prefix_of(&backer), prefix_of(&backer)],
-                backer_additions: body.backer_additions().clone(),
+                backer_additions: body.backer_additions().to_vec(),
             },
         )),
         bytes: serialized.as_bytes().to_vec(),

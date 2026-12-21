@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [**breaking**] `RegistryInception::{config, backers}` and
+  `RegistryRotation::{backer_cuts, backer_additions}` return slices
+  (`&[T]`) instead of `&Vec<T>`.
 - [**breaking**] `SigningThreshold::satisfied_by` and
   `SigningThreshold::satisfied_by_sorted_unique` are removed. Both returned
   `bool` and folded unrepresentable input into `false`; verifiers now build

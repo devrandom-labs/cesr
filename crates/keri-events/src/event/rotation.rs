@@ -87,6 +87,15 @@ impl<'a> RotationEvent<'a> {
     /// # Errors
     ///
     /// Returns the [`RotationError`] variant naming the first violated law.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::RotationEvent::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(fields: RotationFields<'a>) -> Result<Self, RotationError> {
         let event = Self::assemble(fields);
         event.check_structure()?;

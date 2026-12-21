@@ -40,6 +40,15 @@ impl<'a> DelegatedInceptionEvent<'a> {
     /// # Errors
     ///
     /// Returns [`DelegatedPrefixError`] when the inception's prefix is basic.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::DelegatedInceptionEvent::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(
         inception: InceptionEvent<'a>,
         delegator: Identifier<'a>,
@@ -118,6 +127,15 @@ impl<'a> DelegatedRotationEvent<'a> {
     /// # Errors
     ///
     /// Returns [`DelegatedPrefixError`] when the rotation's prefix is basic.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::DelegatedRotationEvent::new_unchecked;",
+        doc = " ```"
+    )]
     pub fn new(rotation: RotationEvent<'a>) -> Result<Self, DelegatedPrefixError> {
         if let Identifier::Basic(_) = rotation.prefix() {
             return Err(DelegatedPrefixError);
