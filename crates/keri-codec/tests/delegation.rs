@@ -10,8 +10,9 @@ use common::{
     interaction, interaction_anchoring, plain_rotation, seed,
 };
 use keri::{
-    AnchoredDelegation, DelegationError, DelegationEvidence, Disposition, EvidenceError,
-    EvidenceKind, KeyState, KeyStateSnapshot, Rejection, SameSnVerdict, Signed, StructuralError,
+    AnchoredDelegation, DelegationError, DelegationEvidence, DelegationKind, Disposition,
+    EvidenceError, EvidenceKind, KeyState, KeyStateSnapshot, Rejection, SameSnVerdict, Signed,
+    StructuralError,
 };
 use keri_codec::{DelegatedRotationBuilder, EventMessage};
 use keri_events::{ConfigTrait, KeriEvent, MessageType, Seal, SigningThreshold};
@@ -223,7 +224,7 @@ fn anchored_dip_rejects_plain_rotation_and_recovery() -> Fallible<()> {
         head.judge_same_sn(&rot.parsed, &ixn.parsed, &[]),
         Err(EvidenceError::IncompatibleEventKind {
             event_kind: MessageType::Rot,
-            delegated: true,
+            state: DelegationKind::Delegated,
         })
     ));
     assert!(matches!(
@@ -419,7 +420,7 @@ fn drt_on_plain_state_is_delegator_unknown() -> Fallible<()> {
         head.judge_same_sn(&drt.parsed, &ixn.parsed, &[]),
         Err(EvidenceError::IncompatibleEventKind {
             event_kind: MessageType::Drt,
-            delegated: false,
+            state: DelegationKind::Direct,
         })
     ));
     Ok(())

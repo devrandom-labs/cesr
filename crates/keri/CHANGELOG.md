@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [**breaking**] `EvidenceError::IncompatibleEventKind` carries
+  `state: DelegationKind` (`Direct` | `Delegated`, newly exported) instead of
+  `delegated: bool`.
 - [**breaking**] Threshold judgment in the fold no longer allocates.
   Controller signatures (`Authority::verify`), prior-next exposure
   (`Commitment::verify_opening`), witness receipts

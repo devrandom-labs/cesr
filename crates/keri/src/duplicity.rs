@@ -64,6 +64,27 @@ pub struct DelegationContest<'a> {
     pub challenger: &'a KeriEvent<'a>,
 }
 
+/// Whether an identifier's establishment chain is delegated: its
+/// establishment events are `icp`/`rot` ([`Direct`](Self::Direct)) or
+/// `dip`/`drt` ([`Delegated`](Self::Delegated)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegationKind {
+    /// Self-certifying establishment: `icp` then `rot`.
+    Direct,
+    /// Delegator-anchored establishment: `dip` then `drt`.
+    Delegated,
+}
+
+impl DelegationKind {
+    const fn of(state: &KeyState) -> Self {
+        if state.delegator().is_some() {
+            Self::Delegated
+        } else {
+            Self::Direct
+        }
+    }
+}
+
 /// Host-supplied evidence is inconsistent with the state or with itself.
 /// Boundary validation — a typed error, never a verdict.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -91,12 +112,12 @@ pub enum EvidenceError {
     },
     /// The proposed recovery event cannot advance this identifier's
     /// delegated or ordinary establishment chain, even after rewind.
-    #[error("recovery event kind {event_kind:?} is incompatible with delegated={delegated} state")]
+    #[error("recovery event kind {event_kind:?} is incompatible with a {state:?} key state")]
     IncompatibleEventKind {
         /// Incoming event kind.
         event_kind: MessageType,
-        /// Whether the current identifier is delegated.
-        delegated: bool,
+        /// The current identifier's establishment chain.
+        state: DelegationKind,
     },
     /// The incoming event's sn is beyond the state head — not a same-sn
     /// contest at all (the fold's out-of-order path owns it).
@@ -177,14 +198,16 @@ impl KeyState<'_> {
         {
             return Err(EvidenceError::RecordedHeadMismatch);
         }
-        let delegated = self.delegator().is_some();
-        self.check_recorded_history(recorded, recorded_sn, delegated)?;
-        if matches!(incoming, KeriEvent::Rotation(_)) && delegated
-            || matches!(incoming, KeriEvent::DelegatedRotation(_)) && !delegated
-        {
+        let state = DelegationKind::of(self);
+        self.check_recorded_history(recorded, recorded_sn, state)?;
+        if matches!(
+            (incoming, state),
+            (KeriEvent::Rotation(_), DelegationKind::Delegated)
+                | (KeriEvent::DelegatedRotation(_), DelegationKind::Direct)
+        ) {
             return Err(EvidenceError::IncompatibleEventKind {
                 event_kind: incoming.message_type(),
-                delegated,
+                state,
             });
         }
         let last_est_sn = self.last_establishment().sn.value();
@@ -215,7 +238,7 @@ impl KeyState<'_> {
                             let delegator = self.delegator().ok_or_else(|| {
                                 EvidenceError::IncompatibleEventKind {
                                     event_kind: incoming.message_type(),
-                                    delegated: false,
+                                    state: DelegationKind::Direct,
                                 }
                             })?;
                             cascade(incoming, recorded, delegation_chain, delegator)
@@ -240,15 +263,15 @@ impl KeyState<'_> {
         &self,
         recorded: &KeriEvent<'_>,
         recorded_sn: u128,
-        delegated: bool,
+        state: DelegationKind,
     ) -> Result<(), EvidenceError> {
         let last_est = self.last_establishment();
         if recorded_sn == last_est.sn.value() {
-            let expected_kind = match (delegated, recorded_sn == 0) {
-                (false, true) => MessageType::Icp,
-                (false, false) => MessageType::Rot,
-                (true, true) => MessageType::Dip,
-                (true, false) => MessageType::Drt,
+            let expected_kind = match (state, recorded_sn == 0) {
+                (DelegationKind::Direct, true) => MessageType::Icp,
+                (DelegationKind::Direct, false) => MessageType::Rot,
+                (DelegationKind::Delegated, true) => MessageType::Dip,
+                (DelegationKind::Delegated, false) => MessageType::Drt,
             };
             if recorded.said() != last_est.said || recorded.message_type() != expected_kind {
                 return Err(EvidenceError::RecordedEstablishmentMismatch);

@@ -129,7 +129,7 @@ pub use delegation::{AnchoredDelegation, DelegationEvidence};
 pub use discovery::{
     DiscoveryError, DiscoveryReply, DiscoverySigner, DiscoveryVerdict, ReplyVersion,
 };
-pub use duplicity::{DelegationContest, EvidenceError, SameSnVerdict};
+pub use duplicity::{DelegationContest, DelegationKind, EvidenceError, SameSnVerdict};
 pub use error::{
     DelegationError, Disposition, EvidenceKind, ExchangeError, RegistryRejection,
     RegistryStructuralError, Rejection, StructuralError, TransferabilityError, WitnessSetError,
