@@ -848,7 +848,7 @@ pub enum FrameSpanError {
         /// Buffer length.
         raw_len: usize,
     },
-    /// An offset or length does not fit the span's 32-bit fields.
+    /// The region's end (and so its offset and length) does not fit the span's 32-bit fields.
     #[error("frame region {start}..{end} exceeds 32-bit offsets")]
     ExceedsU32 {
         /// Region start.

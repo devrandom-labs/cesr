@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [**breaking**] `BuilderError::AcdcAlternateAttributes` is removed: an ACDC
   holding both `a` and `A` is unrepresentable in `keri-events`, and the parser
   still rejects such bodies.
+- `ParsedCesrFrame` implements `PartialEq`/`Eq`.
+- `FrameSpan` requires the region's end, not only its offset and length, to
+  fit in `u32`, so `offset + len` never exceeds `u32::MAX`.
 - [**breaking**] `DeserializeError::UnknownEmbed` has named fields
   `{ route, embed }`.
 - [**breaking**] New `DeserializeError::InvalidWeight { field, source:

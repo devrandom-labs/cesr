@@ -20,11 +20,15 @@ mod common;
 use std::error::Error;
 
 use bytes::{Bytes, BytesMut};
-use cesr::b64::Qb64;
+use cesr::b64::{Qb2, Qb64};
 use cesr::core::counter::CounterCodeV1;
+use cesr::core::indexer::IndexerBuilder;
+use cesr::core::indexer::code::IndexedSigCode;
+use cesr::core::indexer::error::IndexerParseError;
+use cesr::core::layout::PayloadError;
 use cesr::core::primitives::Siger;
 use cesr_stream::encode::EncodeCount;
-use cesr_stream::error::LimitKind;
+use cesr_stream::error::{LimitKind, ParseError};
 use cesr_stream::group::{ControllerIdxSigs, WitnessIdxSigs};
 use cesr_stream::{
     CesrEncode, CesrStreamScanner, ColdCode, FinalStep, FrameRejectReason, FrameWorkLimits, V1,
@@ -32,8 +36,8 @@ use cesr_stream::{
 use common::{Event, Key};
 use keri::{KeyState, Signed};
 use keri_codec::{
-    AttachmentRegion, CesrFrameLimits, CodecError, EventMessage, EventMessageError, JsonLimits,
-    ParsedCesrFrame, ParsedFrameError, SaidError,
+    AttachmentRegion, CesrFrameLimits, CodecError, DeserializeError, EventMessage,
+    EventMessageError, JsonLimits, ParsedCesrFrame, ParsedFrameError, SaidError,
 };
 use keri_events::{Identifier, MessageType};
 use proptest::prelude::*;
@@ -654,4 +658,231 @@ proptest! {
             assert_spans_within(&parsed);
         }
     }
+}
+
+#[test]
+fn equal_bytes_parse_to_equal_frames() -> Fallible<()> {
+    let parsed = ParsedCesrFrame::parse(Bytes::from_static(KERIPY_ICP_SIGNED), limits())?;
+    let reparsed = ParsedCesrFrame::parse(Bytes::copy_from_slice(KERIPY_ICP_SIGNED), limits())?;
+    assert_eq!(parsed, reparsed);
+    assert_eq!(parsed.clone(), parsed);
+    let kel = kel()?;
+    let (event, sigs) = &kel.events[0];
+    let other = ParsedCesrFrame::parse(
+        Bytes::from(frame(&event.bytes, sigs, &[], Layout::Bare, Domain::Text)?),
+        limits(),
+    )?;
+    assert_ne!(parsed, other);
+    Ok(())
+}
+
+/// A post-quantum indexed signature with its lead bytes or pad bits
+/// forged non-zero, in a frame of either domain, is rejected by the
+/// indexer's canonicality check — for every lead-bearing PQ code.
+#[test]
+fn post_quantum_signature_pad_and_lead_forgeries_are_rejected() -> Fallible<()> {
+    let kel = kel()?;
+    let (event, _) = &kel.events[0];
+    let forgeable: Vec<_> = IndexedSigCode::ALL
+        .iter()
+        .filter(|code| code.layout().raw_bytes() > 114)
+        .filter(|code| code.layout().lead_bytes() + code.layout().pad_size() > 0)
+        .collect();
+    assert!(!forgeable.is_empty());
+    for code in forgeable {
+        let layout = code.layout();
+        let raw = vec![7u8; layout.raw_bytes()];
+        let builder = IndexerBuilder::new().with_code(*code);
+        let builder = match code.max_ondex() {
+            Some(_) => builder.with_indices(0, 0)?,
+            None => builder.with_index(0)?,
+        };
+        let qb2 = builder.with_raw(&raw)?.to_qb2();
+        let pad_flips = (0..2 * layout.pad_size()).map(|bit| {
+            (
+                layout.code_bytes() - 1,
+                1u8 << bit,
+                PayloadError::NonZeroPadBits,
+            )
+        });
+        let lead_flips = (0..8 * layout.lead_bytes()).map(|bit| {
+            (
+                layout.code_bytes() + bit / 8,
+                1u8 << (bit % 8),
+                PayloadError::NonZeroLeadBytes,
+            )
+        });
+        for (byte, mask, expected) in pad_flips.chain(lead_flips) {
+            let mut forged = qb2.clone();
+            forged[byte] ^= mask;
+            let mut text = CounterCodeV1::ControllerIdxSigs.encode_count_auto(1)?;
+            text.extend_from_slice(&Qb2(&forged).encode()?);
+            for domain in [Domain::Text, Domain::Binary] {
+                let mut wire = event.bytes.clone();
+                match domain {
+                    Domain::Text => wire.extend_from_slice(&text),
+                    Domain::Binary => Qb64(&text).decode_into(&mut wire)?,
+                }
+                let err = rejection(Bytes::from(wire), limits())?;
+                assert!(
+                    matches!(
+                        err,
+                        ParsedFrameError::Attachments(EventMessageError::Frame(
+                            ParseError::Indexer(IndexerParseError::Payload(found))
+                        )) if found == expected
+                    ),
+                    "{code:?} {domain:?} byte {byte} mask {mask:#04x}: {err:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attachment_group_nested_in_another_is_an_unexpected_attachment() -> Fallible<()> {
+    let kel = kel()?;
+    let (event, sigs) = &kel.events[0];
+    let groups = signature_groups(sigs, &[])?;
+    let mut inner =
+        CounterCodeV1::AttachmentGroup.encode_count_auto(u32::try_from(groups.len() / 4)?)?;
+    inner.extend_from_slice(&groups);
+    let mut outer =
+        CounterCodeV1::AttachmentGroup.encode_count_auto(u32::try_from(inner.len() / 4)?)?;
+    outer.extend_from_slice(&inner);
+    for domain in [Domain::Text, Domain::Binary] {
+        let mut wire = event.bytes.clone();
+        match domain {
+            Domain::Text => wire.extend_from_slice(&outer),
+            Domain::Binary => Qb64(&outer).decode_into(&mut wire)?,
+        }
+        let err = rejection(Bytes::from(wire), limits())?;
+        assert!(
+            matches!(
+                err,
+                ParsedFrameError::Attachments(EventMessageError::UnexpectedGroup {
+                    group: "AttachmentGroup"
+                })
+            ),
+            "{domain:?}: {err:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_messagepack_body_is_unsupported() -> Fallible<()> {
+    let mut msgpack = vec![0x81, 0xa1, b'v', 0xb1];
+    msgpack.extend_from_slice(b"KERI10MGPK000015_");
+    assert_eq!(msgpack.len(), 0x15);
+    let err = rejection(Bytes::from(msgpack), limits())?;
+    assert!(
+        matches!(
+            err,
+            ParsedFrameError::UnsupportedBody {
+                domain: ColdCode::MessagePack
+            }
+        ),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn json_limits_reject_the_body() -> Fallible<()> {
+    let kel = kel()?;
+    let (event, sigs) = &kel.events[0];
+    let wire = Bytes::from(frame(&event.bytes, sigs, &[], Layout::Bare, Domain::Text)?);
+    let fields = CesrFrameLimits::new(WORK, JsonLimits::new(3, 64));
+    let err = rejection(wire.clone(), fields)?;
+    assert!(
+        matches!(
+            err,
+            ParsedFrameError::Body(CodecError::Deserialize(DeserializeError::JsonFieldLimit {
+                limit: 3,
+                ..
+            }))
+        ),
+        "{err:?}"
+    );
+    let depth = CesrFrameLimits::new(WORK, JsonLimits::new(4096, 1));
+    let err = rejection(wire, depth)?;
+    assert!(
+        matches!(
+            err,
+            ParsedFrameError::Body(CodecError::Deserialize(DeserializeError::JsonDepthLimit {
+                limit: 1,
+                ..
+            }))
+        ),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+/// Attachment-byte, attachment-group and nesting-depth limits reject a
+/// framed message at exactly one below what it needs, in both domains.
+#[test]
+fn attachment_limits_reject_one_below_the_frame() -> Fallible<()> {
+    let kel = kel()?;
+    let (event, sigs) = &kel.events[0];
+    for domain in [Domain::Text, Domain::Binary] {
+        let framed = frame(&event.bytes, sigs, &[], Layout::Framed, Domain::Text)?;
+        let attachment_text = &framed[event.bytes.len()..];
+        let wire = frame(&event.bytes, sigs, &[], Layout::Framed, domain)?;
+        let attachment_len = wire.len() - event.bytes.len();
+        assert_eq!(
+            attachment_len,
+            match domain {
+                Domain::Text => attachment_text.len(),
+                Domain::Binary => attachment_text.len() / 4 * 3,
+            }
+        );
+        let wire = Bytes::from(wire);
+        ParsedCesrFrame::parse(wire.clone(), limits())?;
+        let cases = [
+            (
+                FrameWorkLimits {
+                    max_attachment_bytes: u32::try_from(attachment_len - 1)?,
+                    ..WORK
+                },
+                LimitKind::AttachmentBytes,
+                attachment_len - 1,
+            ),
+            (
+                FrameWorkLimits {
+                    max_attachment_groups: 0,
+                    ..WORK
+                },
+                LimitKind::AttachmentGroups,
+                0,
+            ),
+            (
+                FrameWorkLimits {
+                    max_nesting_depth: 0,
+                    ..WORK
+                },
+                LimitKind::NestingDepth,
+                0,
+            ),
+        ];
+        for (work, kind, limit) in cases {
+            let err = rejection(
+                wire.clone(),
+                CesrFrameLimits::new(work, JsonLimits::new(4096, 64)),
+            )?;
+            assert!(
+                matches!(
+                    err,
+                    ParsedFrameError::Scan(FrameRejectReason::LimitExceeded {
+                        kind: found,
+                        limit: found_limit,
+                        ..
+                    }) if found == kind && found_limit == limit
+                ),
+                "{domain:?} {kind:?}: {err:?}"
+            );
+        }
+    }
+    Ok(())
 }

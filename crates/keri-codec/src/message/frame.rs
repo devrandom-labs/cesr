@@ -82,6 +82,7 @@ impl FrameSpan {
         let narrow = |value: usize| {
             u32::try_from(value).map_err(|source| FrameSpanError::ExceedsU32 { start, end, source })
         };
+        narrow(end)?;
         Ok(Self {
             offset: narrow(start)?,
             len: narrow(len)?,
@@ -157,7 +158,7 @@ impl AttachmentRegion {
 }
 
 /// The decoded part of a frame, shared between clones.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct DecodedEvent {
     event: KeriEvent<'static>,
     controller_sigs: SmallVec<[Siger<'static>; 3]>,
@@ -205,7 +206,7 @@ impl DecodedEvent {
 /// The buffer is the exact frame (body followed by its attachment groups);
 /// the body span is what the attached signatures sign. The event and its
 /// signatures are decoded once and shared by every clone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCesrFrame {
     raw: Bytes,
     body: FrameSpan,
@@ -352,5 +353,40 @@ impl ParsedCesrFrame {
     #[must_use]
     pub fn witness_sigs(&self) -> &[Siger<'static>] {
         &self.decoded.witness_sigs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn span_end_must_fit_u32() {
+        let max = FrameSpan::widen(u32::MAX);
+        assert_eq!(
+            FrameSpan::within(0..max, max),
+            Ok(FrameSpan {
+                offset: 0,
+                len: u32::MAX
+            })
+        );
+        assert_eq!(
+            FrameSpan::within(max..max, max),
+            Ok(FrameSpan {
+                offset: u32::MAX,
+                len: 0
+            })
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn span_ending_past_u32_is_rejected_even_when_offset_and_len_fit() {
+        let start = FrameSpan::widen(u32::MAX);
+        let end = start + 1;
+        assert!(matches!(
+            FrameSpan::within(start..end, end),
+            Err(FrameSpanError::ExceedsU32 { start: s, end: e, .. }) if (s, e) == (start, end)
+        ));
     }
 }
