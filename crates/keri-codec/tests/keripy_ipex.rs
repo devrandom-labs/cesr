@@ -412,7 +412,17 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
     let IpexMessage::Apply(apply_payload) = IpexMessage::parse(&apply, json)? else {
         return Err("apply vector decoded as another route".into());
     };
-    assert!(
+    let non_canonical = |result: Result<Exn<'_>, CodecError>, want: &'static str, byte: u8| {
+        matches!(
+            result,
+            Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+                offset: 0,
+                expected,
+                found: Some(found),
+            })) if expected == want && found == byte
+        )
+    };
+    assert!(non_canonical(
         Exn::ipex_apply(
             apply.issuer(),
             apply.datetime(),
@@ -420,12 +430,17 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             apply_payload.schema(),
             &SadBlock::verbatim(Cow::Borrowed("[]")),
             apply_payload.recipient(),
-        )
-        .is_err()
-    );
-    assert!(Exn::ipex_offer(offer.issuer(), offer.datetime(), "", &bad, None, json).is_err());
+        ),
+        "JSON object",
+        b'[',
+    ));
+    assert!(non_canonical(
+        Exn::ipex_offer(offer.issuer(), offer.datetime(), "", &bad, None, json),
+        "{\"v\":\"",
+        b'{',
+    ));
     let valid_acdc = grant.embed("acdc").ok_or("grant acdc missing")?;
-    assert!(
+    assert!(non_canonical(
         Exn::ipex_grant(
             grant.issuer(),
             grant.datetime(),
@@ -436,10 +451,11 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             None,
             None,
             json
-        )
-        .is_err()
-    );
-    assert!(
+        ),
+        "{\"v\":\"",
+        b'{',
+    ));
+    assert!(non_canonical(
         Exn::ipex_grant(
             grant.issuer(),
             grant.datetime(),
@@ -450,9 +466,10 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             Some(&bad),
             None,
             json
-        )
-        .is_err()
-    );
+        ),
+        "{\"v\":\"",
+        b'{',
+    ));
     Ok(())
 }
 
