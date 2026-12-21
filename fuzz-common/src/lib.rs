@@ -11,26 +11,137 @@ use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::DigestCode;
 use cesr::core::version::{VersionString, VersionStringV2};
 use cesr_stream::qb2::{Qb2, Qb64};
+use cesr_stream::scanner::{
+    AttachmentContent, CesrStreamScanner, FinalStep, FrameDomain, FrameWorkLimits,
+    RawFrameOffsets, StreamStep, TranscodeError,
+};
 use cesr_stream::{CesrGroup, FrameLimits, Groups, MessageFramer, V1, V2};
 use keri_codec::{Deserialize, Exn, ExnMessage, JsonLimits, MessageLimits, SadCodes, Serialize};
 use keri_events::KeriEvent;
 
 const JSON_LIMITS: JsonLimits = JsonLimits::new(4096, 64);
 
+/// A parsed Matter re-encodes to exactly the qb64 it consumed, and that
+/// qb64 transcodes to qb2 that parses back to the same primitive.
 pub fn matter_from_qb64(data: &[u8]) {
-    let _ = MatterBuilder::new().from_qualified_base64(data);
+    let Ok(matter) = MatterBuilder::new().from_qualified_base64(data) else {
+        return;
+    };
+    let qb64 = matter.to_qb64b();
+    assert!(data.starts_with(&qb64), "a parsed Matter must re-encode to its input");
+    let Ok(qb2) = Qb64(&qb64).decode() else {
+        panic!("a parsed Matter's qb64 must transcode to qb2");
+    };
+    let Ok(binary) = MatterBuilder::new().from_qualified_base2(&qb2) else {
+        panic!("a parsed Matter's qb2 must parse");
+    };
+    assert_eq!(binary.code(), matter.code());
+    assert_eq!(binary.raw(), matter.raw());
+    assert_eq!(binary.to_qb64b(), qb64);
 }
 
+/// A Matter parsed from qb2 re-encodes to qb64 that transcodes back to the
+/// qb2 it consumed.
 pub fn matter_from_qb2(data: &[u8]) {
-    let _ = MatterBuilder::new().from_qualified_base2(data);
+    let Ok(matter) = MatterBuilder::new().from_qualified_base2(data) else {
+        return;
+    };
+    let qb64 = matter.to_qb64b();
+    let Ok(qb2) = Qb64(&qb64).decode() else {
+        panic!("a parsed Matter's qb64 must transcode to qb2");
+    };
+    assert!(data.starts_with(&qb2), "a parsed Matter must re-encode to its input");
 }
 
+/// A parsed indexed signature re-encodes to exactly the qb64 it consumed,
+/// and its qb2 parses back to the same signature.
 pub fn indexer_from_qb64(data: &[u8]) {
-    let _ = IndexerBuilder::new().from_qb64(data);
+    let Ok((indexer, used)) = IndexerBuilder::new().from_qb64(data) else {
+        return;
+    };
+    assert_eq!(Some(indexer.to_qb64().as_bytes()), data.get(..used));
+    let qb2 = indexer.to_qb2();
+    let Ok((binary, binary_used)) = IndexerBuilder::new().from_qb2(&qb2) else {
+        panic!("a parsed indexed signature's qb2 must parse");
+    };
+    assert_eq!(binary_used, qb2.len());
+    assert_eq!(binary, indexer);
 }
 
+/// An indexed signature parsed from qb2 re-encodes to exactly the qb2 it
+/// consumed.
 pub fn indexer_from_qb2(data: &[u8]) {
-    let _ = IndexerBuilder::new().from_qb2(data);
+    let Ok((indexer, used)) = IndexerBuilder::new().from_qb2(data) else {
+        return;
+    };
+    assert_eq!(Some(indexer.to_qb2().as_slice()), data.get(..used));
+}
+
+const SCAN_LIMITS: FrameWorkLimits = FrameWorkLimits {
+    max_body_bytes: 1 << 20,
+    max_attachment_bytes: 1 << 20,
+    max_attachment_groups: 64,
+    max_signatures: 4096,
+    max_nesting_depth: 8,
+};
+
+/// Drives the typestate scanner over the buffer as an open stream, then at
+/// end of input. A panic is a finding; every frame it returns must cover
+/// exactly the bytes it consumed and, when its attachments transcode to the
+/// other domain, must rescan there as one frame and transcode back to the
+/// original bytes.
+pub fn stream_scan(data: &[u8]) {
+    let mut scanner = CesrStreamScanner::new(SCAN_LIMITS);
+    let mut rest = data;
+    while let StreamStep::Complete { frame, consumed } = scanner.scan(rest) {
+        let (bytes, tail) = rest.split_at(consumed.get());
+        check_frame(&frame, bytes);
+        rest = tail;
+    }
+    let mut scanner = scanner.into_eof();
+    while let FinalStep::Complete { frame, consumed } = scanner.scan(rest) {
+        let (bytes, tail) = rest.split_at(consumed.get());
+        check_frame(&frame, bytes);
+        rest = tail;
+    }
+}
+
+fn check_frame(frame: &RawFrameOffsets, bytes: &[u8]) {
+    assert_eq!(frame.len(), bytes.len(), "a frame covers its consumed bytes");
+    let Some(domain) = frame.attachment_domain() else {
+        return;
+    };
+    let other = match domain {
+        FrameDomain::Text => FrameDomain::Binary,
+        FrameDomain::Binary => FrameDomain::Text,
+    };
+    let mut there = Vec::new();
+    match frame.transcode_into(bytes, other, &mut there) {
+        Ok(()) => {}
+        Err(TranscodeError::BodyEnclosure) => {
+            assert_eq!(frame.attachment_content(), AttachmentContent::BodyEnclosures);
+            return;
+        }
+        Err(_) => {
+            assert!(there.is_empty(), "a failed transcode leaves out unchanged");
+            return;
+        }
+    }
+    let rescan_limits = FrameWorkLimits {
+        max_attachment_bytes: u32::MAX,
+        ..SCAN_LIMITS
+    };
+    let FinalStep::Complete { frame: rescanned, consumed } =
+        CesrStreamScanner::new(rescan_limits).into_eof().scan(&there)
+    else {
+        panic!("a transcoded frame must rescan in its new domain");
+    };
+    assert_eq!(consumed.get(), there.len(), "a transcoded frame rescans whole");
+    let mut back = Vec::new();
+    let Ok(()) = rescanned.transcode_into(&there, domain, &mut back) else {
+        panic!("a rescanned frame must transcode back");
+    };
+    assert_eq!(back, bytes, "T->B->T and B->T->B are identities");
 }
 
 pub fn stream_parse_group(data: &[u8]) {
@@ -229,6 +340,7 @@ mod tests {
         matter_from_qb2(&[]);
         indexer_from_qb64(&[]);
         indexer_from_qb2(&[]);
+        stream_scan(&[]);
         stream_parse_group(&[]);
         stream_parse_group_v2(&[]);
         stream_groups(&[]);
