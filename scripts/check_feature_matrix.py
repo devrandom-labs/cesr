@@ -24,8 +24,6 @@ PROFILES = (
     ("cesr-rs", "std,core", "std-core"),
     ("cesr-stream", "alloc", "alloc"),
     ("cesr-stream", "", "default"),
-    ("cesr-stream", "async", "async"),
-    ("cesr-stream", "std,async", "std-async"),
     ("keri-events", "alloc", "alloc"),
     ("keri-events", "", "default"),
     ("keri-codec", "alloc", "alloc"),
@@ -71,7 +69,7 @@ def check_resolution(project, package, label, features):
     if package == "cesr-stream" and label == "alloc":
         if "crypto" in resolved.get("cesr-rs", set()):
             errors.append("alloc-only cesr-stream pulled crypto")
-    if label != "default" and "std" not in features.split(",") and "async" not in features.split(",") and "credential-verification" not in features.split(","):
+    if label != "default" and "std" not in features.split(",") and "credential-verification" not in features.split(","):
         for dependency, enabled in resolved.items():
             if "std" in enabled:
                 errors.append(f"{dependency} enabled std in a no-std profile")
@@ -110,8 +108,8 @@ def main():
     args = parser.parse_args()
     packages = {package for package, _, label in PROFILES if label == "default"}
     unique_profiles = {(package, label) for package, _, label in PROFILES}
-    if len(PROFILES) != 19 or len(unique_profiles) != 19 or len(packages) != 5:
-        raise SystemExit("expected 19 unique profiles and one default for each of five crates")
+    if len(PROFILES) != 17 or len(unique_profiles) != 17 or len(packages) != 5:
+        raise SystemExit("expected 17 unique profiles and one default for each of five crates")
     os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "feature-matrix"))
     with tempfile.TemporaryDirectory(prefix="cesr-feature-matrix-") as temp:
         directory = Path(temp)

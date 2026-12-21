@@ -30,10 +30,10 @@ use cesr::crypto::digest::digest;
 use cesr::crypto::keypair::KeyPair;
 use cesr::crypto::verify::verify;
 
-// stream — CesrGroup, CesrCodec, MessageFramer (was cesr_stream::*)
+// stream — CesrGroup, CesrStreamScanner, MessageFramer (was cesr_stream::*)
 use cesr_stream::MessageFramer;
-use cesr_stream::codec::CesrCodec;
 use cesr_stream::group::CesrGroup;
+use cesr_stream::scanner::{CesrStreamScanner, EndOfInput, OpenStream};
 use cesr_stream::version::{V1, V2};
 
 // keri — KeriEvent variants, Identifier, MessageType, Seal (was keri_core::*)
@@ -59,8 +59,8 @@ fn frozen_paths_resolve() {
     let _ = core::any::type_name::<Ed25519>();
     let _ = core::any::type_name::<Secp256k1>();
     let _ = core::any::type_name::<Secp256r1>();
-    let _ = core::any::type_name::<CesrCodec<V1>>();
-    let _ = core::any::type_name::<CesrCodec<V2>>();
+    let _ = core::any::type_name::<CesrStreamScanner<OpenStream>>();
+    let _ = core::any::type_name::<CesrStreamScanner<EndOfInput>>();
     let _ = core::any::type_name::<CesrGroup>();
     let _ = core::any::type_name::<MessageFramer>();
     let _ = core::any::type_name::<KeriEvent>();

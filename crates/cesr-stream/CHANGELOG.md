@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scanner`: `CesrStreamScanner<OpenStream | EndOfInput>`, a typestate sans-I/O
+  stream framer. `scan` returns a `#[must_use]` `StreamStep` (`Complete` with a
+  `NonZeroUsize` consumed count, `Incomplete` with a `NonZeroUsize` lower
+  bound, or `Malformed(FrameRejectReason)`); `into_eof` consumes the open
+  scanner, and the end-of-input scanner returns `FinalStep` (no `Incomplete`).
+  A body followed by unenclosed groups completes at the next cold start or at
+  end of input; a `-V` envelope completes its frame immediately.
+- Binary-domain (qb2) attachment groups are framed by transcoding only the
+  triplets the group grammar asks for, capped by the attachment budget.
+- `FrameWorkLimits` (`u32` body/attachment bytes, `u16` groups/signatures,
+  `u8` nesting depth), checked before the bytes they govern are walked or
+  transcoded.
+- `RawFrameOffsets` (body and attachment ranges plus attachment domain) and
+  `RawFrameOffsets::transcode_into`, lossless frame-wise T↔B transcoding that
+  composes over concatenation.
+
+### Changed (breaking)
+
+- Removed the `async` feature, the `codec` module (`CesrCodec`,
+  `MessageCodec`), and the `tokio-util`/`futures-core` dependencies. The crate
+  is sans-I/O only; drive `CesrStreamScanner` from any runtime.
+- Removed `ParseError::Io` and `From<std::io::Error> for ParseError`.
+- One frame's attachment groups must share a domain; a switch between text and
+  binary inside a frame is `FrameRejectReason::MixedAttachmentDomains`.
+
+### Fixed
+
+- A group cut off by the attachment budget now reports the byte position its
+  element would have reached (`max_bytes + missing`) instead of adding the
+  bytes past the budget twice.
+
 ## [0.7.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.6.0...cesr-stream-v0.7.0) - 2026-10-02
 
 ### Added

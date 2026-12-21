@@ -29,7 +29,6 @@ Environment features:
 
 Extra capability features:
 
-- `async` — Tokio codec via `tokio-util`; a `cesr-stream` feature that enables `std`.
 - `keri-events` constituent-field constructors are named `new_unchecked` and are always available; Cargo features are not an access boundary. Checked wire construction belongs to `keri-codec`.
 - `test-utils` — test-only escape hatches (`new_unchecked`, etc.) preserved from `cesr-core`.
 

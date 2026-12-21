@@ -310,13 +310,6 @@ pub enum ParseError {
     #[error("{0}")]
     Base64(#[source] CesrUtilsError),
 
-    /// An I/O failure surfaced through the async `Decoder` bound.
-    ///
-    /// Stringified because [`std::io::Error`] is not [`PartialEq`], which
-    /// [`ParseError`] must remain.
-    #[error("io error: {0}")]
-    Io(String),
-
     /// Malformed version string. A truncated version string maps to
     /// [`ParseError::NeedBytes`] instead — see the `From<VersionError>`
     /// impl — so this variant never carries [`VersionError::Truncated`].
@@ -383,13 +376,6 @@ impl From<CesrUtilsError> for ParseError {
             CesrUtilsError::Misaligned { len, unit } => Self::Misaligned { len, unit },
             other => Self::Base64(other),
         }
-    }
-}
-
-#[cfg(feature = "std")]
-impl From<std::io::Error> for ParseError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e.to_string())
     }
 }
 
@@ -822,7 +808,6 @@ mod tests {
             ParseError::UnknownColdStart { byte: 0 },
             ParseError::UnsupportedGenusVersion { major: 9 },
             ParseError::MissingVersionString,
-            ParseError::Io("boom".to_owned()),
             ParseError::Matter(ParsingError::InvalidVariableSizeLead('!')),
             ParseError::MatterValidation(ValidationError::MissingRaw {
                 code: "A".to_owned(),

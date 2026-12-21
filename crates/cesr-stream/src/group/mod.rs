@@ -888,7 +888,9 @@ impl GroupFrameCursor {
                         return Err(ParseError::LimitExceeded {
                             kind: LimitKind::AttachmentBytes,
                             limit: max_bytes,
-                            actual: input.len().saturating_add(missing),
+                            actual: max_bytes
+                                .checked_add(missing)
+                                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?,
                         });
                     }
                     outcome => outcome?,
@@ -1174,7 +1176,7 @@ impl CesrGroup {
     /// Shared-buffer parsing core: slices `buf` for the counter and hands the
     /// element region to the dispatch. Returns the remaining bytes as an
     /// O(1) `Bytes` slice. Does no copying itself — ownership is established
-    /// by the public parser or async codec before this call.
+    /// by the public parser before this call.
     pub(crate) fn parse_bytes(buf: &Bytes) -> Result<(Self, Bytes), ParseError> {
         Self::parse_bytes_at(buf, 0)
     }

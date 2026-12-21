@@ -116,7 +116,6 @@ serde_json = { version = "1.0.149", features = [
     "preserve_order",
     "raw_value",
 ] }
-tokio = { version = "1.49.0", default-features = false, features = ["rt", "macros"] }
 
 [[bench]]
 name = "base64"
