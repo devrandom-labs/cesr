@@ -33,6 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of failing as `MissingSignatures`.
 - [**breaking**] New `ReceiptError::WitnessCapacity(ThresholdBitmaskError)`
   (terminal) for `accounted_by` over a witness set longer than 128.
+- [**breaking**] Salty custody no longer runs Argon2id per signature
+  (#273, audit A15.4: one 64 MiB stretch per key per `sign` call).
+  `SaltyStretcher` is the one-time stretch policy (salt, tier, path
+  convention); `SaltyStretcher::stretch` runs Argon2id once and yields a
+  `StretchedKey` (zeroed on drop, redacted `Debug`). `SaltyCustodian` holds
+  the stretched current and next sets: `sign` never stretches, `rotate`
+  promotes the held next set and stretches only the fresh one, and a failed
+  `rotate` leaves custody unchanged. Derivation stays keripy's per-path
+  `Salter.stretch`, so verkeys, digests and signatures are byte-identical.
+  - `SaltyCustodian::new` takes a `SaltyStretcher`;
+    `derivation_path` moved to `SaltyStretcher` (reach it via
+    `SaltyCustodian::stretcher`).
+  - `SaltyCustodian::resume` is the unlock step: it stretches the persisted
+    current and next sets and returns `Result<Self, CustodyError>`.
+  - `KeySpec::transferable: bool` is now `transferability: Transferability`.
+  - `SaltyParams` replaces `ridx`/`kidx`/`count`/`ncount`/`transferable`/
+    `incepted` with `phase: CustodyPhase` (`Fresh` |
+    `Incepted { coordinates: KeyCoordinates }`).
+  - New `CustodyError::IndexWidth(TryFromIntError)` for key positions that
+    do not fit their index width.
 
 ## [0.1.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.0.15...keri-rs-v0.1.0) - 2026-10-02
 

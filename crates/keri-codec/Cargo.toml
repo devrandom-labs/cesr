@@ -20,6 +20,7 @@ exclude = [
     "tests/a27_credential.rs",
     "tests/a28_ipex.rs",
     "tests/custody_chain.rs",
+    "tests/custody_stretch.rs",
     "tests/delegation.rs",
     "tests/differential.rs",
     "tests/duplicity.rs",

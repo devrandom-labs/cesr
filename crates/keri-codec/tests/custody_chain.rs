@@ -10,18 +10,21 @@ mod common;
 
 use cesr::crypto::salt::{Salt, Tier};
 use common::Event;
-use keri::{Custodian, KeySpec, KeyState, PathConvention, SaltyCustodian};
+use keri::{
+    Custodian, KeySpec, KeyState, PathConvention, SaltyCustodian, SaltyStretcher, Transferability,
+};
 use keri_codec::{InceptionBuilder, RotationBuilder};
 
 #[test]
 fn salty_custodian_drives_icp_rot_chain() {
     let salt = Salt::from_raw(b"0123456789abcdef").unwrap();
-    let mut custodian = SaltyCustodian::new(salt, Tier::Low, PathConvention::Keripy);
+    let mut custodian =
+        SaltyCustodian::new(SaltyStretcher::new(salt, Tier::Low, PathConvention::Keripy));
 
     let spec = KeySpec {
         count: 1,
         ncount: 1,
-        transferable: true,
+        transferability: Transferability::Transferable,
     };
     let icp_keys = custodian.incept(spec).unwrap();
 

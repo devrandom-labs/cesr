@@ -36,7 +36,7 @@ use cesr_stream::group::ControllerIdxSigs;
 use keri::{
     AnchoredDelegation, Authority, Custodian, CustodyError, DelegationError, DelegationEvidence,
     Disposition, EvidenceKind, KeyCommitment, KeySpec, KeyState, KeyStateSnapshot, PathConvention,
-    Rejection, SaltyCustodian, SaltyParams, SameSnVerdict, Signed,
+    Rejection, SaltyCustodian, SaltyParams, SaltyStretcher, SameSnVerdict, Signed, Transferability,
 };
 use keri_codec::{
     DelegatedInceptionBuilder, DelegatedRotationBuilder, EventMessage, InceptionBuilder,
@@ -71,7 +71,7 @@ const fn wire_limits() -> MessageLimits {
 const ONE_OF_ONE: KeySpec = KeySpec {
     count: 1,
     ncount: 1,
-    transferable: true,
+    transferability: Transferability::Transferable,
 };
 
 /// The abandonment transition: rotate onto the committed key and commit to NOTHING —
@@ -79,18 +79,18 @@ const ONE_OF_ONE: KeySpec = KeySpec {
 const ABANDON: KeySpec = KeySpec {
     count: 1,
     ncount: 0,
-    transferable: true,
+    transferability: Transferability::Transferable,
 };
 
 /// A fresh deterministic custodian for one party: fixed salt, the cheapest
 /// argon2 tier, keripy path convention. Never `Salt::generate()` — the
 /// example stays deterministic and free of OS RNG (wasm has none by default).
 fn custodian(salt: &[u8; 16]) -> Result<SaltyCustodian, Box<dyn Error>> {
-    Ok(SaltyCustodian::new(
+    Ok(SaltyCustodian::new(SaltyStretcher::new(
         Salt::from_raw(salt)?,
         Tier::Low,
         PathConvention::Keripy,
-    ))
+    )))
 }
 
 /// Sign `event` with `custodian` and frame it as one V1 wire message
@@ -249,7 +249,7 @@ impl World {
 
         let probe = b"message signed under Alice's keys";
         let fresh_sigs = self.alice.sign(probe, None)?;
-        let stale = SaltyCustodian::resume(Salt::from_raw(SALT_ALICE)?, params_before_rotate);
+        let stale = SaltyCustodian::resume(Salt::from_raw(SALT_ALICE)?, params_before_rotate)?;
         let stale_sigs = stale.sign(probe, None)?;
         {
             let view = self.alice_at_bob.view();
@@ -440,7 +440,7 @@ impl World {
     ) -> Result<(), Box<dyn Error>> {
         // (b) pre-abandonment keys do not satisfy the current authority.
         let stale_device =
-            SaltyCustodian::resume(Salt::from_raw(SALT_AGENT)?, params_before_abandon);
+            SaltyCustodian::resume(Salt::from_raw(SALT_AGENT)?, params_before_abandon)?;
         let stale_order = b"order:43";
         let stale_device_sigs = stale_device.sign(stale_order, None)?;
         {

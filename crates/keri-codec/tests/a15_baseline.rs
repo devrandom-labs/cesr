@@ -27,8 +27,8 @@ use cesr_stream::version::{CesrEncode, V1};
 use cesr_stream::{FrameLimits, MessageFramer};
 use keri::{
     CredentialState, CredentialStatus, Custodian, KeySpec, KeyState, KeyStateSnapshot,
-    PathConvention, RegistryRejection, RegistryState, Rejection, SaltyCustodian, SameSnVerdict,
-    Signed, SignedTel, TelEvidence,
+    PathConvention, RegistryRejection, RegistryState, Rejection, SaltyCustodian, SaltyStretcher,
+    SameSnVerdict, Signed, SignedTel, TelEvidence, Transferability,
 };
 use keri_codec::{
     CodecError, Deserialize, EventMessage, InceptionBuilder, InteractionBuilder, IssueBuilder,
@@ -1181,17 +1181,17 @@ fn tel_distinct_credential_count_with_owned_heads() {
 #[ignore = "manual release performance baseline; run with --ignored --nocapture"]
 fn salty_custody_argon2_and_signing_separated() {
     let salt = Salt::from_raw(&[0x44; 16]).expect("fixed benchmark salt");
-    let mut custodian = SaltyCustodian::new(
+    let mut custodian = SaltyCustodian::new(SaltyStretcher::new(
         Salt::from_raw(&[0x44; 16]).expect("fixed custodian salt"),
         Tier::Low,
         PathConvention::Keripy,
-    );
-    let path = custodian.derivation_path(0, 0);
+    ));
+    let path = custodian.stretcher().derivation_path(0, 0);
     custodian
         .incept(KeySpec {
             count: 1,
             ncount: 1,
-            transferable: true,
+            transferability: Transferability::Transferable,
         })
         .expect("low-tier single-key custodian inception");
     let prederived = salt
@@ -1210,16 +1210,16 @@ fn salty_custody_argon2_and_signing_separated() {
         3,
         21,
         || {
-            let mut fresh = SaltyCustodian::new(
+            let mut fresh = SaltyCustodian::new(SaltyStretcher::new(
                 Salt::from_raw(&[0x44; 16]).expect("fixed benchmark salt"),
                 Tier::Low,
                 PathConvention::Keripy,
-            );
+            ));
             fresh
                 .incept(KeySpec {
                     count: 1,
                     ncount: 1,
-                    transferable: true,
+                    transferability: Transferability::Transferable,
                 })
                 .expect("low-tier current and next derivation")
         },
@@ -1229,7 +1229,7 @@ fn salty_custody_argon2_and_signing_separated() {
             .expect("low-tier Argon2id derivation")
     });
     report_case_with_protocol(
-        "salty_custodian_low_sign_rederiving",
+        "salty_custodian_low_sign_prestretched",
         message.len(),
         3,
         21,

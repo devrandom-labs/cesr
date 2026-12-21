@@ -8,25 +8,35 @@
 //! ([`Custodian::sign`]). Everything else — storage, passcode UX, hardware
 //! backends — lives above this trait.
 //!
-//! [`SaltyCustodian`] is the deterministic phone/IoT default: every key is
-//! re-derived on demand from a 128-bit root [`Salt`] via argon2id
-//! ([`cesr::crypto::salt`]), so custody state is three counters and a path
-//! convention. Its [`SaltyCustodian::params`] deliberately exclude salt
-//! material — persist them LOCALLY and re-supply the salt (or the passcode
-//! that derives it) at reconstruction. Transmitting custody state to another
-//! party is the key-light trade-off signify makes; it is never the default
-//! here.
+//! Salty custody is split by cost. [`SaltyStretcher`] is the one-time
+//! Argon2id policy: root [`Salt`], cost [`Tier`] and derivation-path
+//! convention. keripy keys Argon2id by derivation path (`Salter.stretch`
+//! hashes the path with the root salt as Argon2 salt, `signing.py:446`), so
+//! every key is stretched exactly once, when it enters custody, into a
+//! [`StretchedKey`]. [`SaltyCustodian`] holds the stretched current and next
+//! sets: signing never runs Argon2id, and rotation stretches only the fresh
+//! next set — keripy's own `Manager` likewise signs from stored signers
+//! rather than re-stretching. [`SaltyCustodian::params`] deliberately exclude
+//! salt material — persist them LOCALLY and re-supply the salt (or the
+//! passcode that derives it) to [`SaltyCustodian::resume`]. Transmitting
+//! custody state to another party is the key-light trade-off signify makes;
+//! it is never the default here.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
+use core::mem;
+use core::num::TryFromIntError;
 
 use cesr::core::indexer::code::IndexMode;
 use cesr::core::matter::code::{DigestCode, VerKeyCode};
 use cesr::core::primitives::Siger;
 use cesr::crypto::salt::{Salt, Tier};
-use cesr::crypto::{DigestError, KeyError, SaltError, SignatureError, digest};
+use cesr::crypto::{DigestError, Ed25519, KeyError, KeyPair, SaltError, SignatureError, digest};
 use keri_events::{Digest, VerifyingKey};
+
+use crate::state::Transferability;
 
 /// How many keys an establishment event exposes and commits to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +45,10 @@ pub struct KeySpec {
     pub count: usize,
     /// Number of next keys to commit to (must be 0 when non-transferable).
     pub ncount: usize,
-    /// Whether the identifier is transferable (can ever rotate).
-    pub transferable: bool,
+    /// Key code family at inception (keripy `Manager.incept(transferable=)`):
+    /// transferable keys carry `D` (Ed25519) and may commit to next keys;
+    /// non-transferable keys carry `B` (`Ed25519N`) and commit to none.
+    pub transferability: Transferability,
 }
 
 /// The public output of an establishment operation: current verification
@@ -82,7 +94,7 @@ pub trait Custodian {
     -> Result<Vec<Siger<'static>>, Self::Error>;
 }
 
-/// Errors from [`SaltyCustodian`] operations.
+/// Errors from [`SaltyStretcher`] and [`SaltyCustodian`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum CustodyError {
     /// `incept` called twice.
@@ -119,9 +131,12 @@ pub enum CustodyError {
         /// Provided indices length.
         actual: usize,
     },
-    /// Key-index arithmetic overflowed.
+    /// Key-index arithmetic overflowed `u64`.
     #[error("key index arithmetic overflowed")]
     IndexOverflow,
+    /// A key position does not fit the integer width it is used at.
+    #[error("key position does not fit its index width")]
+    IndexWidth(#[from] TryFromIntError),
     /// Salt stretch failed.
     #[error(transparent)]
     Salt(#[from] SaltError),
@@ -149,23 +164,23 @@ pub enum PathConvention {
     Custom(String),
 }
 
-/// Deterministic salt-derived custody: keys are re-derived on demand from a
-/// root [`Salt`]; state is counters plus a path convention.
-pub struct SaltyCustodian {
+/// One-time Argon2id stretch policy: root salt, cost tier, account index and
+/// derivation-path convention.
+///
+/// Every [`stretch`](Self::stretch) runs Argon2id once at the policy's tier
+/// (64 MiB, two passes at [`Tier::Low`]) and yields a [`StretchedKey`] that
+/// signs with no further stretching. `Debug` shows the policy and redacts the
+/// salt.
+#[derive(Debug)]
+pub struct SaltyStretcher {
     salt: Salt,
     tier: Tier,
     convention: PathConvention,
     pidx: u64,
-    ridx: u64,
-    kidx: u64,
-    count: usize,
-    ncount: usize,
-    transferable: bool,
-    incepted: bool,
 }
 
-impl SaltyCustodian {
-    /// A fresh, un-incepted custodian for account index 0.
+impl SaltyStretcher {
+    /// The stretch policy for account index 0.
     #[must_use]
     pub const fn new(salt: Salt, tier: Tier, convention: PathConvention) -> Self {
         Self {
@@ -173,12 +188,6 @@ impl SaltyCustodian {
             tier,
             convention,
             pidx: 0,
-            ridx: 0,
-            kidx: 0,
-            count: 0,
-            ncount: 0,
-            transferable: true,
-            incepted: false,
         }
     }
 
@@ -194,47 +203,242 @@ impl SaltyCustodian {
         format!("{stem}{ridx:x}{kidx:x}")
     }
 
-    fn derive_set(
+    /// Runs Argon2id once for the key at `(ridx, kidx)` — byte-identical to
+    /// keripy `Salter.signer(path=...)`.
+    ///
+    /// # Errors
+    ///
+    /// [`CustodyError::Salt`] when Argon2id rejects the parameters or fails.
+    pub fn stretch(&self, ridx: u64, kidx: u64) -> Result<StretchedKey, CustodyError> {
+        let seed = self
+            .salt
+            .stretch(&self.derivation_path(ridx, kidx), self.tier)?;
+        Ok(StretchedKey {
+            key: KeyPair::from_seed_bytes(&seed),
+        })
+    }
+
+    /// Stretches the `count` consecutive keys of rotation `ridx` from `kidx`.
+    fn stretch_set(
         &self,
         ridx: u64,
         kidx: u64,
         count: usize,
-        code: VerKeyCode,
-    ) -> Result<Vec<VerifyingKey<'static>>, CustodyError> {
-        (0..count)
-            .map(|i| {
-                let offset = u64::try_from(i).map_err(|_| CustodyError::IndexOverflow)?;
+    ) -> Result<Vec<StretchedKey>, CustodyError> {
+        (0..u64::try_from(count)?)
+            .map(|offset| {
                 let key_index = kidx
                     .checked_add(offset)
                     .ok_or(CustodyError::IndexOverflow)?;
-                let path = self.derivation_path(ridx, key_index);
-                let kp = self.salt.key_pair(&path, self.tier)?;
-                Ok(VerifyingKey::from_matter(kp.verfer(code)?.into_static()))
+                self.stretch(ridx, key_index)
             })
             .collect()
     }
+}
 
-    fn commit_set(verkeys: &[VerifyingKey<'static>]) -> Result<Vec<Digest<'static>>, CustodyError> {
-        verkeys
+/// An Ed25519 signing key whose Argon2id stretch is already done.
+///
+/// Signing with it costs one Ed25519 signature. The secret is zeroed on drop
+/// and `Debug` prints no key material.
+pub struct StretchedKey {
+    key: KeyPair<Ed25519>,
+}
+
+impl fmt::Debug for StretchedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StretchedKey").finish_non_exhaustive()
+    }
+}
+
+impl StretchedKey {
+    /// The verification key under `code` (`D` transferable, `B`
+    /// non-transferable).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`] when the verification-key primitive does not build.
+    pub fn verifying_key(&self, code: VerKeyCode) -> Result<VerifyingKey<'static>, KeyError> {
+        Ok(VerifyingKey::from_matter(
+            self.key.verfer(code)?.into_static(),
+        ))
+    }
+
+    /// An indexed signature over `ser` at `index`, valid as both a current
+    /// and a prior-next signature (`IndexMode::Both`, keripy's default).
+    ///
+    /// # Errors
+    ///
+    /// [`SignatureError`] when the signature primitive does not build.
+    pub fn sign_indexed(&self, ser: &[u8], index: u32) -> Result<Siger<'static>, SignatureError> {
+        self.key.sign_indexed(ser, index, IndexMode::Both)
+    }
+}
+
+/// Where an incepted custodian's current set sits on the derivation ladder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyCoordinates {
+    /// Rotation index of the current key set.
+    pub ridx: u64,
+    /// Key index of the first current key.
+    pub kidx: u64,
+    /// Current key count.
+    pub count: usize,
+    /// Committed next-key count.
+    pub ncount: usize,
+    /// Key code family chosen at inception.
+    pub transferability: Transferability,
+}
+
+/// The position of one key set: its rotation index and first key index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rung {
+    ridx: u64,
+    kidx: u64,
+}
+
+impl Rung {
+    /// The set one rung up from a `count`-key set here —
+    /// `(ridx + 1, kidx + count)`, keripy's next-set bookkeeping
+    /// (`keeping.py:1019-1030`).
+    fn up(self, count: usize) -> Result<Self, CustodyError> {
+        Ok(Self {
+            ridx: self
+                .ridx
+                .checked_add(1)
+                .ok_or(CustodyError::IndexOverflow)?,
+            kidx: self
+                .kidx
+                .checked_add(u64::try_from(count)?)
+                .ok_or(CustodyError::IndexOverflow)?,
+        })
+    }
+
+    fn stretch(
+        self,
+        stretcher: &SaltyStretcher,
+        count: usize,
+    ) -> Result<Vec<StretchedKey>, CustodyError> {
+        stretcher.stretch_set(self.ridx, self.kidx, count)
+    }
+}
+
+impl KeyCoordinates {
+    const fn rung(self) -> Rung {
+        Rung {
+            ridx: self.ridx,
+            kidx: self.kidx,
+        }
+    }
+}
+
+/// Lifecycle of a salty custodian, as persisted in [`SaltyParams`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustodyPhase {
+    /// No inception yet; the first set will be derived at `(0, 0)`.
+    Fresh,
+    /// Incepted; the current set sits at `coordinates`.
+    Incepted {
+        /// The current set's position and the committed next count.
+        coordinates: KeyCoordinates,
+    },
+}
+
+/// The stretched key sets of an incepted custodian.
+struct KeySets {
+    coordinates: KeyCoordinates,
+    current: Vec<StretchedKey>,
+    next: Vec<StretchedKey>,
+}
+
+impl fmt::Debug for KeySets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeySets")
+            .field("coordinates", &self.coordinates)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeySets {
+    /// Stretches the current and committed next sets at `coordinates`.
+    fn stretch(
+        stretcher: &SaltyStretcher,
+        coordinates: KeyCoordinates,
+    ) -> Result<Self, CustodyError> {
+        let here = coordinates.rung();
+        Ok(Self {
+            coordinates,
+            current: here.stretch(stretcher, coordinates.count)?,
+            next: here
+                .up(coordinates.count)?
+                .stretch(stretcher, coordinates.ncount)?,
+        })
+    }
+
+    /// The commitment a set pair exposes: current verification keys in the
+    /// inception code family, Blake3-256 digests of the next keys.
+    fn commitment(
+        current: &[StretchedKey],
+        transferability: Transferability,
+        next: &[StretchedKey],
+    ) -> Result<KeyCommitment, CustodyError> {
+        let code = match transferability {
+            Transferability::Transferable => VerKeyCode::Ed25519,
+            Transferability::NonTransferable => VerKeyCode::Ed25519N,
+        };
+        let verkeys = current
             .iter()
-            .map(|vk| {
+            .map(|key| key.verifying_key(code))
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_digests = next
+            .iter()
+            .map(|key| {
+                let verkey = key.verifying_key(VerKeyCode::Ed25519)?;
                 Ok(Digest::from_matter(digest(
                     DigestCode::Blake3_256,
-                    &vk.to_qb64b(),
+                    &verkey.to_qb64b(),
                 )?))
             })
-            .collect()
+            .collect::<Result<Vec<_>, CustodyError>>()?;
+        Ok(KeyCommitment {
+            verkeys,
+            next_digests,
+        })
+    }
+}
+
+#[derive(Debug)]
+enum Custody {
+    Fresh,
+    Incepted(KeySets),
+}
+
+/// Deterministic salt-derived custody over stretched key sets.
+///
+/// Inception stretches the current and next sets once; rotation promotes the
+/// already-stretched next set and stretches only the fresh one; signing uses
+/// the stretched current set and never runs Argon2id. Every operation leaves
+/// the custodian unchanged when it fails. `Debug` prints the stretch policy
+/// and coordinates, never key or salt material.
+#[derive(Debug)]
+pub struct SaltyCustodian {
+    stretcher: SaltyStretcher,
+    custody: Custody,
+}
+
+impl SaltyCustodian {
+    /// A fresh, un-incepted custodian under `stretcher`'s policy.
+    #[must_use]
+    pub const fn new(stretcher: SaltyStretcher) -> Self {
+        Self {
+            stretcher,
+            custody: Custody::Fresh,
+        }
     }
 
-    /// The coordinates one rung up — `(ridx + 1, kidx + count)`, keripy's
-    /// next-set bookkeeping (`keeping.py:1019-1030`).
-    fn rung_up(ridx: u64, kidx: u64, count: usize) -> Result<(u64, u64), CustodyError> {
-        let count64 = u64::try_from(count).map_err(|_| CustodyError::IndexOverflow)?;
-        let up_r = ridx.checked_add(1).ok_or(CustodyError::IndexOverflow)?;
-        let up_k = kidx
-            .checked_add(count64)
-            .ok_or(CustodyError::IndexOverflow)?;
-        Ok((up_r, up_k))
+    /// The stretch policy this custodian derives keys under.
+    #[must_use]
+    pub const fn stretcher(&self) -> &SaltyStretcher {
+        &self.stretcher
     }
 }
 
@@ -242,66 +446,59 @@ impl Custodian for SaltyCustodian {
     type Error = CustodyError;
 
     fn incept(&mut self, spec: KeySpec) -> Result<KeyCommitment, CustodyError> {
-        if self.incepted {
+        if matches!(self.custody, Custody::Incepted(_)) {
             return Err(CustodyError::AlreadyIncepted);
         }
         if spec.count == 0 {
             return Err(CustodyError::EmptyCurrentKeys);
         }
-        if !spec.transferable && spec.ncount != 0 {
+        if spec.transferability == Transferability::NonTransferable && spec.ncount != 0 {
             return Err(CustodyError::NonTransferableNextKeys {
                 ncount: spec.ncount,
             });
         }
-        let code = if spec.transferable {
-            VerKeyCode::Ed25519
-        } else {
-            VerKeyCode::Ed25519N
-        };
-        let verkeys = self.derive_set(self.ridx, self.kidx, spec.count, code)?;
-
-        let upcoming = Self::rung_up(self.ridx, self.kidx, spec.count)?;
-        let next = self.derive_set(upcoming.0, upcoming.1, spec.ncount, VerKeyCode::Ed25519)?;
-        let next_digests = Self::commit_set(&next)?;
-
-        self.count = spec.count;
-        self.ncount = spec.ncount;
-        self.transferable = spec.transferable;
-        self.incepted = true;
-        Ok(KeyCommitment {
-            verkeys,
-            next_digests,
-        })
+        let sets = KeySets::stretch(
+            &self.stretcher,
+            KeyCoordinates {
+                ridx: 0,
+                kidx: 0,
+                count: spec.count,
+                ncount: spec.ncount,
+                transferability: spec.transferability,
+            },
+        )?;
+        let commitment = KeySets::commitment(&sets.current, spec.transferability, &sets.next)?;
+        self.custody = Custody::Incepted(sets);
+        Ok(commitment)
     }
 
     fn rotate(&mut self, spec: KeySpec) -> Result<KeyCommitment, CustodyError> {
-        if !self.incepted {
+        let Self { stretcher, custody } = self;
+        let Custody::Incepted(sets) = custody else {
             return Err(CustodyError::NotIncepted);
-        }
-        if !self.transferable || self.ncount == 0 {
+        };
+        let held = sets.coordinates;
+        if held.transferability == Transferability::NonTransferable || held.ncount == 0 {
             return Err(CustodyError::NotRotatable);
         }
-        if spec.count != self.ncount {
+        if spec.count != held.ncount {
             return Err(CustodyError::RotationCountMismatch {
-                expected: self.ncount,
+                expected: held.ncount,
                 actual: spec.count,
             });
         }
-        let current = Self::rung_up(self.ridx, self.kidx, self.count)?;
-        let verkeys = self.derive_set(current.0, current.1, spec.count, VerKeyCode::Ed25519)?;
-
-        let upcoming = Self::rung_up(current.0, current.1, spec.count)?;
-        let next = self.derive_set(upcoming.0, upcoming.1, spec.ncount, VerKeyCode::Ed25519)?;
-        let next_digests = Self::commit_set(&next)?;
-
-        self.ridx = current.0;
-        self.kidx = current.1;
-        self.count = spec.count;
-        self.ncount = spec.ncount;
-        Ok(KeyCommitment {
-            verkeys,
-            next_digests,
-        })
+        let promoted = held.rung().up(held.count)?;
+        let fresh_next = promoted.up(spec.count)?.stretch(stretcher, spec.ncount)?;
+        let commitment = KeySets::commitment(&sets.next, held.transferability, &fresh_next)?;
+        sets.current = mem::replace(&mut sets.next, fresh_next);
+        sets.coordinates = KeyCoordinates {
+            ridx: promoted.ridx,
+            kidx: promoted.kidx,
+            count: spec.count,
+            ncount: spec.ncount,
+            transferability: held.transferability,
+        };
+        Ok(commitment)
     }
 
     fn sign(
@@ -309,33 +506,29 @@ impl Custodian for SaltyCustodian {
         ser: &[u8],
         indices: Option<&[u32]>,
     ) -> Result<Vec<Siger<'static>>, CustodyError> {
-        if !self.incepted {
+        let Custody::Incepted(sets) = &self.custody else {
             return Err(CustodyError::NotIncepted);
+        };
+        match indices {
+            Some(explicit) if explicit.len() != sets.current.len() => {
+                Err(CustodyError::IndicesLengthMismatch {
+                    expected: sets.current.len(),
+                    actual: explicit.len(),
+                })
+            }
+            Some(explicit) => sets
+                .current
+                .iter()
+                .zip(explicit)
+                .map(|(key, &index)| Ok(key.sign_indexed(ser, index)?))
+                .collect(),
+            None => sets
+                .current
+                .iter()
+                .enumerate()
+                .map(|(position, key)| Ok(key.sign_indexed(ser, u32::try_from(position)?)?))
+                .collect(),
         }
-        if let Some(idx) = indices
-            && idx.len() != self.count
-        {
-            return Err(CustodyError::IndicesLengthMismatch {
-                expected: self.count,
-                actual: idx.len(),
-            });
-        }
-        (0..self.count)
-            .map(|i| {
-                let offset = u64::try_from(i).map_err(|_| CustodyError::IndexOverflow)?;
-                let key_index = self
-                    .kidx
-                    .checked_add(offset)
-                    .ok_or(CustodyError::IndexOverflow)?;
-                let path = self.derivation_path(self.ridx, key_index);
-                let kp = self.salt.key_pair(&path, self.tier)?;
-                let index = indices.map_or_else(
-                    || u32::try_from(i).map_err(|_| CustodyError::IndexOverflow),
-                    |idx| Ok(idx[i]),
-                )?;
-                Ok(kp.sign_indexed(ser, index, IndexMode::Both)?)
-            })
-            .collect()
     }
 }
 
@@ -352,18 +545,8 @@ pub struct SaltyParams {
     pub tier: Tier,
     /// Account (prefix) index.
     pub pidx: u64,
-    /// Rotation index of the current key set.
-    pub ridx: u64,
-    /// Key index of the first current key.
-    pub kidx: u64,
-    /// Current key count.
-    pub count: usize,
-    /// Committed next-key count.
-    pub ncount: usize,
-    /// Whether the identifier is transferable.
-    pub transferable: bool,
-    /// Whether inception has happened.
-    pub incepted: bool,
+    /// Whether inception has happened, and where the key sets sit.
+    pub phase: CustodyPhase,
 }
 
 impl SaltyCustodian {
@@ -372,34 +555,41 @@ impl SaltyCustodian {
     #[must_use]
     pub fn params(&self) -> SaltyParams {
         SaltyParams {
-            convention: self.convention.clone(),
-            tier: self.tier,
-            pidx: self.pidx,
-            ridx: self.ridx,
-            kidx: self.kidx,
-            count: self.count,
-            ncount: self.ncount,
-            transferable: self.transferable,
-            incepted: self.incepted,
+            convention: self.stretcher.convention.clone(),
+            tier: self.stretcher.tier,
+            pidx: self.stretcher.pidx,
+            phase: match &self.custody {
+                Custody::Fresh => CustodyPhase::Fresh,
+                Custody::Incepted(sets) => CustodyPhase::Incepted {
+                    coordinates: sets.coordinates,
+                },
+            },
         }
     }
 
     /// Reconstructs a custodian from persisted [`SaltyParams`] plus the
-    /// re-supplied root salt.
-    #[must_use]
-    pub fn resume(salt: Salt, params: SaltyParams) -> Self {
-        Self {
+    /// re-supplied root salt — the unlock step. An incepted custodian's
+    /// current and next sets are stretched here, once.
+    ///
+    /// # Errors
+    ///
+    /// [`CustodyError::Salt`] when a stretch fails;
+    /// [`CustodyError::IndexOverflow`] / [`CustodyError::IndexWidth`] when
+    /// the persisted coordinates overflow the derivation ladder.
+    pub fn resume(salt: Salt, params: SaltyParams) -> Result<Self, CustodyError> {
+        let stretcher = SaltyStretcher {
             salt,
             tier: params.tier,
             convention: params.convention,
             pidx: params.pidx,
-            ridx: params.ridx,
-            kidx: params.kidx,
-            count: params.count,
-            ncount: params.ncount,
-            transferable: params.transferable,
-            incepted: params.incepted,
-        }
+        };
+        let custody = match params.phase {
+            CustodyPhase::Fresh => Custody::Fresh,
+            CustodyPhase::Incepted { coordinates } => {
+                Custody::Incepted(KeySets::stretch(&stretcher, coordinates)?)
+            }
+        };
+        Ok(Self { stretcher, custody })
     }
 }
 
@@ -412,6 +602,23 @@ impl SaltyCustodian {
 mod tests {
     use super::*;
     use cesr::core::primitives::Verfer;
+    use proptest::prelude::*;
+
+    const RAW: &[u8; 16] = b"0123456789abcdef";
+
+    const ONE_ONE: KeySpec = KeySpec {
+        count: 1,
+        ncount: 1,
+        transferability: Transferability::Transferable,
+    };
+
+    fn stretcher(convention: PathConvention) -> SaltyStretcher {
+        SaltyStretcher::new(Salt::from_raw(RAW).unwrap(), Tier::Low, convention)
+    }
+
+    fn salty() -> SaltyCustodian {
+        SaltyCustodian::new(stretcher(PathConvention::Keripy))
+    }
 
     #[test]
     fn custodian_is_object_safe() {
@@ -419,124 +626,147 @@ mod tests {
         let _ = probe;
     }
 
-    const RAW: &[u8; 16] = b"0123456789abcdef";
-
-    fn salty() -> SaltyCustodian {
-        SaltyCustodian::new(
-            Salt::from_raw(RAW).unwrap(),
-            Tier::Low,
-            PathConvention::Keripy,
-        )
-    }
-
     #[test]
     fn keripy_path_convention_builds_stem_from_pidx() {
-        let c = salty();
-        assert_eq!(c.derivation_path(0, 0), "000");
-        assert_eq!(c.derivation_path(1, 2), "012");
-        assert_eq!(c.derivation_path(16, 31), "0101f");
+        let s = stretcher(PathConvention::Keripy);
+        assert_eq!(s.derivation_path(0, 0), "000");
+        assert_eq!(s.derivation_path(1, 2), "012");
+        assert_eq!(s.derivation_path(16, 31), "0101f");
     }
 
     #[test]
     fn signify_path_convention_uses_fixed_stem() {
-        let c = SaltyCustodian::new(
-            Salt::from_raw(RAW).unwrap(),
-            Tier::Low,
-            PathConvention::Signify,
+        assert_eq!(
+            stretcher(PathConvention::Signify).derivation_path(0, 0),
+            "signify:aid00"
         );
-        assert_eq!(c.derivation_path(0, 0), "signify:aid00");
+    }
+
+    #[test]
+    fn debug_output_carries_no_key_or_salt_material() {
+        let mut c = salty();
+        c.incept(ONE_ONE).unwrap();
+        let key = c.stretcher().stretch(0, 0).unwrap();
+        assert_eq!(alloc::format!("{key:?}"), "StretchedKey { .. }");
+
+        let seed = Salt::from_raw(RAW)
+            .unwrap()
+            .stretch(&c.stretcher().derivation_path(0, 0), Tier::Low)
+            .unwrap();
+        let rendered = alloc::format!("{c:?} {:?}", c.stretcher());
+        let seed_debug = alloc::format!("{:?}", &seed[..]);
+        let salt_debug = alloc::format!("{:?}", &RAW[..]);
+        let salt_text = core::str::from_utf8(RAW).unwrap();
+        for secret in [seed_debug.as_str(), salt_debug.as_str(), salt_text] {
+            assert!(!rendered.contains(secret), "{rendered} leaks {secret}");
+        }
+        assert!(rendered.contains("Low"), "policy stays visible: {rendered}");
+        assert!(
+            rendered.contains("ridx: 0"),
+            "coordinates stay visible: {rendered}"
+        );
     }
 
     #[test]
     fn incept_derives_deterministic_commitment() {
-        let spec = KeySpec {
-            count: 1,
-            ncount: 1,
-            transferable: true,
-        };
-        let a = salty().incept(spec).unwrap();
-        let b = salty().incept(spec).unwrap();
+        let a = salty().incept(ONE_ONE).unwrap();
+        let b = salty().incept(ONE_ONE).unwrap();
         assert_eq!(a, b);
         assert_eq!(a.verkeys.len(), 1);
         assert_eq!(a.next_digests.len(), 1);
         assert_eq!(*a.verkeys[0].code(), VerKeyCode::Ed25519);
+        let direct = stretcher(PathConvention::Keripy)
+            .stretch(0, 0)
+            .unwrap()
+            .verifying_key(VerKeyCode::Ed25519)
+            .unwrap();
+        assert_eq!(a.verkeys[0], direct);
     }
 
     #[test]
     fn incept_twice_is_rejected() {
         let mut c = salty();
+        c.incept(ONE_ONE).unwrap();
+        assert!(matches!(
+            c.incept(ONE_ONE),
+            Err(CustodyError::AlreadyIncepted)
+        ));
+    }
+
+    #[test]
+    fn empty_current_set_is_rejected() {
         let spec = KeySpec {
-            count: 1,
-            ncount: 1,
-            transferable: true,
+            count: 0,
+            ..ONE_ONE
         };
-        c.incept(spec).unwrap();
-        assert!(matches!(c.incept(spec), Err(CustodyError::AlreadyIncepted)));
+        assert!(matches!(
+            salty().incept(spec),
+            Err(CustodyError::EmptyCurrentKeys)
+        ));
+    }
+
+    #[test]
+    fn rotate_and_sign_before_incept_are_rejected() {
+        let mut c = salty();
+        assert!(matches!(c.rotate(ONE_ONE), Err(CustodyError::NotIncepted)));
+        assert!(matches!(c.sign(b"x", None), Err(CustodyError::NotIncepted)));
+        assert_eq!(c.params().phase, CustodyPhase::Fresh);
     }
 
     #[test]
     fn non_transferable_incept_uses_n_code_and_rejects_next_keys() {
-        let mut c = salty();
         let bad = KeySpec {
             count: 1,
             ncount: 1,
-            transferable: false,
+            transferability: Transferability::NonTransferable,
         };
         assert!(matches!(
-            c.incept(bad),
+            salty().incept(bad),
             Err(CustodyError::NonTransferableNextKeys { ncount: 1 })
         ));
-        let good = KeySpec {
-            count: 1,
-            ncount: 0,
-            transferable: false,
-        };
-        let out = salty().incept(good).unwrap();
+        let mut c = salty();
+        let out = c.incept(KeySpec { ncount: 0, ..bad }).unwrap();
         assert_eq!(*out.verkeys[0].code(), VerKeyCode::Ed25519N);
         assert!(out.next_digests.is_empty());
+        assert!(matches!(c.rotate(ONE_ONE), Err(CustodyError::NotRotatable)));
     }
 
     #[test]
     fn rotate_promotes_the_committed_next_set() {
         let mut c = salty();
-        let icp = c
-            .incept(KeySpec {
-                count: 1,
-                ncount: 1,
-                transferable: true,
-            })
-            .unwrap();
-        let rot = c
-            .rotate(KeySpec {
-                count: 1,
-                ncount: 1,
-                transferable: true,
-            })
-            .unwrap();
+        let icp = c.incept(ONE_ONE).unwrap();
+        let rot = c.rotate(ONE_ONE).unwrap();
         let commitment = Digest::from_matter(
             digest(DigestCode::Blake3_256, &rot.verkeys[0].to_qb64b()).unwrap(),
         );
         assert_eq!(commitment, icp.next_digests[0]);
         assert_ne!(rot.verkeys, icp.verkeys);
         assert_ne!(rot.next_digests, icp.next_digests);
+        assert_eq!(
+            c.params().phase,
+            CustodyPhase::Incepted {
+                coordinates: KeyCoordinates {
+                    ridx: 1,
+                    kidx: 1,
+                    count: 1,
+                    ncount: 1,
+                    transferability: Transferability::Transferable,
+                }
+            }
+        );
     }
 
     #[test]
-    fn rotate_count_must_match_committed_next_set() {
+    fn rotate_count_mismatch_leaves_custody_unchanged() {
         let mut c = salty();
         c.incept(KeySpec {
-            count: 1,
             ncount: 2,
-            transferable: true,
+            ..ONE_ONE
         })
         .unwrap();
-        let err = c
-            .rotate(KeySpec {
-                count: 1,
-                ncount: 1,
-                transferable: true,
-            })
-            .unwrap_err();
+        let before = c.params();
+        let sigs_before = c.sign(b"x", None).unwrap();
+        let err = c.rotate(ONE_ONE).unwrap_err();
         assert!(matches!(
             err,
             CustodyError::RotationCountMismatch {
@@ -544,25 +774,19 @@ mod tests {
                 actual: 1
             }
         ));
+        assert_eq!(c.params(), before);
+        assert_eq!(c.sign(b"x", None).unwrap(), sigs_before);
     }
 
     #[test]
     fn abandoned_custodian_cannot_rotate() {
         let mut c = salty();
         c.incept(KeySpec {
-            count: 1,
             ncount: 0,
-            transferable: true,
+            ..ONE_ONE
         })
         .unwrap();
-        assert!(matches!(
-            c.rotate(KeySpec {
-                count: 1,
-                ncount: 1,
-                transferable: true,
-            }),
-            Err(CustodyError::NotRotatable)
-        ));
+        assert!(matches!(c.rotate(ONE_ONE), Err(CustodyError::NotRotatable)));
     }
 
     #[test]
@@ -572,7 +796,7 @@ mod tests {
             .incept(KeySpec {
                 count: 2,
                 ncount: 0,
-                transferable: false,
+                transferability: Transferability::NonTransferable,
             })
             .unwrap();
         let sigs = c.sign(b"event bytes", None).unwrap();
@@ -597,47 +821,66 @@ mod tests {
         c.incept(KeySpec {
             count: 2,
             ncount: 0,
-            transferable: false,
+            transferability: Transferability::NonTransferable,
         })
         .unwrap();
         let sigs = c.sign(b"x", Some(&[5, 9])).unwrap();
         assert_eq!(sigs[0].index(), 5);
         assert_eq!(sigs[1].index(), 9);
-        assert!(matches!(
-            c.sign(b"x", Some(&[0])),
-            Err(CustodyError::IndicesLengthMismatch {
-                expected: 2,
-                actual: 1
-            })
-        ));
+        for wrong in [&[0_u32][..], &[0, 1, 2], &[]] {
+            assert!(matches!(
+                c.sign(b"x", Some(wrong)),
+                Err(CustodyError::IndicesLengthMismatch { expected: 2, actual })
+                    if actual == wrong.len()
+            ));
+        }
     }
 
     #[test]
-    fn params_resume_re_derives_identical_keys() {
+    fn resume_re_stretches_identical_sets() {
         let mut c = salty();
-        c.incept(KeySpec {
-            count: 1,
-            ncount: 1,
-            transferable: true,
-        })
-        .unwrap();
-        let rot = c
-            .rotate(KeySpec {
-                count: 1,
-                ncount: 1,
-                transferable: true,
-            })
-            .unwrap();
+        c.incept(ONE_ONE).unwrap();
+        c.rotate(ONE_ONE).unwrap();
 
-        let params = c.params();
-        let resumed = SaltyCustodian::resume(Salt::from_raw(RAW).unwrap(), params);
-        let sigs_a = c.sign(b"data", None).unwrap();
-        let sigs_b = resumed.sign(b"data", None).unwrap();
-        assert_eq!(sigs_a, sigs_b);
-        let _ = rot;
+        let mut resumed = SaltyCustodian::resume(Salt::from_raw(RAW).unwrap(), c.params()).unwrap();
+        assert_eq!(resumed.params(), c.params());
+        assert_eq!(
+            resumed.sign(b"data", None).unwrap(),
+            c.sign(b"data", None).unwrap()
+        );
+        assert_eq!(resumed.rotate(ONE_ONE).unwrap(), c.rotate(ONE_ONE).unwrap());
     }
 
-    use proptest::prelude::*;
+    #[test]
+    fn resume_of_a_fresh_custodian_stretches_nothing_and_incepts_alike() {
+        let fresh = salty().params();
+        assert_eq!(fresh.phase, CustodyPhase::Fresh);
+        let mut resumed = SaltyCustodian::resume(Salt::from_raw(RAW).unwrap(), fresh).unwrap();
+        assert_eq!(
+            resumed.incept(ONE_ONE).unwrap(),
+            salty().incept(ONE_ONE).unwrap()
+        );
+    }
+
+    #[test]
+    fn resume_rejects_coordinates_past_the_ladder_top() {
+        let params = SaltyParams {
+            convention: PathConvention::Keripy,
+            tier: Tier::Low,
+            pidx: 0,
+            phase: CustodyPhase::Incepted {
+                coordinates: KeyCoordinates {
+                    ridx: u64::MAX,
+                    kidx: 0,
+                    count: 0,
+                    ncount: 0,
+                    transferability: Transferability::Transferable,
+                },
+            },
+        };
+        let err = SaltyCustodian::resume(Salt::from_raw(RAW).unwrap(), params).unwrap_err();
+        assert!(matches!(err, CustodyError::IndexOverflow), "{err}");
+    }
 
     proptest! {
         #[test]
@@ -647,27 +890,68 @@ mod tests {
             kidx_b in 0_u64..=u64::MAX,
         ) {
             prop_assume!(kidx_a != kidx_b);
-            let c = salty();
+            let s = stretcher(PathConvention::Keripy);
             // Hex concatenation is ambiguous across (ridx,kidx) pairs in
             // general (keripy inherits the same ambiguity); within a fixed
             // ridx the kidx must disambiguate.
-            prop_assert_ne!(c.derivation_path(ridx, kidx_a), c.derivation_path(ridx, kidx_b));
+            prop_assert_ne!(s.derivation_path(ridx, kidx_a), s.derivation_path(ridx, kidx_b));
+        }
+
+        #[test]
+        fn ladder_overflow_is_typed_at_every_boundary(
+            ridx in prop_oneof![Just(0_u64), Just(1), Just(u64::MAX - 1), Just(u64::MAX)],
+            kidx in prop_oneof![Just(0_u64), Just(1), Just(u64::MAX - 1), Just(u64::MAX)],
+            count in prop_oneof![Just(0_usize), Just(1), Just(2)],
+        ) {
+            let up = Rung { ridx, kidx }.up(count);
+            let fits = ridx.checked_add(1).is_some()
+                && kidx.checked_add(u64::try_from(count).unwrap()).is_some();
+            match up {
+                Ok(rung) => {
+                    prop_assert!(fits);
+                    prop_assert_eq!(rung, Rung { ridx: ridx + 1, kidx: kidx + u64::try_from(count).unwrap() });
+                }
+                Err(err) => {
+                    prop_assert!(!fits);
+                    prop_assert!(matches!(err, CustodyError::IndexOverflow));
+                }
+            }
         }
     }
 
     proptest! {
-        // argon2 at Tier::Low costs ~1 s per derived key; keep case count
-        // and key counts tiny so the suite stays fast.
+        // argon2 at Tier::Low costs ~1 s per stretched key in a debug build;
+        // keep case count and key counts tiny so the suite stays fast.
         #![proptest_config(ProptestConfig::with_cases(8))]
 
         #[test]
-        fn spec_validation_is_total(count in 0_usize..3, ncount in 0_usize..3, transferable: bool) {
+        fn spec_validation_is_total(
+            count in 0_usize..3,
+            ncount in 0_usize..3,
+            transferability in prop_oneof![
+                Just(Transferability::Transferable),
+                Just(Transferability::NonTransferable),
+            ],
+        ) {
             let mut c = salty();
-            let spec = KeySpec { count, ncount, transferable };
-            // Must never panic; error or commitment with the exact sizes.
-            if let Ok(out) = c.incept(spec) {
-                prop_assert_eq!(out.verkeys.len(), count);
-                prop_assert_eq!(out.next_digests.len(), ncount);
+            let spec = KeySpec { count, ncount, transferability };
+            let rejected_for = if count == 0 {
+                Some("empty")
+            } else if transferability == Transferability::NonTransferable && ncount != 0 {
+                Some("non-transferable next")
+            } else {
+                None
+            };
+            match (c.incept(spec), rejected_for) {
+                (Ok(out), None) => {
+                    prop_assert_eq!(out.verkeys.len(), count);
+                    prop_assert_eq!(out.next_digests.len(), ncount);
+                }
+                (Err(CustodyError::EmptyCurrentKeys), Some("empty"))
+                | (Err(CustodyError::NonTransferableNextKeys { .. }), Some("non-transferable next")) => {
+                    prop_assert_eq!(c.params().phase, CustodyPhase::Fresh);
+                }
+                (outcome, expected) => prop_assert!(false, "{:?} for {:?}", outcome.map(|_| ()), expected),
             }
         }
     }

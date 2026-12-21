@@ -11,8 +11,12 @@
     reason = "integration test binary — unwrap/panic documents the failing invariant"
 )]
 
+use cesr::core::indexer::code::IndexMode;
 use cesr::crypto::salt::{Salt, Tier};
-use keri::{Custodian, KeySpec, PathConvention, SaltyCustodian};
+use keri::{
+    Custodian, CustodyPhase, KeySpec, PathConvention, SaltyCustodian, SaltyStretcher,
+    Transferability,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -38,13 +42,14 @@ fn keripy_custody_sequence_matches_vectors() {
     assert!(!v.steps.is_empty(), "oracle {} produced no steps", v.oracle);
 
     let salt = Salt::from_qb64(&v.salt_qb64).unwrap();
-    let mut custodian = SaltyCustodian::new(salt, Tier::Low, PathConvention::Keripy);
+    let mut custodian =
+        SaltyCustodian::new(SaltyStretcher::new(salt, Tier::Low, PathConvention::Keripy));
 
     for (n, step) in v.steps.iter().enumerate() {
         let spec = KeySpec {
             count: step.count,
             ncount: step.ncount,
-            transferable: true,
+            transferability: Transferability::Transferable,
         };
         let out = match step.op.as_str() {
             "incept" => custodian.incept(spec).unwrap(),
@@ -55,5 +60,31 @@ fn keripy_custody_sequence_matches_vectors() {
         let digers: Vec<String> = out.next_digests.iter().map(|d| d.to_qb64()).collect();
         assert_eq!(verkeys, step.verkeys, "step {n} verkeys");
         assert_eq!(digers, step.digers, "step {n} next digests");
+
+        // The held, already-stretched keys sign exactly as keys stretched
+        // afresh at the keripy derivation paths of this step.
+        let CustodyPhase::Incepted { coordinates } = custodian.params().phase else {
+            panic!("step {n}: custodian not incepted");
+        };
+        let message = format!("step {n} event body").into_bytes();
+        let fresh: Vec<_> = (0..step.count)
+            .map(|position| {
+                let offset = u64::try_from(position).unwrap();
+                let path = custodian
+                    .stretcher()
+                    .derivation_path(coordinates.ridx, coordinates.kidx + offset);
+                Salt::from_qb64(&v.salt_qb64)
+                    .unwrap()
+                    .key_pair(&path, Tier::Low)
+                    .unwrap()
+                    .sign_indexed(&message, u32::try_from(position).unwrap(), IndexMode::Both)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            custodian.sign(&message, None).unwrap(),
+            fresh,
+            "step {n} signatures"
+        );
     }
 }
