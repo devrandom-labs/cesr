@@ -85,8 +85,9 @@ def check_resolution(project, package, label, features):
         if names[node["id"]] in {"cesr-rs", "cesr-stream", "keri-events", "keri-codec", "keri-rs"}
     }
     errors = []
-    if "test-utils" in resolved.get("cesr-rs", set()):
-        errors.append("production consumer enabled cesr-rs/test-utils")
+    for sealed in ("cesr-rs", "keri-events"):
+        if "test-utils" in resolved.get(sealed, set()):
+            errors.append(f"production consumer enabled {sealed}/test-utils")
     if package == "keri-rs" and label in {"core", "default"}:
         if "keri-codec" in resolved:
             errors.append("core-only keri-rs pulled wire codec")
