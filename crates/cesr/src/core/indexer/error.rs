@@ -1,4 +1,5 @@
 use super::code::IndexedSigCode;
+use crate::core::layout::PayloadError;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -42,6 +43,11 @@ pub enum IndexerParseError {
     /// The computed full size overflowed `usize` (soft-field index too large).
     #[error("indexer full size overflow")]
     SizeOverflow,
+
+    /// The signature payload is malformed or non-canonical (non-zero pad
+    /// bits or lead bytes, wrong span size, invalid Base64).
+    #[error(transparent)]
+    Payload(#[from] PayloadError),
 }
 
 /// Errors produced while validating an indexed CESR signature builder.

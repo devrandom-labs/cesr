@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `core::layout`: `Layout`, the single validator of CESR bit conservation
+  (`6·cs + 2·pad + 8·(lead + raw) = 6·qb64`, `pad = cs mod 4`,
+  `3·qb64 = 4·qb2`) and the payload codec for 0/1/2-lead-byte primitives
+  (`write_qb64_body`, `decode_qb64_body`, `qb2_raw`), with typed
+  `LayoutError` / `PayloadError`. Every fixed-size Matter and indexed code-table
+  row is proven bit-conserving at compile time.
+- Sealed `PrimitiveCodeSpec` and zero-variant marker types (`Ed25519KeySpec`,
+  `MlDsa65SigSpec`, `IndexedSlhDsaShake128sSpec`, …) whose `VALID_ALIGNMENT`
+  fails compilation unless the sizes declared by FIPS 204 / FIPS 205 / RFC 8032
+  / SEC 1 match the live code-table row.
+- SLH-DSA-SHAKE-128s/192s/256s Matter codes (seed, key, non-transferable key,
+  signature) and indexed-signature codes, from kswg-cesr-specification PR #191
+  (open; provisional). ML-DSA-44/65/87 indexed codes from keripy `main`
+  (81712fba), including the 1-lead-byte `1A`/`1B`/`4A`/`4B` family.
+- FIPS 204 ML-DSA-65/87 (`libcrux-ml-dsa` 0.0.13) and FIPS 205
+  SLH-DSA-SHAKE-128s/192s/256s (`fips205` 0.5) signing and verification:
+  `MlDsaSigningKey`, `SlhDsaSigningKey`, hedged and deterministic signing, pure
+  variant with an empty context (as keripy signs). Part of the `crypto` feature.
+- `SignatureAlgorithm` (with `MlDsaParameterSet` / `SlhDsaParameterSet`): the
+  single runtime verification dispatch and code/length mapping.
+- Validated value types: `CompactVerifyingKey` and `DigestPrimitive` (inline,
+  `Copy`), `VerifyingKeyMaterial` and `SignaturePrimitive` (inline classical,
+  `Bytes`-backed post-quantum via `FixedBytes<N>`), each at most 80 bytes.
+- `SignatureError` variants `InvalidPublicKeyLength`, `HighS`, `MalformedHint`,
+  `ResponseNormExceeded`, `ContextTooLong`, `RejectionSamplingExhausted`,
+  `SlhDsaSigningFailed`, `Randomness`; new error types `ByteLengthError`,
+  `DigestLengthError`, `MaterialLengthError`, `MaterialVerifyError`.
+
+### Changed
+
+- [**breaking**] ECDSA verification (secp256k1 and secp256r1) is strict low-S:
+  a signature with `s > n/2` fails with `SignatureError::HighS`. Signing
+  normalizes `s`, so signatures this crate produces always verify. P-256
+  signatures from signers that do not normalize (keripy/OpenSSL) are rejected
+  when their `s` is high.
+- [**breaking**] ECDSA verification requires the 33-byte compressed SEC 1 key
+  the Matter code tables define; other lengths fail with
+  `SignatureError::InvalidPublicKeyLength` instead of `VerificationFailed`.
+- [**breaking**] Indexed-signature parsing (`IndexerBuilder::from_qb64` /
+  `from_qb2`) rejects non-zero pad bits and lead bytes with the new
+  `IndexerParseError::Payload(PayloadError)`; previously a second encoding of
+  the same signature parsed. Encoding no longer contains an `assert_eq!`.
+- [**breaking**] `IndexedSigCode` gains the ML-DSA and SLH-DSA variants and
+  `layout()`; `Xizage::fs` is a plain `u16` and `XizageSize` is removed (no
+  indexed code is variable-size). `SizeType::Fixed` holds a `u16`.
+- [**breaking**] `MatterCode`, `VerKeyCode`, `SignatureCode` and `SeedCode`
+  gain the SLH-DSA variants; `ValidationError` gains `InconsistentLayout`.
+
+### Fixed
+
+- `Indexer::to_qb2` no longer returns an empty vector on an internal encoding
+  failure (`unwrap_or_default`).
+
 ## [0.12.0](https://github.com/devrandom-labs/cesr/compare/cesr-rs-v0.11.1...cesr-rs-v0.12.0) - 2026-10-02
 
 ### Added

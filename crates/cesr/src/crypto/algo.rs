@@ -1,7 +1,25 @@
-use crate::core::indexer::code::IndexedSigCode;
+#[cfg(feature = "alloc")]
+#[allow(
+    unused_imports,
+    reason = "alloc prelude items; subset used per cfg/feature combination"
+)]
+use alloc::{format, string::ToString};
+
+use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey as Ed25519VerifyingKey};
+use k256::ecdsa::{Signature as K256Signature, VerifyingKey as K256VerifyingKey};
+use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256VerifyingKey};
+use signature::Verifier as _;
+
+use crate::core::indexer::code::{IndexMode, IndexedSigCode};
+use crate::core::layout::{
+    Ed25519KeySpec, Ed25519SigSpec, MlDsa65KeySpec, MlDsa65SigSpec, MlDsa87KeySpec, MlDsa87SigSpec,
+    PrimitiveCodeSpec, Secp256k1KeySpec, Secp256k1SigSpec, Secp256r1KeySpec, Secp256r1SigSpec,
+    SlhDsaShake128sKeySpec, SlhDsaShake128sSeedSpec, SlhDsaShake128sSigSpec,
+    SlhDsaShake192sKeySpec, SlhDsaShake192sSeedSpec, SlhDsaShake192sSigSpec,
+    SlhDsaShake256sKeySpec, SlhDsaShake256sSeedSpec, SlhDsaShake256sSigSpec,
+};
 use crate::core::matter::code::{SeedCode, SignatureCode, VerKeyCode};
 use crate::crypto::error::SignatureError;
-use crate::crypto::verify::{verify_ed25519, verify_secp256k1, verify_secp256r1};
 
 mod private {
     pub trait Sealed {}
@@ -70,11 +88,16 @@ impl Algorithm for Ed25519 {
     const IDX_BOTH_BIG: IndexedSigCode = IndexedSigCode::Ed25519Big;
     const IDX_CRT_BIG: IndexedSigCode = IndexedSigCode::Ed25519BigCrt;
     const SEED_SIZE: usize = 32;
-    const PUBLIC_KEY_SIZE: usize = 32;
-    const SIGNATURE_SIZE: usize = 64;
+    const PUBLIC_KEY_SIZE: usize = Ed25519KeySpec::RAW_BYTES;
+    const SIGNATURE_SIZE: usize = Ed25519SigSpec::RAW_BYTES;
 
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-        verify_ed25519(pubkey, data, sig)
+        let key = pubkey.public_key_array::<{ Ed25519KeySpec::RAW_BYTES }>()?;
+        let signature = sig.signature_array::<{ Ed25519SigSpec::RAW_BYTES }>()?;
+        Ed25519VerifyingKey::from_bytes(key)
+            .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?
+            .verify_strict(data, &Ed25519Signature::from_bytes(signature))
+            .map_err(|_| SignatureError::Invalid)
     }
 }
 
@@ -92,11 +115,22 @@ impl Algorithm for Secp256k1 {
     const IDX_BOTH_BIG: IndexedSigCode = IndexedSigCode::ECDSA256k1Big;
     const IDX_CRT_BIG: IndexedSigCode = IndexedSigCode::ECDSA256k1BigCrt;
     const SEED_SIZE: usize = 32;
-    const PUBLIC_KEY_SIZE: usize = 33;
-    const SIGNATURE_SIZE: usize = 64;
+    const PUBLIC_KEY_SIZE: usize = Secp256k1KeySpec::RAW_BYTES;
+    const SIGNATURE_SIZE: usize = Secp256k1SigSpec::RAW_BYTES;
 
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-        verify_secp256k1(pubkey, data, sig)
+        let key = K256VerifyingKey::from_sec1_bytes(
+            pubkey.public_key_array::<{ Secp256k1KeySpec::RAW_BYTES }>()?,
+        )
+        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
+        let signature =
+            K256Signature::from_slice(sig.signature_array::<{ Secp256k1SigSpec::RAW_BYTES }>()?)
+                .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
+        if signature.normalize_s().is_some() {
+            return Err(SignatureError::HighS);
+        }
+        key.verify(data, &signature)
+            .map_err(|_| SignatureError::Invalid)
     }
 }
 
@@ -114,11 +148,352 @@ impl Algorithm for Secp256r1 {
     const IDX_BOTH_BIG: IndexedSigCode = IndexedSigCode::ECDSA256r1Big;
     const IDX_CRT_BIG: IndexedSigCode = IndexedSigCode::ECDSA256r1BigCrt;
     const SEED_SIZE: usize = 32;
-    const PUBLIC_KEY_SIZE: usize = 33;
-    const SIGNATURE_SIZE: usize = 64;
+    const PUBLIC_KEY_SIZE: usize = Secp256r1KeySpec::RAW_BYTES;
+    const SIGNATURE_SIZE: usize = Secp256r1SigSpec::RAW_BYTES;
 
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-        verify_secp256r1(pubkey, data, sig)
+        let key = P256VerifyingKey::from_sec1_bytes(
+            pubkey.public_key_array::<{ Secp256r1KeySpec::RAW_BYTES }>()?,
+        )
+        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
+        let signature =
+            P256Signature::from_slice(sig.signature_array::<{ Secp256r1SigSpec::RAW_BYTES }>()?)
+                .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
+        if signature.normalize_s().is_some() {
+            return Err(SignatureError::HighS);
+        }
+        key.verify(data, &signature)
+            .map_err(|_| SignatureError::Invalid)
+    }
+}
+
+/// Borrows raw key or signature bytes as a fixed-size array, mapping a
+/// length mismatch onto the matching [`SignatureError`] variant.
+pub(crate) trait ExactBytes {
+    /// `self` as exactly `N` public-key bytes.
+    fn public_key_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError>;
+    /// `self` as exactly `N` signature bytes.
+    fn signature_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError>;
+}
+
+impl ExactBytes for [u8] {
+    fn public_key_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError> {
+        self.try_into()
+            .map_err(|_| SignatureError::InvalidPublicKeyLength {
+                expected: N,
+                actual: self.len(),
+            })
+    }
+
+    fn signature_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError> {
+        self.try_into()
+            .map_err(|_| SignatureError::InvalidSignatureLength {
+                expected: N,
+                actual: self.len(),
+            })
+    }
+}
+
+/// A FIPS 204 ML-DSA parameter set this crate signs and verifies.
+///
+/// ML-DSA-44 has CESR codes but no verifier here: it is below the NIST
+/// category-3 floor the KERI PQ profile targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MlDsaParameterSet {
+    /// ML-DSA-65 (NIST security category 3).
+    MlDsa65,
+    /// ML-DSA-87 (NIST security category 5).
+    MlDsa87,
+}
+
+impl MlDsaParameterSet {
+    /// Byte length of the key-generation seed `ξ` (FIPS 204 Algorithm 1).
+    pub const SEED_LEN: usize = 32;
+
+    /// Byte length of an encoded public key (FIPS 204 Table 2).
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::MlDsa65 => MlDsa65KeySpec::RAW_BYTES,
+            Self::MlDsa87 => MlDsa87KeySpec::RAW_BYTES,
+        }
+    }
+
+    /// Byte length of an encoded signature (FIPS 204 Table 2).
+    #[must_use]
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::MlDsa65 => MlDsa65SigSpec::RAW_BYTES,
+            Self::MlDsa87 => MlDsa87SigSpec::RAW_BYTES,
+        }
+    }
+}
+
+/// A FIPS 205 SLH-DSA parameter set this crate signs and verifies: the
+/// SHAKE `s` (small-signature) sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlhDsaParameterSet {
+    /// SLH-DSA-SHAKE-128s (n = 16).
+    Shake128s,
+    /// SLH-DSA-SHAKE-192s (n = 24).
+    Shake192s,
+    /// SLH-DSA-SHAKE-256s (n = 32).
+    Shake256s,
+}
+
+impl SlhDsaParameterSet {
+    /// Byte length of the CESR seed `SK.seed‖SK.prf‖PK.seed` (3n).
+    #[must_use]
+    pub const fn seed_len(self) -> usize {
+        match self {
+            Self::Shake128s => SlhDsaShake128sSeedSpec::RAW_BYTES,
+            Self::Shake192s => SlhDsaShake192sSeedSpec::RAW_BYTES,
+            Self::Shake256s => SlhDsaShake256sSeedSpec::RAW_BYTES,
+        }
+    }
+
+    /// Byte length of an encoded public key `PK.seed‖PK.root` (2n).
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::Shake128s => SlhDsaShake128sKeySpec::RAW_BYTES,
+            Self::Shake192s => SlhDsaShake192sKeySpec::RAW_BYTES,
+            Self::Shake256s => SlhDsaShake256sKeySpec::RAW_BYTES,
+        }
+    }
+
+    /// Byte length of an encoded signature (FIPS 205 Table 2).
+    #[must_use]
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::Shake128s => SlhDsaShake128sSigSpec::RAW_BYTES,
+            Self::Shake192s => SlhDsaShake192sSigSpec::RAW_BYTES,
+            Self::Shake256s => SlhDsaShake256sSigSpec::RAW_BYTES,
+        }
+    }
+}
+
+/// Runtime tag naming the signature scheme of a key or signature value.
+///
+/// The marker types ([`Ed25519`], [`Secp256k1`], [`Secp256r1`]) select a
+/// classical algorithm at compile time; this enum carries the choice as data,
+/// for key material whose algorithm is only known once it has been parsed.
+/// It is the single runtime verification dispatch: [`verify`](crate::crypto::verify())
+/// and [`VerifyingKeyMaterial::verify`](crate::crypto::VerifyingKeyMaterial::verify)
+/// both reach the primitive crypto through [`SignatureAlgorithm::verify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignatureAlgorithm {
+    /// Ed25519 (RFC 8032), strict verification.
+    Ed25519,
+    /// ECDSA over secp256k1, SHA-256, low-S only.
+    Secp256k1,
+    /// ECDSA over secp256r1 / NIST P-256, SHA-256, low-S only.
+    Secp256r1,
+    /// Pure ML-DSA (FIPS 204) with an empty context string.
+    MlDsa(MlDsaParameterSet),
+    /// Pure SLH-DSA (FIPS 205) with an empty context string.
+    SlhDsa(SlhDsaParameterSet),
+}
+
+impl SignatureAlgorithm {
+    /// The algorithm a verification-key code verifies with, or `None` for a
+    /// recognized code this crate has no verifier for (Ed448, ML-DSA-44).
+    #[must_use]
+    pub const fn from_verkey(code: VerKeyCode) -> Option<Self> {
+        match code {
+            VerKeyCode::Ed25519 | VerKeyCode::Ed25519N => Some(Self::Ed25519),
+            VerKeyCode::ECDSA256k1 | VerKeyCode::ECDSA256k1N => Some(Self::Secp256k1),
+            VerKeyCode::ECDSA256r1 | VerKeyCode::ECDSA256r1N => Some(Self::Secp256r1),
+            VerKeyCode::MlDsa65 | VerKeyCode::MlDsa65N => {
+                Some(Self::MlDsa(MlDsaParameterSet::MlDsa65))
+            }
+            VerKeyCode::MlDsa87 | VerKeyCode::MlDsa87N => {
+                Some(Self::MlDsa(MlDsaParameterSet::MlDsa87))
+            }
+            VerKeyCode::SlhDsaShake128s | VerKeyCode::SlhDsaShake128sN => {
+                Some(Self::SlhDsa(SlhDsaParameterSet::Shake128s))
+            }
+            VerKeyCode::SlhDsaShake192s | VerKeyCode::SlhDsaShake192sN => {
+                Some(Self::SlhDsa(SlhDsaParameterSet::Shake192s))
+            }
+            VerKeyCode::SlhDsaShake256s | VerKeyCode::SlhDsaShake256sN => {
+                Some(Self::SlhDsa(SlhDsaParameterSet::Shake256s))
+            }
+            VerKeyCode::Ed448 | VerKeyCode::Ed448N | VerKeyCode::MlDsa44 | VerKeyCode::MlDsa44N => {
+                None
+            }
+        }
+    }
+
+    /// The algorithm that produced a non-indexed signature code, or `None`
+    /// for a code this crate cannot verify.
+    #[must_use]
+    pub const fn from_signature_code(code: SignatureCode) -> Option<Self> {
+        match code {
+            SignatureCode::Ed25519Sig => Some(Self::Ed25519),
+            SignatureCode::ECDSA256k1Sig => Some(Self::Secp256k1),
+            SignatureCode::ECDSA256r1Sig => Some(Self::Secp256r1),
+            SignatureCode::MlDsa65Sig => Some(Self::MlDsa(MlDsaParameterSet::MlDsa65)),
+            SignatureCode::MlDsa87Sig => Some(Self::MlDsa(MlDsaParameterSet::MlDsa87)),
+            SignatureCode::SlhDsaShake128sSig => Some(Self::SlhDsa(SlhDsaParameterSet::Shake128s)),
+            SignatureCode::SlhDsaShake192sSig => Some(Self::SlhDsa(SlhDsaParameterSet::Shake192s)),
+            SignatureCode::SlhDsaShake256sSig => Some(Self::SlhDsa(SlhDsaParameterSet::Shake256s)),
+            SignatureCode::Ed448Sig | SignatureCode::MlDsa44Sig => None,
+        }
+    }
+
+    /// The algorithm that produced an indexed signature code, or `None` for
+    /// a code this crate cannot verify.
+    #[must_use]
+    pub const fn from_indexed_code(code: IndexedSigCode) -> Option<Self> {
+        use IndexedSigCode as I;
+        match code {
+            I::Ed25519 | I::Ed25519Crt | I::Ed25519Big | I::Ed25519BigCrt => Some(Self::Ed25519),
+            I::ECDSA256k1 | I::ECDSA256k1Crt | I::ECDSA256k1Big | I::ECDSA256k1BigCrt => {
+                Some(Self::Secp256k1)
+            }
+            I::ECDSA256r1 | I::ECDSA256r1Crt | I::ECDSA256r1Big | I::ECDSA256r1BigCrt => {
+                Some(Self::Secp256r1)
+            }
+            I::MlDsa65 | I::MlDsa65Crt | I::MlDsa65Big | I::MlDsa65BigCrt => {
+                Some(Self::MlDsa(MlDsaParameterSet::MlDsa65))
+            }
+            I::MlDsa87 | I::MlDsa87Crt | I::MlDsa87Big | I::MlDsa87BigCrt => {
+                Some(Self::MlDsa(MlDsaParameterSet::MlDsa87))
+            }
+            I::SlhDsaShake128s
+            | I::SlhDsaShake128sCrt
+            | I::SlhDsaShake128sBig
+            | I::SlhDsaShake128sBigCrt => Some(Self::SlhDsa(SlhDsaParameterSet::Shake128s)),
+            I::SlhDsaShake192s
+            | I::SlhDsaShake192sCrt
+            | I::SlhDsaShake192sBig
+            | I::SlhDsaShake192sBigCrt => Some(Self::SlhDsa(SlhDsaParameterSet::Shake192s)),
+            I::SlhDsaShake256s
+            | I::SlhDsaShake256sCrt
+            | I::SlhDsaShake256sBig
+            | I::SlhDsaShake256sBigCrt => Some(Self::SlhDsa(SlhDsaParameterSet::Shake256s)),
+            I::Ed448
+            | I::Ed448Crt
+            | I::Ed448Big
+            | I::Ed448BigCrt
+            | I::MlDsa44
+            | I::MlDsa44Crt
+            | I::MlDsa44Big
+            | I::MlDsa44BigCrt => None,
+        }
+    }
+
+    /// The transferable verification-key code for this algorithm.
+    #[must_use]
+    pub const fn verkey_code(self) -> VerKeyCode {
+        match self {
+            Self::Ed25519 => VerKeyCode::Ed25519,
+            Self::Secp256k1 => VerKeyCode::ECDSA256k1,
+            Self::Secp256r1 => VerKeyCode::ECDSA256r1,
+            Self::MlDsa(MlDsaParameterSet::MlDsa65) => VerKeyCode::MlDsa65,
+            Self::MlDsa(MlDsaParameterSet::MlDsa87) => VerKeyCode::MlDsa87,
+            Self::SlhDsa(SlhDsaParameterSet::Shake128s) => VerKeyCode::SlhDsaShake128s,
+            Self::SlhDsa(SlhDsaParameterSet::Shake192s) => VerKeyCode::SlhDsaShake192s,
+            Self::SlhDsa(SlhDsaParameterSet::Shake256s) => VerKeyCode::SlhDsaShake256s,
+        }
+    }
+
+    /// The non-indexed signature code for this algorithm.
+    #[must_use]
+    pub const fn signature_code(self) -> SignatureCode {
+        match self {
+            Self::Ed25519 => SignatureCode::Ed25519Sig,
+            Self::Secp256k1 => SignatureCode::ECDSA256k1Sig,
+            Self::Secp256r1 => SignatureCode::ECDSA256r1Sig,
+            Self::MlDsa(MlDsaParameterSet::MlDsa65) => SignatureCode::MlDsa65Sig,
+            Self::MlDsa(MlDsaParameterSet::MlDsa87) => SignatureCode::MlDsa87Sig,
+            Self::SlhDsa(SlhDsaParameterSet::Shake128s) => SignatureCode::SlhDsaShake128sSig,
+            Self::SlhDsa(SlhDsaParameterSet::Shake192s) => SignatureCode::SlhDsaShake192sSig,
+            Self::SlhDsa(SlhDsaParameterSet::Shake256s) => SignatureCode::SlhDsaShake256sSig,
+        }
+    }
+
+    /// The small-index indexed signature code for this algorithm and mode;
+    /// [`IndexedSigCode::for_index`] promotes it when an index needs more room.
+    #[must_use]
+    pub const fn indexed_code(self, mode: IndexMode) -> IndexedSigCode {
+        let (both, current) = match self {
+            Self::Ed25519 => (IndexedSigCode::Ed25519, IndexedSigCode::Ed25519Crt),
+            Self::Secp256k1 => (IndexedSigCode::ECDSA256k1, IndexedSigCode::ECDSA256k1Crt),
+            Self::Secp256r1 => (IndexedSigCode::ECDSA256r1, IndexedSigCode::ECDSA256r1Crt),
+            Self::MlDsa(MlDsaParameterSet::MlDsa65) => {
+                (IndexedSigCode::MlDsa65, IndexedSigCode::MlDsa65Crt)
+            }
+            Self::MlDsa(MlDsaParameterSet::MlDsa87) => {
+                (IndexedSigCode::MlDsa87, IndexedSigCode::MlDsa87Crt)
+            }
+            Self::SlhDsa(SlhDsaParameterSet::Shake128s) => (
+                IndexedSigCode::SlhDsaShake128s,
+                IndexedSigCode::SlhDsaShake128sCrt,
+            ),
+            Self::SlhDsa(SlhDsaParameterSet::Shake192s) => (
+                IndexedSigCode::SlhDsaShake192s,
+                IndexedSigCode::SlhDsaShake192sCrt,
+            ),
+            Self::SlhDsa(SlhDsaParameterSet::Shake256s) => (
+                IndexedSigCode::SlhDsaShake256s,
+                IndexedSigCode::SlhDsaShake256sCrt,
+            ),
+        };
+        match mode {
+            IndexMode::Both => both,
+            IndexMode::CurrentOnly => current,
+        }
+    }
+
+    /// Byte length of a raw public key (compressed SEC 1 points for ECDSA).
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::Ed25519 => Ed25519::PUBLIC_KEY_SIZE,
+            Self::Secp256k1 => Secp256k1::PUBLIC_KEY_SIZE,
+            Self::Secp256r1 => Secp256r1::PUBLIC_KEY_SIZE,
+            Self::MlDsa(set) => set.public_key_len(),
+            Self::SlhDsa(set) => set.public_key_len(),
+        }
+    }
+
+    /// Byte length of a raw signature.
+    #[must_use]
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::Ed25519 => Ed25519::SIGNATURE_SIZE,
+            Self::Secp256k1 => Secp256k1::SIGNATURE_SIZE,
+            Self::Secp256r1 => Secp256r1::SIGNATURE_SIZE,
+            Self::MlDsa(set) => set.signature_len(),
+            Self::SlhDsa(set) => set.signature_len(),
+        }
+    }
+
+    /// Verifies raw `signature` bytes over `message` against raw `key` bytes.
+    /// ECDSA accepts low-S signatures only; ML-DSA and SLH-DSA are the pure
+    /// variants with an empty context string, as keripy signs.
+    ///
+    /// # Errors
+    ///
+    /// [`SignatureError::Invalid`] for a signature that does not verify;
+    /// [`SignatureError::HighS`], [`SignatureError::ResponseNormExceeded`]
+    /// and [`SignatureError::MalformedHint`] for structurally rejected
+    /// signatures; length and key-format variants for malformed bytes.
+    pub fn verify(
+        self,
+        key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SignatureError> {
+        match self {
+            Self::Ed25519 => Ed25519::verify_bytes(key, message, signature),
+            Self::Secp256k1 => Secp256k1::verify_bytes(key, message, signature),
+            Self::Secp256r1 => Secp256r1::verify_bytes(key, message, signature),
+            Self::MlDsa(set) => set.verify(key, message, signature),
+            Self::SlhDsa(set) => set.verify(key, message, signature),
+        }
     }
 }
 

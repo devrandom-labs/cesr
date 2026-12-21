@@ -1,4 +1,3 @@
-use crate::core::matter::code::VerKeyCode;
 use crate::core::primitives::{Siger, Verfer};
 #[cfg(feature = "alloc")]
 #[allow(
@@ -7,10 +6,8 @@ use crate::core::primitives::{Siger, Verfer};
 )]
 use alloc::{format, string::ToString, vec};
 
-use crate::crypto::algo::{Algorithm, Ed25519, Secp256k1, Secp256r1};
-use crate::crypto::error::{
-    CodeMismatchError, IndexedVerifyError, SignatureError, VerificationError,
-};
+use crate::crypto::algo::SignatureAlgorithm;
+use crate::crypto::error::{CodeMismatchError, IndexedVerifyError, VerificationError};
 use crate::crypto::signature::Signature;
 
 /// Verifies `sig` over `data` using the algorithm indicated by `verfer`'s CESR
@@ -43,18 +40,20 @@ pub fn verify<S: Signature>(
     data: &[u8],
     sig: &S,
 ) -> Result<(), VerificationError> {
-    match verfer.code() {
-        VerKeyCode::Ed25519 | VerKeyCode::Ed25519N => verify_as::<Ed25519, S>(verfer, data, sig),
-        VerKeyCode::ECDSA256k1 | VerKeyCode::ECDSA256k1N => {
-            verify_as::<Secp256k1, S>(verfer, data, sig)
-        }
-        VerKeyCode::ECDSA256r1 | VerKeyCode::ECDSA256r1N => {
-            verify_as::<Secp256r1, S>(verfer, data, sig)
-        }
-        VerKeyCode::Ed448 | VerKeyCode::Ed448N => Err(VerificationError::UnsupportedAlgorithm {
-            verkey: *verfer.code(),
-        }),
+    let verkey = *verfer.code();
+    let algorithm = SignatureAlgorithm::from_verkey(verkey)
+        .ok_or(VerificationError::UnsupportedAlgorithm { verkey })?;
+    if sig.algorithm() != Some(algorithm) {
+        return Err(VerificationError::CodeMismatch(
+            CodeMismatchError::IncompatibleCodes {
+                verkey: format!("{verkey:?}"),
+                signature: sig.code_name(),
+            },
+        ));
     }
+    algorithm
+        .verify(verfer.raw(), data, sig.raw())
+        .map_err(VerificationError::from)
 }
 
 /// Verifies each indexed signature against the key it addresses, lazily.
@@ -90,92 +89,6 @@ pub fn verify_indexed<'a>(
     })
 }
 
-/// Verifies `sig` as algorithm `A`: strict code-ownership check, then the
-/// compile-time-dispatched per-curve crypto via [`Algorithm::verify_bytes`].
-fn verify_as<A: Algorithm, S: Signature>(
-    verfer: &Verfer<'_>,
-    data: &[u8],
-    sig: &S,
-) -> Result<(), VerificationError> {
-    if !sig.belongs_to::<A>() {
-        return Err(VerificationError::CodeMismatch(
-            CodeMismatchError::IncompatibleCodes {
-                verkey: format!("{:?}", verfer.code()),
-                signature: sig.code_name(),
-            },
-        ));
-    }
-    A::verify_bytes(verfer.raw(), data, sig.raw()).map_err(VerificationError::from)
-}
-
-pub(crate) fn verify_ed25519(key: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-    use ed25519_dalek::{Signature, VerifyingKey};
-
-    let vk_bytes: [u8; 32] = key.try_into().map_err(|_| {
-        SignatureError::VerificationFailed(format!(
-            "invalid Ed25519 public key length: {}",
-            key.len()
-        ))
-    })?;
-
-    let verifying_key = VerifyingKey::from_bytes(&vk_bytes)
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-
-    let sig_bytes: [u8; 64] =
-        sig.try_into()
-            .map_err(|_| SignatureError::InvalidSignatureLength {
-                expected: 64,
-                actual: sig.len(),
-            })?;
-
-    let signature = Signature::from_bytes(&sig_bytes);
-    verifying_key
-        .verify_strict(data, &signature)
-        .map_err(|_| SignatureError::Invalid)
-}
-
-pub(crate) fn verify_secp256k1(key: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-    use k256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
-
-    let verifying_key = VerifyingKey::from_sec1_bytes(key)
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-
-    if sig.len() != 64 {
-        return Err(SignatureError::InvalidSignatureLength {
-            expected: 64,
-            actual: sig.len(),
-        });
-    }
-
-    let signature = Signature::from_slice(sig)
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-
-    verifying_key
-        .verify(data, &signature)
-        .map_err(|_| SignatureError::Invalid)
-}
-
-pub(crate) fn verify_secp256r1(key: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-    use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
-
-    let verifying_key = VerifyingKey::from_sec1_bytes(key)
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-
-    if sig.len() != 64 {
-        return Err(SignatureError::InvalidSignatureLength {
-            expected: 64,
-            actual: sig.len(),
-        });
-    }
-
-    let signature = Signature::from_slice(sig)
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-
-    verifying_key
-        .verify(data, &signature)
-        .map_err(|_| SignatureError::Invalid)
-}
-
 #[cfg(test)]
 #[allow(
     clippy::disallowed_methods,
@@ -187,6 +100,7 @@ mod tests {
     use crate::core::matter::code::VerKeyCode;
     use crate::core::primitives::Siger;
     use crate::crypto::algo::{Ed25519, Secp256k1, Secp256r1};
+    use crate::crypto::error::SignatureError;
     use crate::crypto::keypair::KeyPair;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -474,8 +388,15 @@ mod tests {
             Cow::Owned(vec![0u8; 64]),
             Cow::from(""),
         );
-        let result = verify(&verfer, b"test", &sig);
-        assert!(result.is_err());
+        assert!(matches!(
+            verify(&verfer, b"test", &sig),
+            Err(VerificationError::Signature(
+                SignatureError::InvalidPublicKeyLength {
+                    expected: 32,
+                    actual: 16
+                }
+            ))
+        ));
     }
 
     // ===== Verfer-driven indexed verification (verify_indexed) =====

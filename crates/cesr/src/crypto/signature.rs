@@ -7,7 +7,7 @@ use alloc::{format, string::String};
 
 use crate::core::matter::Matter;
 use crate::core::primitives::{Cigar, Siger};
-use crate::crypto::algo::Algorithm;
+use crate::crypto::algo::{Algorithm, SignatureAlgorithm};
 
 /// A CESR signature primitive that can be verified against a key pair's
 /// algorithm.
@@ -28,6 +28,10 @@ pub trait Signature {
     /// code variants (small/big, current/both).
     fn belongs_to<A: Algorithm>(&self) -> bool;
 
+    /// The algorithm that produced this signature, or `None` for a recognized
+    /// code this crate has no verifier for (Ed448, ML-DSA-44).
+    fn algorithm(&self) -> Option<SignatureAlgorithm>;
+
     /// The signature's CESR code rendered for diagnostics (error messages).
     fn code_name(&self) -> String;
 }
@@ -39,6 +43,10 @@ impl Signature for Cigar<'_> {
 
     fn belongs_to<A: Algorithm>(&self) -> bool {
         *self.code() == A::SIGNATURE_CODE
+    }
+
+    fn algorithm(&self) -> Option<SignatureAlgorithm> {
+        SignatureAlgorithm::from_signature_code(*self.code())
     }
 
     fn code_name(&self) -> String {
@@ -53,6 +61,10 @@ impl Signature for Siger<'_> {
 
     fn belongs_to<A: Algorithm>(&self) -> bool {
         A::owns_indexed(self.code())
+    }
+
+    fn algorithm(&self) -> Option<SignatureAlgorithm> {
+        SignatureAlgorithm::from_indexed_code(self.code())
     }
 
     fn code_name(&self) -> String {

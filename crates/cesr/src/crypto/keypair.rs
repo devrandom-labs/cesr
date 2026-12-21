@@ -6,6 +6,9 @@
 use alloc::{format, string::ToString, vec, vec::Vec};
 use core::marker::PhantomData;
 
+use k256::ecdsa::{Signature as K256Signature, SigningKey as K256SigningKey};
+use p256::ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey};
+use signature::Signer as _;
 use zeroize::Zeroizing;
 
 use crate::core::indexer::IndexerBuilder;
@@ -293,19 +296,7 @@ impl KeyPair<Secp256k1> {
     ///
     /// Returns an error if the secret key bytes are invalid or the signature primitive fails to build.
     pub fn sign(&self, data: &[u8]) -> Result<Cigar<'static>, SignatureError> {
-        use k256::ecdsa::{SigningKey, signature::Signer as _};
-
-        let signing_key = SigningKey::from_slice(&self.secret)
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        let sig: k256::ecdsa::Signature = signing_key.sign(data);
-
-        // Store as r || s (32 bytes each, big-endian) matching keripy
-        let r_bytes = sig.r().to_bytes();
-        let s_bytes = sig.s().to_bytes();
-        let mut raw = Vec::with_capacity(64);
-        raw.extend_from_slice(&r_bytes);
-        raw.extend_from_slice(&s_bytes);
+        let raw = sign_secp256k1_low_s(&self.secret, data)?;
 
         MatterBuilder::new()
             .with_code(SignatureCode::ECDSA256k1Sig)
@@ -326,23 +317,13 @@ impl KeyPair<Secp256k1> {
         index: u32,
         mode: IndexMode,
     ) -> Result<Siger<'static>, SignatureError> {
-        use k256::ecdsa::{SigningKey, signature::Signer as _};
-
         let small_code = match mode {
             IndexMode::Both => Secp256k1::IDX_BOTH,
             IndexMode::CurrentOnly => Secp256k1::IDX_CRT,
         };
         let code = small_code.for_index(index);
 
-        let signing_key = SigningKey::from_slice(&self.secret)
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        let sig: k256::ecdsa::Signature = signing_key.sign(data);
-        let r_bytes = sig.r().to_bytes();
-        let s_bytes = sig.s().to_bytes();
-        let mut sig_bytes = Vec::with_capacity(64);
-        sig_bytes.extend_from_slice(&r_bytes);
-        sig_bytes.extend_from_slice(&s_bytes);
+        let sig_bytes = sign_secp256k1_low_s(&self.secret, data)?;
 
         let indexer = IndexerBuilder::new()
             .with_code(code)
@@ -425,18 +406,7 @@ impl KeyPair<Secp256r1> {
     ///
     /// Returns an error if the secret key bytes are invalid or the signature primitive fails to build.
     pub fn sign(&self, data: &[u8]) -> Result<Cigar<'static>, SignatureError> {
-        use p256::ecdsa::{SigningKey, signature::Signer as _};
-
-        let signing_key = SigningKey::from_slice(&self.secret)
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        let sig: p256::ecdsa::Signature = signing_key.sign(data);
-
-        let r_bytes = sig.r().to_bytes();
-        let s_bytes = sig.s().to_bytes();
-        let mut raw = Vec::with_capacity(64);
-        raw.extend_from_slice(&r_bytes);
-        raw.extend_from_slice(&s_bytes);
+        let raw = sign_secp256r1_low_s(&self.secret, data)?;
 
         MatterBuilder::new()
             .with_code(SignatureCode::ECDSA256r1Sig)
@@ -457,23 +427,13 @@ impl KeyPair<Secp256r1> {
         index: u32,
         mode: IndexMode,
     ) -> Result<Siger<'static>, SignatureError> {
-        use p256::ecdsa::{SigningKey, signature::Signer as _};
-
         let small_code = match mode {
             IndexMode::Both => Secp256r1::IDX_BOTH,
             IndexMode::CurrentOnly => Secp256r1::IDX_CRT,
         };
         let code = small_code.for_index(index);
 
-        let signing_key = SigningKey::from_slice(&self.secret)
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        let sig: p256::ecdsa::Signature = signing_key.sign(data);
-        let r_bytes = sig.r().to_bytes();
-        let s_bytes = sig.s().to_bytes();
-        let mut sig_bytes = Vec::with_capacity(64);
-        sig_bytes.extend_from_slice(&r_bytes);
-        sig_bytes.extend_from_slice(&s_bytes);
+        let sig_bytes = sign_secp256r1_low_s(&self.secret, data)?;
 
         let indexer = IndexerBuilder::new()
             .with_code(code)
@@ -491,6 +451,34 @@ impl KeyPair<Secp256r1> {
 
         Ok(Siger::new(indexer).with_verfer(verfer))
     }
+}
+
+/// Signs `data` with secp256k1 ECDSA/SHA-256 and returns `r‖s` with `s`
+/// normalized into the lower half of the group order, the only form
+/// [`Secp256k1`]'s verifier accepts.
+fn sign_secp256k1_low_s(secret: &[u8], data: &[u8]) -> Result<Vec<u8>, SignatureError> {
+    let signature: K256Signature = K256SigningKey::from_slice(secret)
+        .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
+        .sign(data);
+    Ok(signature
+        .normalize_s()
+        .unwrap_or(signature)
+        .to_bytes()
+        .to_vec())
+}
+
+/// Signs `data` with P-256 ECDSA/SHA-256 and returns `r‖s` with `s`
+/// normalized into the lower half of the group order. `p256` does not
+/// normalize on its own; [`Secp256r1`]'s verifier rejects high-S.
+fn sign_secp256r1_low_s(secret: &[u8], data: &[u8]) -> Result<Vec<u8>, SignatureError> {
+    let signature: P256Signature = P256SigningKey::from_slice(secret)
+        .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
+        .sign(data);
+    Ok(signature
+        .normalize_s()
+        .unwrap_or(signature)
+        .to_bytes()
+        .to_vec())
 }
 
 #[cfg(test)]

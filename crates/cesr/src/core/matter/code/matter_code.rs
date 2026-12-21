@@ -14,7 +14,7 @@ use crate::core::matter::{
 )]
 use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec::Vec};
 use core::{num::NonZeroUsize, str::FromStr};
-use strum::{AsRefStr, Display, EnumIter, EnumString, IntoStaticStr, VariantNames};
+use strum::{AsRefStr, Display, EnumIter, EnumString, IntoStaticStr, VariantArray, VariantNames};
 
 /// Number of Base64 characters in the header of a small variable-size code (`4`, `5`, `6`).
 pub const SMALL_VAR_HEADER_SIZE: u8 = 3;
@@ -41,6 +41,7 @@ const LARGE_VAR_SIZES: [char; 3] = ['7', '8', '9'];
     VariantNames,
     Display,
     EnumIter,
+    VariantArray,
 )]
 #[allow(
     non_camel_case_types,
@@ -233,18 +234,90 @@ pub enum MatterCode {
     /// Empty value for Nonce, UUID, or related fields (`1AAP`).
     #[strum(serialize = "1AAP")]
     Empty,
+    /// ML-DSA-65 3309-byte signature (`1AAV`).
+    #[strum(serialize = "1AAV")]
+    MlDsa65Sig,
+    /// ML-DSA-87 2592-byte verification key, non-transferable basic derivation (`1AAW`).
+    #[strum(serialize = "1AAW")]
+    MlDsa87N,
+    /// ML-DSA-87 2592-byte verification key, basic derivation (`1AAX`).
+    #[strum(serialize = "1AAX")]
+    MlDsa87,
+    /// SLH-DSA-SHAKE-128s 48-byte seed `SK.seed‖SK.prf‖PK.seed` (`1AAZ`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAZ")]
+    SlhDsaShake128sSeed,
+    /// SLH-DSA-SHAKE-192s 72-byte seed `SK.seed‖SK.prf‖PK.seed` (`1AAd`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAd")]
+    SlhDsaShake192sSeed,
+    /// SLH-DSA-SHAKE-256s 96-byte seed `SK.seed‖SK.prf‖PK.seed` (`1AAh`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAh")]
+    SlhDsaShake256sSeed,
+    /// SLH-DSA-SHAKE-192s 48-byte verification key, non-transferable (`1AAm`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAm")]
+    SlhDsaShake192sN,
+    /// SLH-DSA-SHAKE-192s 48-byte verification key (`1AAn`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAn")]
+    SlhDsaShake192s,
+    /// SLH-DSA-SHAKE-192s 16224-byte signature (`1AAv`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "1AAv")]
+    SlhDsaShake192sSig,
     /// Testing only: fixed special values with non-empty raw, lead size 0 (`1__-`).
     #[strum(serialize = "1__-")]
     TBD0S,
     /// Testing only: fixed with lead size 0 (`1___`).
     #[strum(serialize = "1___")]
     TBD0,
+    /// ML-DSA-44 32-byte private key seed, lead size 1 (`2AAA`).
+    #[strum(serialize = "2AAA")]
+    MlDsa44Seed,
+    /// ML-DSA-44 2420-byte signature, lead size 1 (`2AAB`).
+    #[strum(serialize = "2AAB")]
+    MlDsa44Sig,
+    /// ML-DSA-65 32-byte private key seed, lead size 1 (`2AAC`).
+    #[strum(serialize = "2AAC")]
+    MlDsa65Seed,
+    /// ML-DSA-65 1952-byte verification key, non-transferable, lead size 1 (`2AAD`).
+    #[strum(serialize = "2AAD")]
+    MlDsa65N,
+    /// ML-DSA-65 1952-byte verification key, lead size 1 (`2AAE`).
+    #[strum(serialize = "2AAE")]
+    MlDsa65,
+    /// ML-DSA-87 32-byte private key seed, lead size 1 (`2AAF`).
+    #[strum(serialize = "2AAF")]
+    MlDsa87Seed,
+    /// SLH-DSA-SHAKE-128s 32-byte verification key, non-transferable, lead size 1 (`2AAI`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "2AAI")]
+    SlhDsaShake128sN,
+    /// SLH-DSA-SHAKE-128s 32-byte verification key, lead size 1 (`2AAJ`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "2AAJ")]
+    SlhDsaShake128s,
+    /// SLH-DSA-SHAKE-128s 7856-byte signature, lead size 1 (`2AAP`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "2AAP")]
+    SlhDsaShake128sSig,
+    /// SLH-DSA-SHAKE-256s 29792-byte signature, lead size 1 (`2AAR`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "2AAR")]
+    SlhDsaShake256sSig,
     /// Testing only: fixed special values with non-empty raw, lead size 1 (`2__-`).
     #[strum(serialize = "2__-")]
     TBD1S,
     /// Testing only: fixed with lead size 1 (`2___`).
     #[strum(serialize = "2___")]
     TBD1,
+    /// ML-DSA-44 1312-byte verification key, non-transferable, lead size 2 (`3AAA`).
+    #[strum(serialize = "3AAA")]
+    MlDsa44N,
+    /// ML-DSA-44 1312-byte verification key, lead size 2 (`3AAB`).
+    #[strum(serialize = "3AAB")]
+    MlDsa44,
+    /// ML-DSA-87 4627-byte signature, lead size 2 (`3AAC`).
+    #[strum(serialize = "3AAC")]
+    MlDsa87Sig,
+    /// SLH-DSA-SHAKE-256s 64-byte verification key, non-transferable, lead size 2 (`3AAF`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "3AAF")]
+    SlhDsaShake256sN,
+    /// SLH-DSA-SHAKE-256s 64-byte verification key, lead size 2 (`3AAG`, kswg-cesr-specification PR #191, provisional).
+    #[strum(serialize = "3AAG")]
+    SlhDsaShake256s,
     /// Testing only: fixed special values with non-empty raw, lead size 2 (`3__-`).
     #[strum(serialize = "3__-")]
     TBD2S,
@@ -633,6 +706,18 @@ impl MatterCode {
                 | Self::Ed448Sig
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MlDsa44N
+                | Self::MlDsa44
+                | Self::MlDsa65N
+                | Self::MlDsa65
+                | Self::MlDsa87N
+                | Self::MlDsa87
+                | Self::SlhDsaShake128sN
+                | Self::SlhDsaShake128s
+                | Self::SlhDsaShake192sN
+                | Self::SlhDsaShake192s
+                | Self::SlhDsaShake256sN
+                | Self::SlhDsaShake256s
         )
     }
 
@@ -643,7 +728,16 @@ impl MatterCode {
     pub const fn is_non_transferable(&self) -> bool {
         matches!(
             self,
-            Self::Ed25519N | Self::ECDSA256k1N | Self::Ed448N | Self::ECDSA256r1N
+            Self::Ed25519N
+                | Self::ECDSA256k1N
+                | Self::Ed448N
+                | Self::ECDSA256r1N
+                | Self::MlDsa44N
+                | Self::MlDsa65N
+                | Self::MlDsa87N
+                | Self::SlhDsaShake128sN
+                | Self::SlhDsaShake192sN
+                | Self::SlhDsaShake256sN
         )
     }
 
@@ -662,6 +756,18 @@ impl MatterCode {
                 | Self::Ed448
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MlDsa44N
+                | Self::MlDsa44
+                | Self::MlDsa65N
+                | Self::MlDsa65
+                | Self::MlDsa87N
+                | Self::MlDsa87
+                | Self::SlhDsaShake128sN
+                | Self::SlhDsaShake128s
+                | Self::SlhDsaShake192sN
+                | Self::SlhDsaShake192s
+                | Self::SlhDsaShake256sN
+                | Self::SlhDsaShake256s
         )
     }
 
@@ -669,7 +775,7 @@ impl MatterCode {
     #[must_use]
     #[allow(
         clippy::too_many_lines,
-        reason = "exhaustive lookup table over 110 CESR code variants"
+        reason = "exhaustive lookup table over 134 CESR code variants"
     )]
     pub const fn get_sizage(&self) -> Sizage {
         match self {
@@ -724,11 +830,34 @@ impl MatterCode {
             Self::Ed448Sig => Sizage::new(4, 0, 0, SizeType::Fixed(156), 0),
             Self::Tag4 => Sizage::new(4, 4, 0, SizeType::Fixed(8), 0),
             Self::DateTime => Sizage::new(4, 0, 0, SizeType::Fixed(36), 0),
-            Self::X25519CipherSalt => Sizage::new(4, 0, 0, SizeType::Fixed(100), 0),
+            Self::X25519CipherSalt | Self::SlhDsaShake192sSeed => {
+                Sizage::new(4, 0, 0, SizeType::Fixed(100), 0)
+            }
             Self::Null | Self::No | Self::Yes | Self::Escape | Self::Empty => {
                 Sizage::new(4, 0, 0, SizeType::Fixed(4), 0)
             }
             Self::Tag8 => Sizage::new(4, 8, 0, SizeType::Fixed(12), 0),
+            Self::MlDsa65Sig => Sizage::new(4, 0, 0, SizeType::Fixed(4416), 0),
+            Self::MlDsa87N | Self::MlDsa87 => Sizage::new(4, 0, 0, SizeType::Fixed(3460), 0),
+            Self::MlDsa44Seed
+            | Self::MlDsa65Seed
+            | Self::MlDsa87Seed
+            | Self::SlhDsaShake128sN
+            | Self::SlhDsaShake128s => Sizage::new(4, 0, 0, SizeType::Fixed(48), 1),
+            Self::MlDsa44Sig => Sizage::new(4, 0, 0, SizeType::Fixed(3232), 1),
+            Self::MlDsa65N | Self::MlDsa65 => Sizage::new(4, 0, 0, SizeType::Fixed(2608), 1),
+            Self::MlDsa44N | Self::MlDsa44 => Sizage::new(4, 0, 0, SizeType::Fixed(1756), 2),
+            Self::MlDsa87Sig => Sizage::new(4, 0, 0, SizeType::Fixed(6176), 2),
+            Self::SlhDsaShake256sSeed => Sizage::new(4, 0, 0, SizeType::Fixed(132), 0),
+            Self::SlhDsaShake128sSeed | Self::SlhDsaShake192sN | Self::SlhDsaShake192s => {
+                Sizage::new(4, 0, 0, SizeType::Fixed(68), 0)
+            }
+            Self::SlhDsaShake192sSig => Sizage::new(4, 0, 0, SizeType::Fixed(21636), 0),
+            Self::SlhDsaShake128sSig => Sizage::new(4, 0, 0, SizeType::Fixed(10480), 1),
+            Self::SlhDsaShake256sSig => Sizage::new(4, 0, 0, SizeType::Fixed(39728), 1),
+            Self::SlhDsaShake256sN | Self::SlhDsaShake256s => {
+                Sizage::new(4, 0, 0, SizeType::Fixed(92), 2)
+            }
             Self::TBD0S => Sizage::new(4, 2, 0, SizeType::Fixed(12), 0),
             Self::TBD0 => Sizage::new(4, 0, 0, SizeType::Fixed(8), 0),
             Self::TBD1S => Sizage::new(4, 2, 1, SizeType::Fixed(12), 1),
@@ -805,15 +934,15 @@ impl MatterCode {
     ///
     /// # Errors
     ///
-    /// Returns `ValidationError::InvalidSizingOperation` if the code is variable-size.
+    /// Returns `ValidationError::InvalidSizingOperation` if the code is
+    /// variable-size, or `ValidationError::InconsistentLayout` if its table row
+    /// does not conserve bits.
     pub fn raw_size(&self) -> Result<usize, ValidationError> {
-        let Sizage { hs, ss, fs, ls, .. } = self.get_sizage();
-        if let SizeType::Fixed(v) = fs {
-            let code_size = usize::from(hs) + usize::from(ss);
-            let raw_size = ((usize::from(v) - code_size) * 3 / 4) - usize::from(ls);
-            return Ok(raw_size);
-        }
-        Err(ValidationError::InvalidSizingOperation(self.to_string()))
+        self.get_sizage()
+            .fixed_layout()
+            .ok_or_else(|| ValidationError::InvalidSizingOperation(self.to_string()))?
+            .map(|layout| layout.raw_bytes())
+            .map_err(ValidationError::from)
     }
 
     /// Returns `true` if this code is a special fixed-size code with soft data.
@@ -1384,7 +1513,7 @@ mod tests {
         assert_eq!(sizage.ls(), expected_ls, "ls mismatch for {code:?}");
         match (sizage.fs(), &expected_fs) {
             (SizeType::Fixed(a), Some(b)) => {
-                assert_eq!(u16::from(*a), *b, "fs mismatch for {code:?}");
+                assert_eq!(*a, *b, "fs mismatch for {code:?}");
             }
             (SizeType::Small | SizeType::Large, None) => {}
             (SizeType::Fixed(_), None) | (SizeType::Small | SizeType::Large, Some(_)) => panic!(

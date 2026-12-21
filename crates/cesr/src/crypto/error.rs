@@ -5,8 +5,9 @@
 )]
 use alloc::{format, string::String, string::ToString};
 
-use crate::core::matter::code::VerKeyCode;
+use crate::core::matter::code::{DigestCode, VerKeyCode};
 use crate::core::matter::error::{MatterBuildError, ValidationError};
+use crate::crypto::algo::SignatureAlgorithm;
 
 /// Errors arising from signing or signature verification operations.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +43,41 @@ pub enum SignatureError {
         /// The actual signature code found on the signature primitive.
         actual: String,
     },
+    /// The raw public key has an unexpected length for its algorithm.
+    #[error("invalid public key bytes: expected {expected} bytes, got {actual}")]
+    InvalidPublicKeyLength {
+        /// Expected byte length.
+        expected: usize,
+        /// Actual byte length received.
+        actual: usize,
+    },
+    /// An ECDSA signature whose `s` exceeds half the group order. Its twin
+    /// `(r, n − s)` verifies the same message, so accepting both makes
+    /// signatures malleable; verification is strict and accepts low-S only.
+    #[error("ECDSA signature is not in low-S form")]
+    HighS,
+    /// The hint vector of an ML-DSA signature does not decode (FIPS 204
+    /// `HintBitUnpack` rejects it).
+    #[error("ML-DSA signature hint is malformed")]
+    MalformedHint,
+    /// The ML-DSA signer response `z` has an infinity norm of at least
+    /// `γ1 − β` (FIPS 204 Algorithm 8 step 13; RUSTSEC-2026-0077).
+    #[error("ML-DSA signer response exceeds its norm bound")]
+    ResponseNormExceeded,
+    /// An ML-DSA context string longer than 255 bytes.
+    #[error("ML-DSA context string exceeds 255 bytes")]
+    ContextTooLong,
+    /// ML-DSA signing exhausted its bounded rejection-sampling attempts.
+    #[error("ML-DSA signing exhausted its rejection-sampling attempts")]
+    RejectionSamplingExhausted,
+    /// SLH-DSA signing failed (its randomness source failed).
+    #[error("SLH-DSA signing failed: {0}")]
+    SlhDsaSigningFailed(&'static str),
+    /// OS randomness was unavailable for a hedged signature.
+    /// Display-only payload: `rand_core::Error` implements the `Error` trait
+    /// only under `std`, so it cannot be a `#[source]` in `no_std` builds.
+    #[error("signing randomness unavailable: {0}")]
+    Randomness(rand_core::Error),
 }
 
 /// Errors arising from key generation or construction from a seed.
@@ -119,6 +155,57 @@ pub enum VerificationError {
         /// CESR verifying-key code that cannot be verified here.
         verkey: VerKeyCode,
     },
+}
+
+/// Raw bytes whose length does not match the type that must hold them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("expected exactly {expected} bytes, got {actual}")]
+pub struct ByteLengthError {
+    /// Length the type requires.
+    pub expected: usize,
+    /// Length received.
+    pub actual: usize,
+}
+
+/// Raw digest bytes whose length does not match their digest algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{code:?} digest must be {expected} bytes, got {actual}")]
+pub struct DigestLengthError {
+    /// Digest algorithm the bytes were offered as.
+    pub code: DigestCode,
+    /// Length the algorithm produces.
+    pub expected: usize,
+    /// Length received.
+    pub actual: usize,
+}
+
+/// Raw key or signature bytes offered for an algorithm with another length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{algorithm:?} material must be {expected} bytes, got {actual}")]
+pub struct MaterialLengthError {
+    /// Algorithm the bytes were offered as.
+    pub algorithm: SignatureAlgorithm,
+    /// Length the algorithm requires.
+    pub expected: usize,
+    /// Length received.
+    pub actual: usize,
+}
+
+/// Failure verifying a [`SignaturePrimitive`](crate::crypto::SignaturePrimitive)
+/// against a [`VerifyingKeyMaterial`](crate::crypto::VerifyingKeyMaterial).
+#[derive(Debug, thiserror::Error)]
+pub enum MaterialVerifyError {
+    /// The key and the signature belong to different algorithms.
+    #[error("{signature:?} signature cannot be verified with a {key:?} key")]
+    AlgorithmMismatch {
+        /// Algorithm of the verifying key.
+        key: SignatureAlgorithm,
+        /// Algorithm of the signature.
+        signature: SignatureAlgorithm,
+    },
+    /// The cryptographic check failed or the key bytes were malformed.
+    #[error(transparent)]
+    Signature(#[from] SignatureError),
 }
 
 /// Failure verifying an indexed signature against a key list: either the signature's

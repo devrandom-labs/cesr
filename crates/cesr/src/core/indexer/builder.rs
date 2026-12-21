@@ -4,15 +4,12 @@ use alloc::borrow::Cow;
     unused_imports,
     reason = "alloc prelude items; subset used per cfg/feature combination"
 )]
-use alloc::{borrow::ToOwned, format, vec, vec::Vec};
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 use core::num::NonZeroUsize;
-
-use base64::{Engine, engine::general_purpose as b64};
 
 use super::code::{IndexMode, IndexedSigCode, hardage};
 use super::error::{IndexerParseError, IndexerValidationError};
 use super::indexer::Indexer;
-use super::xizage::XizageSize;
 use crate::b64::{decode_int, encode_binary};
 
 // ── Type states ────────────────────────────────────────────────────────
@@ -73,10 +70,6 @@ impl IndexerBuilder<IStart> {
     ///
     /// Returns [`IndexerParseError`] if the stream is empty, too short, contains
     /// invalid Base64, or has an unrecognized code.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "sequential parsing steps that are clearer together"
-    )]
     pub fn from_qb64(self, stream: &[u8]) -> Result<(Indexer<'static>, usize), IndexerParseError> {
         let &first_byte = stream.first().ok_or(IndexerParseError::EmptyStream)?;
 
@@ -84,91 +77,20 @@ impl IndexerBuilder<IStart> {
         let hard_size = hardage(first_char)
             .ok_or_else(|| IndexerParseError::UnknownCode(format!("{first_char}")))?;
 
-        if stream.len() < hard_size {
-            return Err(IndexerParseError::StreamTooShort {
-                need: hard_size,
-                got: stream.len(),
-            });
-        }
-
-        let hard = core::str::from_utf8(&stream[..hard_size])
+        let hard = core::str::from_utf8(take(stream, hard_size)?)
             .map_err(|_| IndexerParseError::InvalidBase64)?;
         let code = IndexedSigCode::from_hard(hard).map_err(IndexerParseError::from)?;
 
-        let xizage = code.get_xizage();
-        let hs = usize::from(xizage.hs);
-        let ss = usize::from(xizage.ss);
-        let os = usize::from(xizage.os);
-        let ls = usize::from(xizage.ls);
-        let cs = hs + ss;
-        let ms = ss - os;
+        let layout = code.layout();
+        let full = take(stream, layout.qb64_chars())?;
+        let (code_text, body) = full.split_at(layout.code_chars());
+        let (index, ondex) = parse_indices(code, code_text)?;
+        let raw = layout.decode_qb64_body(body)?;
 
-        if stream.len() < cs {
-            return Err(IndexerParseError::StreamTooShort {
-                need: cs,
-                got: stream.len(),
-            });
-        }
-
-        let index_str = core::str::from_utf8(&stream[hs..hs + ms])
-            .map_err(|_| IndexerParseError::InvalidBase64)?;
-        let index: u32 = decode_int(index_str).map_err(IndexerParseError::from)?;
-
-        let ondex = match code.mode() {
-            IndexMode::CurrentOnly => {
-                if os > 0 {
-                    let ondex_str = core::str::from_utf8(&stream[hs + ms..hs + ms + os])
-                        .map_err(|_| IndexerParseError::InvalidBase64)?;
-                    let ondex_val: u32 = decode_int(ondex_str).map_err(IndexerParseError::from)?;
-                    if ondex_val != 0 {
-                        return Err(IndexerParseError::OndexNotZeroForCurrentOnly(ondex_val));
-                    }
-                }
-                None
-            }
-            IndexMode::Both => {
-                if os > 0 {
-                    let ondex_str = core::str::from_utf8(&stream[hs + ms..hs + ms + os])
-                        .map_err(|_| IndexerParseError::InvalidBase64)?;
-                    let ondex_val: u32 = decode_int(ondex_str).map_err(IndexerParseError::from)?;
-                    Some(ondex_val)
-                } else {
-                    Some(index)
-                }
-            }
-        };
-
-        let fs = match xizage.fs {
-            XizageSize::Fixed(n) => usize::from(n),
-            XizageSize::Variable => {
-                #[allow(
-                    clippy::as_conversions,
-                    reason = "u32 to usize is a safe widening cast"
-                )]
-                let idx = index as usize;
-                compute_full_size(idx, cs)?
-            }
-        };
-
-        if stream.len() < fs {
-            return Err(IndexerParseError::StreamTooShort {
-                need: fs,
-                got: stream.len(),
-            });
-        }
-
-        let ps = cs % 4;
-        let payload = &stream[cs..fs];
-        let mut temp = Vec::with_capacity(ps + payload.len());
-        temp.extend(core::iter::repeat_n(b'A', ps));
-        temp.extend_from_slice(payload);
-        let decoded = b64::URL_SAFE_NO_PAD
-            .decode(&temp)
-            .map_err(|_| IndexerParseError::InvalidBase64)?;
-        let skip = if ps != 0 { ps } else { ls };
-        let raw = decoded[skip..].to_vec();
-
-        Ok((Indexer::new(code, index, ondex, Cow::Owned(raw)), fs))
+        Ok((
+            Indexer::new(code, index, ondex, Cow::Owned(raw)),
+            layout.qb64_chars(),
+        ))
     }
 
     /// Parse an [`Indexer`] from a qualified binary (qb2) stream.
@@ -183,8 +105,7 @@ impl IndexerBuilder<IStart> {
     pub fn from_qb2(self, stream: &[u8]) -> Result<(Indexer<'static>, usize), IndexerParseError> {
         let &first_byte = stream.first().ok_or(IndexerParseError::EmptyStream)?;
 
-        let first_sextet = first_byte >> 2;
-        let hs: usize = match first_sextet {
+        let hs: usize = match first_byte >> 2 {
             0..=51 => 1,
             52..=56 => 2,
             _ => {
@@ -193,78 +114,74 @@ impl IndexerBuilder<IStart> {
                 )));
             }
         };
+        let hard = binary_code_text(stream, hs)?;
+        let code = IndexedSigCode::from_hard(&hard[..hs]).map_err(IndexerParseError::from)?;
 
-        let bhs = (hs * 3).div_ceil(4);
-        if stream.len() < bhs {
-            return Err(IndexerParseError::StreamTooShort {
-                need: bhs,
-                got: stream.len(),
-            });
-        }
+        let layout = code.layout();
+        let code_text = binary_code_text(stream, layout.code_chars())?;
+        let (index, ondex) = parse_indices(code, code_text.as_bytes())?;
+        let full = take(stream, layout.qb2_bytes())?;
+        let raw = layout.qb2_raw(full)?;
 
-        let char_len = NonZeroUsize::new(hs)
-            .ok_or_else(|| IndexerParseError::UnknownCode("zero hard size".to_owned()))?;
-        let hard_b64 = encode_binary(&stream[..bhs], char_len).map_err(IndexerParseError::from)?;
-        let hard = &hard_b64[..hs];
-        let code = IndexedSigCode::from_hard(hard).map_err(IndexerParseError::from)?;
-
-        let xizage = code.get_xizage();
-        let ss = usize::from(xizage.ss);
-        let cs = hs + ss;
-
-        let bcs = (cs * 3).div_ceil(4);
-        if stream.len() < bcs {
-            return Err(IndexerParseError::StreamTooShort {
-                need: bcs,
-                got: stream.len(),
-            });
-        }
-
-        let cs_nz = NonZeroUsize::new(cs)
-            .ok_or_else(|| IndexerParseError::UnknownCode("zero code size".to_owned()))?;
-        let both_b64 = encode_binary(&stream[..bcs], cs_nz).map_err(IndexerParseError::from)?;
-
-        let soft = &both_b64[hs..cs];
-        let os = usize::from(xizage.os);
-        let ms = ss - os;
-
-        let index: u32 = decode_int(&soft[..ms]).map_err(IndexerParseError::from)?;
-
-        let fs: usize = match xizage.fs {
-            XizageSize::Fixed(n) => usize::from(n),
-            XizageSize::Variable => {
-                #[allow(
-                    clippy::as_conversions,
-                    reason = "u32 to usize is a safe widening cast"
-                )]
-                let idx = index as usize;
-                compute_full_size(idx, cs)?
-            }
-        };
-
-        let bfs = fs * 3 / 4;
-        if stream.len() < bfs {
-            return Err(IndexerParseError::StreamTooShort {
-                need: bfs,
-                got: stream.len(),
-            });
-        }
-
-        let qb64 = b64::URL_SAFE_NO_PAD.encode(&stream[..bfs]);
-        let (indexer, _) = Self::new().from_qb64(qb64.as_bytes())?;
-
-        Ok((indexer, bfs))
+        Ok((
+            Indexer::new(code, index, ondex, Cow::Owned(raw.to_vec())),
+            layout.qb2_bytes(),
+        ))
     }
 }
 
-/// Checked full char size `fs = index * 4 + cs`. `index` is attacker-controlled,
-/// so the arithmetic is checked (mirrors matter's `compute_full_size`).
-#[inline]
-fn compute_full_size(index: usize, cs: usize) -> Result<usize, IndexerParseError> {
-    index
-        .checked_mul(4)
-        .and_then(|quad| quad.checked_add(cs))
-        .ok_or(IndexerParseError::SizeOverflow)
+/// The first `chars` Base64 characters of a qb2 stream, decoded from the
+/// `⌈6·chars / 8⌉` bytes that hold them.
+fn binary_code_text(stream: &[u8], chars: usize) -> Result<String, IndexerParseError> {
+    let char_len = NonZeroUsize::new(chars)
+        .ok_or_else(|| IndexerParseError::UnknownCode("zero code size".to_owned()))?;
+    let bytes = chars
+        .checked_mul(3)
+        .map(|bits| bits.div_ceil(4))
+        .ok_or(IndexerParseError::SizeOverflow)?;
+    encode_binary(take(stream, bytes)?, char_len).map_err(IndexerParseError::from)
+}
+
+/// The first `len` items of `stream`, or how many more it needs.
+fn take(stream: &[u8], len: usize) -> Result<&[u8], IndexerParseError> {
+    split(stream, len).map(|(head, _)| head)
+}
+
+/// `bytes` split after `at`, or how many more it needs.
+fn split(bytes: &[u8], at: usize) -> Result<(&[u8], &[u8]), IndexerParseError> {
+    let got = bytes.len();
+    bytes
+        .split_at_checked(at)
+        .ok_or(IndexerParseError::StreamTooShort { need: at, got })
+}
+
+/// Decodes the index and ondex from the `hs + ss` code characters of `code`.
+fn parse_indices(
+    code: IndexedSigCode,
+    code_text: &[u8],
+) -> Result<(u32, Option<u32>), IndexerParseError> {
+    let xizage = code.get_xizage();
+    let (_, soft) = split(code_text, xizage.hs())?;
+    let main_chars = xizage
+        .ss()
+        .checked_sub(xizage.os())
+        .ok_or(IndexerParseError::SizeOverflow)?;
+    let (main, other) = split(soft, main_chars)?;
+    let decode = |chars: &[u8]| -> Result<u32, IndexerParseError> {
+        let text = core::str::from_utf8(chars).map_err(|_| IndexerParseError::InvalidBase64)?;
+        decode_int(text).map_err(IndexerParseError::from)
+    };
+    let index = decode(main)?;
+    let ondex = match (code.mode(), other.is_empty()) {
+        (IndexMode::CurrentOnly, true) => None,
+        (IndexMode::CurrentOnly, false) => match decode(other)? {
+            0 => None,
+            nonzero => return Err(IndexerParseError::OndexNotZeroForCurrentOnly(nonzero)),
+        },
+        (IndexMode::Both, true) => Some(index),
+        (IndexMode::Both, false) => Some(decode(other)?),
+    };
+    Ok((index, ondex))
 }
 
 impl IndexedSigCode {
@@ -285,35 +202,10 @@ impl IndexedSigCode {
         }
         let hard = core::str::from_utf8(&stream[..hard_size])
             .map_err(|_| IndexerParseError::InvalidBase64)?;
-        Self::from_hard(hard)
+        Ok(Self::from_hard(hard)
             .map_err(IndexerParseError::from)?
-            .frame_size_of(stream)
-    }
-
-    /// `frame_size` for an already-known code — shared with `from_qb64` so there
-    /// is exactly one size implementation.
-    pub(crate) fn frame_size_of(self, stream: &[u8]) -> Result<usize, IndexerParseError> {
-        let xizage = self.get_xizage();
-        let hs = usize::from(xizage.hs);
-        let ss = usize::from(xizage.ss);
-        let os = usize::from(xizage.os);
-        let cs = hs + ss;
-        let ms = ss - os;
-        match xizage.fs {
-            XizageSize::Fixed(n) => Ok(usize::from(n)),
-            XizageSize::Variable => {
-                if stream.len() < cs {
-                    return Err(IndexerParseError::StreamTooShort {
-                        need: cs,
-                        got: stream.len(),
-                    });
-                }
-                let index_str = core::str::from_utf8(&stream[hs..hs + ms])
-                    .map_err(|_| IndexerParseError::InvalidBase64)?;
-                let index: usize = decode_int(index_str).map_err(IndexerParseError::from)?;
-                compute_full_size(index, cs)
-            }
-        }
+            .layout()
+            .qb64_chars())
     }
 }
 
@@ -720,18 +612,6 @@ mod tests {
                 "code {code:?} should have ondex=None"
             );
         }
-    }
-
-    // ── compute_full_size overflow probe ──────────────────────────────
-
-    #[test]
-    fn indexer_compute_full_size_rejects_overflow() {
-        // `index` is decoded from the attacker-controlled soft field; the
-        // arithmetic `index * 4 + cs` is checked, so overflow must be a typed
-        // Err, never a panic (debug) or a silently-wrapped (truncated) frame.
-        assert_eq!(compute_full_size(1, 4).unwrap(), 8);
-        assert!(compute_full_size(usize::MAX / 4, 4).is_err());
-        assert!(compute_full_size(usize::MAX, 0).is_err());
     }
 
     // ── frame_size tests ──────────────────────────────────────────────

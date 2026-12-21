@@ -28,6 +28,30 @@ pub enum VerKeyCode {
     ECDSA256r1,
     /// secp256r1 / P-256 (ECDSA) non-transferable compressed public key.
     ECDSA256r1N,
+    /// ML-DSA-44 transferable public key (FIPS 204, 1312 bytes).
+    MlDsa44,
+    /// ML-DSA-44 non-transferable public key (FIPS 204, 1312 bytes).
+    MlDsa44N,
+    /// ML-DSA-65 transferable public key (FIPS 204, 1952 bytes).
+    MlDsa65,
+    /// ML-DSA-65 non-transferable public key (FIPS 204, 1952 bytes).
+    MlDsa65N,
+    /// ML-DSA-87 transferable public key (FIPS 204, 2592 bytes).
+    MlDsa87,
+    /// ML-DSA-87 non-transferable public key (FIPS 204, 2592 bytes).
+    MlDsa87N,
+    /// SLH-DSA-SHAKE-128s transferable public key (FIPS 205, 32 bytes).
+    SlhDsaShake128s,
+    /// SLH-DSA-SHAKE-128s non-transferable public key (FIPS 205, 32 bytes).
+    SlhDsaShake128sN,
+    /// SLH-DSA-SHAKE-192s transferable public key (FIPS 205, 48 bytes).
+    SlhDsaShake192s,
+    /// SLH-DSA-SHAKE-192s non-transferable public key (FIPS 205, 48 bytes).
+    SlhDsaShake192sN,
+    /// SLH-DSA-SHAKE-256s transferable public key (FIPS 205, 64 bytes).
+    SlhDsaShake256s,
+    /// SLH-DSA-SHAKE-256s non-transferable public key (FIPS 205, 64 bytes).
+    SlhDsaShake256sN,
 }
 
 impl VerKeyCode {
@@ -36,7 +60,16 @@ impl VerKeyCode {
     pub const fn is_transferable(&self) -> bool {
         matches!(
             self,
-            Self::Ed25519 | Self::ECDSA256k1 | Self::Ed448 | Self::ECDSA256r1
+            Self::Ed25519
+                | Self::ECDSA256k1
+                | Self::Ed448
+                | Self::ECDSA256r1
+                | Self::MlDsa44
+                | Self::MlDsa65
+                | Self::MlDsa87
+                | Self::SlhDsaShake128s
+                | Self::SlhDsaShake192s
+                | Self::SlhDsaShake256s
         )
     }
 
@@ -60,6 +93,18 @@ impl CesrCode for VerKeyCode {
             Self::Ed448N => MatterCode::Ed448N,
             Self::ECDSA256r1 => MatterCode::ECDSA256r1,
             Self::ECDSA256r1N => MatterCode::ECDSA256r1N,
+            Self::MlDsa44 => MatterCode::MlDsa44,
+            Self::MlDsa44N => MatterCode::MlDsa44N,
+            Self::MlDsa65 => MatterCode::MlDsa65,
+            Self::MlDsa65N => MatterCode::MlDsa65N,
+            Self::MlDsa87 => MatterCode::MlDsa87,
+            Self::MlDsa87N => MatterCode::MlDsa87N,
+            Self::SlhDsaShake128s => MatterCode::SlhDsaShake128s,
+            Self::SlhDsaShake128sN => MatterCode::SlhDsaShake128sN,
+            Self::SlhDsaShake192s => MatterCode::SlhDsaShake192s,
+            Self::SlhDsaShake192sN => MatterCode::SlhDsaShake192sN,
+            Self::SlhDsaShake256s => MatterCode::SlhDsaShake256s,
+            Self::SlhDsaShake256sN => MatterCode::SlhDsaShake256sN,
         }
     }
 
@@ -73,6 +118,18 @@ impl CesrCode for VerKeyCode {
             Self::Ed448N => "1AAC",
             Self::ECDSA256r1 => "1AAJ",
             Self::ECDSA256r1N => "1AAI",
+            Self::MlDsa44 => "3AAB",
+            Self::MlDsa44N => "3AAA",
+            Self::MlDsa65 => "2AAE",
+            Self::MlDsa65N => "2AAD",
+            Self::MlDsa87 => "1AAX",
+            Self::MlDsa87N => "1AAW",
+            Self::SlhDsaShake128s => "2AAJ",
+            Self::SlhDsaShake128sN => "2AAI",
+            Self::SlhDsaShake192s => "1AAn",
+            Self::SlhDsaShake192sN => "1AAm",
+            Self::SlhDsaShake256s => "3AAG",
+            Self::SlhDsaShake256sN => "3AAF",
         }
     }
 }
@@ -90,6 +147,18 @@ impl TryFrom<MatterCode> for VerKeyCode {
             MatterCode::Ed448N => Ok(Self::Ed448N),
             MatterCode::ECDSA256r1 => Ok(Self::ECDSA256r1),
             MatterCode::ECDSA256r1N => Ok(Self::ECDSA256r1N),
+            MatterCode::MlDsa44 => Ok(Self::MlDsa44),
+            MatterCode::MlDsa44N => Ok(Self::MlDsa44N),
+            MatterCode::MlDsa65 => Ok(Self::MlDsa65),
+            MatterCode::MlDsa65N => Ok(Self::MlDsa65N),
+            MatterCode::MlDsa87 => Ok(Self::MlDsa87),
+            MatterCode::MlDsa87N => Ok(Self::MlDsa87N),
+            MatterCode::SlhDsaShake128s => Ok(Self::SlhDsaShake128s),
+            MatterCode::SlhDsaShake128sN => Ok(Self::SlhDsaShake128sN),
+            MatterCode::SlhDsaShake192s => Ok(Self::SlhDsaShake192s),
+            MatterCode::SlhDsaShake192sN => Ok(Self::SlhDsaShake192sN),
+            MatterCode::SlhDsaShake256s => Ok(Self::SlhDsaShake256s),
+            MatterCode::SlhDsaShake256sN => Ok(Self::SlhDsaShake256sN),
             _ => Err(ValidationError::UnknownMatterCode(code.to_string())),
         }
     }
@@ -117,6 +186,18 @@ mod tests {
             (VerKeyCode::Ed448N, MatterCode::Ed448N),
             (VerKeyCode::ECDSA256r1, MatterCode::ECDSA256r1),
             (VerKeyCode::ECDSA256r1N, MatterCode::ECDSA256r1N),
+            (VerKeyCode::MlDsa44, MatterCode::MlDsa44),
+            (VerKeyCode::MlDsa44N, MatterCode::MlDsa44N),
+            (VerKeyCode::MlDsa65, MatterCode::MlDsa65),
+            (VerKeyCode::MlDsa65N, MatterCode::MlDsa65N),
+            (VerKeyCode::MlDsa87, MatterCode::MlDsa87),
+            (VerKeyCode::MlDsa87N, MatterCode::MlDsa87N),
+            (VerKeyCode::SlhDsaShake128s, MatterCode::SlhDsaShake128s),
+            (VerKeyCode::SlhDsaShake128sN, MatterCode::SlhDsaShake128sN),
+            (VerKeyCode::SlhDsaShake192s, MatterCode::SlhDsaShake192s),
+            (VerKeyCode::SlhDsaShake192sN, MatterCode::SlhDsaShake192sN),
+            (VerKeyCode::SlhDsaShake256s, MatterCode::SlhDsaShake256s),
+            (VerKeyCode::SlhDsaShake256sN, MatterCode::SlhDsaShake256sN),
         ];
         for (vk, mc) in codes {
             assert_eq!(vk.to_matter_code(), mc);
@@ -139,6 +220,19 @@ mod tests {
         assert!(!VerKeyCode::Ed25519.is_non_transferable());
         assert!(!VerKeyCode::Ed25519N.is_transferable());
         assert!(VerKeyCode::Ed25519N.is_non_transferable());
+        for (transferable, non_transferable) in [
+            (VerKeyCode::MlDsa44, VerKeyCode::MlDsa44N),
+            (VerKeyCode::MlDsa65, VerKeyCode::MlDsa65N),
+            (VerKeyCode::MlDsa87, VerKeyCode::MlDsa87N),
+            (VerKeyCode::SlhDsaShake128s, VerKeyCode::SlhDsaShake128sN),
+            (VerKeyCode::SlhDsaShake192s, VerKeyCode::SlhDsaShake192sN),
+            (VerKeyCode::SlhDsaShake256s, VerKeyCode::SlhDsaShake256sN),
+        ] {
+            assert!(transferable.is_transferable());
+            assert!(non_transferable.is_non_transferable());
+            assert!(!transferable.to_matter_code().is_non_transferable());
+            assert!(non_transferable.to_matter_code().is_non_transferable());
+        }
     }
 
     #[test]

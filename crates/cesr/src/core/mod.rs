@@ -11,6 +11,8 @@ use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec, vec:
 pub mod counter;
 /// Indexed signature primitives, codes, and builders.
 pub mod indexer;
+/// Bit-exact primitive layouts (`Layout`) shared by the Matter and indexer tables.
+pub mod layout;
 /// CESR/KERI version knowledge: `CesrVersion`, protocol/kind code tables,
 /// and V1/V2 version strings.
 pub mod version;
