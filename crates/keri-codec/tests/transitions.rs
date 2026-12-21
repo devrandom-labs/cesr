@@ -28,6 +28,7 @@ use keri::{
     DelegationError, Disposition, EvidenceKind, KeyState, Rejection, Signed, StructuralError,
     WitnessSetError,
 };
+use keri_events::{InceptionFields, RotationFields};
 
 // ── Happy-path chains and establishment acceptance ──────────────────────────
 
@@ -265,20 +266,20 @@ fn duplicate_witness_wire_cannot_count_one_witness_twice() -> Fallible<()> {
     let (key, next, witness) = (Key::new()?, Key::new()?, Key::witness()?);
     let template = genesis(&key, &next)?;
     let duplicate = prefix_of(&witness);
-    let event = InceptionEvent::new_unchecked(
-        template.prefix,
-        Number::new(0),
-        template.said,
-        vec![key.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![commit(&next.verfer)?],
-        SigningThreshold::Simple(1),
-        vec![duplicate.clone(), duplicate],
-        Toad::exact(2, 2)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let event = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: template.prefix,
+        sn: Number::new(0),
+        said: template.said,
+        keys: vec![key.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![commit(&next.verfer)?],
+        next_threshold: SigningThreshold::Simple(1),
+        witnesses: vec![duplicate.clone(), duplicate],
+        witness_threshold: Toad::exact(2, 2)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let serialized = event.serialize()?;
     let controller = key.sign(serialized.as_bytes(), 0)?;
     let first_receipt = witness.sign(serialized.as_bytes(), 0)?;
@@ -329,20 +330,20 @@ fn transferable_witness_is_rejected_by_builder_wire_and_fold() -> Fallible<()> {
     ));
 
     let template = genesis(&controller, &next)?;
-    let malformed = InceptionEvent::new_unchecked(
-        template.prefix,
-        Number::new(0),
-        template.said,
-        vec![controller.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![commit(&next.verfer)?],
-        SigningThreshold::Simple(1),
-        vec![witness],
-        Toad::exact(1, 1)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let malformed = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: template.prefix,
+        sn: Number::new(0),
+        said: template.said,
+        keys: vec![controller.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![commit(&next.verfer)?],
+        next_threshold: SigningThreshold::Simple(1),
+        witnesses: vec![witness],
+        witness_threshold: Toad::exact(1, 1)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let serialized = malformed.serialize()?;
     let controller_sig = controller.sign(serialized.as_bytes(), 0)?;
     let witness_sig = transferable.sign(serialized.as_bytes(), 0)?;
@@ -1062,21 +1063,21 @@ fn rotation_zero_toad_with_a_witness_is_terminal() -> Fallible<()> {
     let KeriEvent::Rotation(body) = &valid.parsed else {
         return Err("rotation fixture parsed as another event".into());
     };
-    let malformed = RotationEvent::new_unchecked(
-        body.prefix().clone(),
-        body.sn(),
-        body.said().clone(),
-        body.prior_event_said().clone(),
-        body.keys().to_vec(),
-        body.threshold().clone(),
-        body.next_keys().to_vec(),
-        body.next_threshold().clone(),
-        body.witness_additions().to_vec(),
-        body.witness_removals().to_vec(),
-        Toad::from_wire(0),
-        body.anchors().to_vec(),
-        body.threshold_form(),
-    );
+    let malformed = RotationEvent::new_unchecked(RotationFields {
+        prefix: body.prefix().clone(),
+        sn: body.sn(),
+        said: body.said().clone(),
+        prior_event_said: body.prior_event_said().clone(),
+        keys: body.keys().to_vec(),
+        threshold: body.threshold().clone(),
+        next_keys: body.next_keys().to_vec(),
+        next_threshold: body.next_threshold().clone(),
+        witness_additions: body.witness_additions().to_vec(),
+        witness_removals: body.witness_removals().to_vec(),
+        witness_threshold: Toad::from_wire(0),
+        anchors: body.anchors().to_vec(),
+        threshold_form: body.threshold_form(),
+    });
     let serialized = malformed.serialize()?;
     let signature = k1.sign(serialized.as_bytes(), 0)?;
     let mut wire = serialized.as_bytes().to_vec();

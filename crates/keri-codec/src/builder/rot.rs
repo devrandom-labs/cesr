@@ -12,7 +12,7 @@ use cesr::core::primitives::Number;
 use keri_events::SigningThreshold;
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
 use keri_events::threshold_form::ThresholdForm;
-use keri_events::{DelegatedRotationEvent, Identifier, RotationEvent, Seal};
+use keri_events::{DelegatedRotationEvent, Identifier, RotationEvent, RotationFields, Seal};
 
 use super::establishment::KeyConfiguration;
 use super::sealed::Sealed;
@@ -102,10 +102,9 @@ impl RotationKind for Delegated {
     const LABEL: &'static str = "delegated rotation";
 
     fn seal(rotation: RotationEvent<'static>) -> Result<SerializedEvent, CodecError> {
-        if !matches!(rotation.prefix(), Identifier::SelfAddressing(_)) {
-            return Err(BuilderError::DelegatedPrefixNotDigestive.into());
-        }
-        DelegatedRotationEvent::new_unchecked(rotation).serialize()
+        DelegatedRotationEvent::new(rotation)
+            .map_err(BuilderError::from)?
+            .serialize()
     }
 }
 
@@ -354,21 +353,22 @@ impl<K: RotationKind> RotationChain<Ready, K> {
         let authority = key_configuration.validate()?;
         let witnesses = witness_rotation.validate()?;
 
-        let rotation = RotationEvent::new_unchecked(
+        let rotation = RotationEvent::new(RotationFields {
             prefix,
-            Number::new(sn),
-            Said::from_matter(dummy_saider(said_code)?),
+            sn: Number::new(sn),
+            said: Said::from_matter(dummy_saider(said_code)?),
             prior_event_said,
-            authority.keys,
-            authority.threshold,
-            authority.next_keys,
-            authority.next_threshold,
-            witnesses.additions,
-            witnesses.removals,
-            witnesses.threshold,
+            keys: authority.keys,
+            threshold: authority.threshold,
+            next_keys: authority.next_keys,
+            next_threshold: authority.next_threshold,
+            witness_additions: witnesses.additions,
+            witness_removals: witnesses.removals,
+            witness_threshold: witnesses.threshold,
             anchors,
-            authority.threshold_form,
-        );
+            threshold_form: authority.threshold_form,
+        })
+        .map_err(BuilderError::from)?;
 
         K::seal(rotation)
     }

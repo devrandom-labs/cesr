@@ -9,9 +9,11 @@
 //! divergence ledger.
 //!
 //! Like the KEL events, these types are pure data: the `v` version string
-//! and all serialization/digest concerns belong to the codec, and every
-//! all-field constructors are explicitly named `new_unchecked`; wire decoding
-//! and the registry fold establish the corresponding checked contracts.
+//! and all serialization/digest concerns belong to the codec. Each type's
+//! `new` enforces the structural laws that need no registry state; the SAID
+//! is verified by `keri-codec` and the state-relative laws by the `keri-rs`
+//! registry fold. Unchecked all-field constructors (`new_unchecked`) exist
+//! only behind the `test-utils` feature.
 //!
 //! Reuse doctrine: the anchor of a backed issue/revoke (`ra`) is the
 //! existing [`Seal::Event`] shape held as a required struct field — the
@@ -22,13 +24,52 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use cesr::core::primitives::{Noncer, Number};
+use thiserror::Error;
 
 use crate::config::ConfigTrait;
 use crate::identifier::Identifier;
+use crate::member_set::{MemberSet, MemberSetError};
 use crate::message_type::MessageType;
 use crate::primitive::{BasicPrefix, Said};
 use crate::seal::Seal;
-use crate::toad::Toad;
+use crate::toad::{Toad, ToadError};
+
+/// Structural laws of a registry inception (`vcp`) that need no registry
+/// state.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RegistryInceptionError {
+    /// The backer list repeats an identifier.
+    #[error(transparent)]
+    Backers(#[from] MemberSetError),
+    /// The backer threshold is out of range for the backer list.
+    #[error(transparent)]
+    BackerThreshold(#[from] ToadError),
+}
+
+/// A backed TEL event (`bis`, `brv`) whose `ra` anchor is not the
+/// event-seal shape `{i,s,d}` — the only form keripy's `SealEvent` anchor
+/// takes (`vdr/eventing.py` `backerIssue`/`backerRevoke`).
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("backed TEL event anchor must be an event seal {{i,s,d}}")]
+pub struct BackedAnchorError;
+
+/// The constituent fields of a [`RegistryInception`], named so its checked
+/// constructor takes one value instead of positional arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryInceptionFields<'a> {
+    /// The vcp SAID (`d`), which is also the registry identifier.
+    pub said: Said<'a>,
+    /// The identifier anchoring the registry (`ii`).
+    pub issuer: Identifier<'a>,
+    /// Configuration traits (`c`).
+    pub config: Vec<ConfigTrait>,
+    /// Backer threshold (`bt`).
+    pub backer_threshold: Toad,
+    /// Backers (`b`).
+    pub backers: Vec<BasicPrefix<'a>>,
+    /// Registry nonce (`n`).
+    pub nonce: Noncer<'a>,
+}
 
 /// Registry inception (`vcp`) — establishes a TEL (keripy `incept`,
 /// `vdr/eventing.py:51-126`).
@@ -61,20 +102,41 @@ impl<'a> RegistryInception<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Vcp;
 
-    /// Assembles a registry inception without checking its SAID or issuer anchor.
+    /// Creates a registry inception, enforcing its structural laws: the
+    /// backers are distinct ([`MemberSet::check_members`]) and the backer
+    /// threshold is in range for them ([`Toad::exact`]).
+    ///
+    /// Stored as given: the `said` (verified over the serialized body by
+    /// `keri-codec`) and the issuer anchor and `NB` configuration rule
+    /// (judged by the `keri-rs` registry fold).
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`RegistryInceptionError`] variant naming the first
+    /// violated law.
+    pub fn new(fields: RegistryInceptionFields<'a>) -> Result<Self, RegistryInceptionError> {
+        MemberSet::check_members(&fields.backers, "backers")?;
+        Toad::exact(fields.backer_threshold.value(), fields.backers.len())?;
+        Ok(Self::assemble(fields))
+    }
+
+    /// Assembles a registry inception WITHOUT any check — test-only, for
+    /// forging events that violate the laws [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "constructor mirrors the full field set"
-    )]
-    pub const fn new_unchecked(
-        said: Said<'a>,
-        issuer: Identifier<'a>,
-        config: Vec<ConfigTrait>,
-        backer_threshold: Toad,
-        backers: Vec<BasicPrefix<'a>>,
-        nonce: Noncer<'a>,
-    ) -> Self {
+    pub fn new_unchecked(fields: RegistryInceptionFields<'a>) -> Self {
+        Self::assemble(fields)
+    }
+
+    fn assemble(fields: RegistryInceptionFields<'a>) -> Self {
+        let RegistryInceptionFields {
+            said,
+            issuer,
+            config,
+            backer_threshold,
+            backers,
+            nonce,
+        } = fields;
         Self {
             said,
             issuer,
@@ -146,6 +208,26 @@ impl<'a> RegistryInception<'a> {
     }
 }
 
+/// The constituent fields of a [`RegistryRotation`], named so its checked
+/// constructor takes one value instead of positional arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistryRotationFields<'a> {
+    /// The vrt SAID (`d`).
+    pub said: Said<'a>,
+    /// The registry identifier (`i`).
+    pub registry: Said<'a>,
+    /// The prior TEL event's SAID (`p`).
+    pub prior: Said<'a>,
+    /// Sequence number (`s`).
+    pub sn: Number,
+    /// Backer threshold (`bt`), from-wire form.
+    pub backer_threshold: Toad,
+    /// Backers cut (`br`).
+    pub backer_cuts: Vec<BasicPrefix<'a>>,
+    /// Backers added (`ba`).
+    pub backer_additions: Vec<BasicPrefix<'a>>,
+}
+
 /// Registry rotation (`vrt`) — rotates a TEL's backers (keripy `rotate`,
 /// `vdr/eventing.py:127-225`).
 ///
@@ -182,21 +264,47 @@ impl<'a> RegistryRotation<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Vrt;
 
-    /// Assembles a registry rotation without checking its SAID or prior state.
+    /// Creates a registry rotation, enforcing its structural law: the backer
+    /// cuts and additions are each distinct and disjoint
+    /// ([`MemberSet::check_deltas`]).
+    ///
+    /// Stored as given: the `said` (verified over the serialized body by
+    /// `keri-codec`), and the sequence number, prior digest, and backer
+    /// threshold (validated against the prior registry state by the
+    /// `keri-rs` registry fold — the body carries only backer deltas).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemberSetError`] when the cuts or additions repeat an
+    /// identifier or overlap.
+    pub fn new(fields: RegistryRotationFields<'a>) -> Result<Self, MemberSetError> {
+        MemberSet::check_deltas(
+            &fields.backer_cuts,
+            &fields.backer_additions,
+            "backer cuts",
+            "backer additions",
+        )?;
+        Ok(Self::assemble(fields))
+    }
+
+    /// Assembles a registry rotation WITHOUT any check — test-only, for
+    /// forging events that violate the law [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "constructor mirrors the full field set"
-    )]
-    pub const fn new_unchecked(
-        said: Said<'a>,
-        registry: Said<'a>,
-        prior: Said<'a>,
-        sn: Number,
-        backer_threshold: Toad,
-        backer_cuts: Vec<BasicPrefix<'a>>,
-        backer_additions: Vec<BasicPrefix<'a>>,
-    ) -> Self {
+    pub fn new_unchecked(fields: RegistryRotationFields<'a>) -> Self {
+        Self::assemble(fields)
+    }
+
+    fn assemble(fields: RegistryRotationFields<'a>) -> Self {
+        let RegistryRotationFields {
+            said,
+            registry,
+            prior,
+            sn,
+            backer_threshold,
+            backer_cuts,
+            backer_additions,
+        } = fields;
         Self {
             said,
             registry,
@@ -298,9 +406,14 @@ impl<'a> Issue<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Iss;
 
-    /// Assembles a credential issue without checking its SAID or registry state.
+    /// Creates a credential issue from its constituent fields.
+    ///
+    /// An `iss` body has no structural law that holds without registry state
+    /// or serialization, so there is nothing to reject here: the `said` is
+    /// verified over the serialized body by `keri-codec`, and the registry
+    /// membership and anchoring are judged by the `keri-rs` registry fold.
     #[must_use]
-    pub const fn new_unchecked(
+    pub const fn new(
         said: Said<'a>,
         credential_said: Said<'a>,
         registry_said: Said<'a>,
@@ -381,9 +494,14 @@ impl<'a> Revoke<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Rev;
 
-    /// Assembles a credential revoke without checking its SAID or registry state.
+    /// Creates a credential revoke from its constituent fields.
+    ///
+    /// A `rev` body has no structural law that holds without registry state
+    /// or serialization, so there is nothing to reject here: the `said` is
+    /// verified over the serialized body by `keri-codec`, and the prior-event
+    /// chaining and anchoring are judged by the `keri-rs` registry fold.
     #[must_use]
-    pub const fn new_unchecked(
+    pub const fn new(
         said: Said<'a>,
         credential_said: Said<'a>,
         registry_said: Said<'a>,
@@ -475,7 +593,39 @@ impl<'a> BackedIssue<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Bis;
 
-    /// Assembles a backed issue without checking its SAID or registry state.
+    /// Creates a backed event, enforcing its structural law: the `ra`
+    /// anchor is the event-seal shape ([`Seal::Event`]), the only form
+    /// keripy's `SealEvent` anchor takes.
+    ///
+    /// Stored as given: the `said` (verified over the serialized body by
+    /// `keri-codec`) and the anchored event's existence (judged by the
+    /// `keri-rs` registry fold).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackedAnchorError`] when `anchor` is not a [`Seal::Event`].
+    pub fn new(
+        said: Said<'a>,
+        credential_said: Said<'a>,
+        registry_said: Said<'a>,
+        anchor: Seal<'a>,
+        datetime: Cow<'a, str>,
+    ) -> Result<Self, BackedAnchorError> {
+        if !matches!(anchor, Seal::Event { .. }) {
+            return Err(BackedAnchorError);
+        }
+        Ok(Self {
+            said,
+            credential_said,
+            registry_said,
+            anchor,
+            datetime,
+        })
+    }
+
+    /// Assembles a backed event WITHOUT any check — test-only, for forging
+    /// events that violate the law [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub const fn new_unchecked(
         said: Said<'a>,
@@ -570,7 +720,39 @@ impl<'a> BackedRevoke<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Brv;
 
-    /// Assembles a backed revoke without checking its SAID or registry state.
+    /// Creates a backed event, enforcing its structural law: the `ra`
+    /// anchor is the event-seal shape ([`Seal::Event`]), the only form
+    /// keripy's `SealEvent` anchor takes.
+    ///
+    /// Stored as given: the `said` (verified over the serialized body by
+    /// `keri-codec`) and the anchored event's existence (judged by the
+    /// `keri-rs` registry fold).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackedAnchorError`] when `anchor` is not a [`Seal::Event`].
+    pub fn new(
+        said: Said<'a>,
+        credential_said: Said<'a>,
+        prior: Said<'a>,
+        anchor: Seal<'a>,
+        datetime: Cow<'a, str>,
+    ) -> Result<Self, BackedAnchorError> {
+        if !matches!(anchor, Seal::Event { .. }) {
+            return Err(BackedAnchorError);
+        }
+        Ok(Self {
+            said,
+            credential_said,
+            prior,
+            anchor,
+            datetime,
+        })
+    }
+
+    /// Assembles a backed event WITHOUT any check — test-only, for forging
+    /// events that violate the law [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub const fn new_unchecked(
         said: Said<'a>,
@@ -760,14 +942,14 @@ mod tests {
 
     #[test]
     fn construct_registry_inception_and_access_fields() {
-        let event = RegistryInception::new_unchecked(
-            saider(),
-            Identifier::Basic(make_prefixer()),
-            vec![ConfigTrait::from_code("NB").unwrap()],
-            Toad::exact(1, 1).unwrap(),
-            vec![make_prefixer()],
-            make_noncer(),
-        );
+        let event = RegistryInception::new_unchecked(RegistryInceptionFields {
+            said: saider(),
+            issuer: Identifier::Basic(make_prefixer()),
+            config: vec![ConfigTrait::from_code("NB").unwrap()],
+            backer_threshold: Toad::exact(1, 1).unwrap(),
+            backers: vec![make_prefixer()],
+            nonce: make_noncer(),
+        });
         assert_eq!(RegistryInception::MESSAGE_TYPE, MessageType::Vcp);
         assert_eq!(event.sn().value(), 0);
         assert_eq!(event.issuer(), &Identifier::Basic(make_prefixer()));
@@ -781,15 +963,15 @@ mod tests {
 
     #[test]
     fn construct_registry_rotation_and_access_fields() {
-        let event = RegistryRotation::new_unchecked(
-            saider(),
-            saider(),
-            saider(),
-            Number::new(1),
-            Toad::from_wire(1),
-            vec![make_prefixer()],
-            vec![make_prefixer(), make_prefixer()],
-        );
+        let event = RegistryRotation::new_unchecked(RegistryRotationFields {
+            said: saider(),
+            registry: saider(),
+            prior: saider(),
+            sn: Number::new(1),
+            backer_threshold: Toad::from_wire(1),
+            backer_cuts: vec![make_prefixer()],
+            backer_additions: vec![make_prefixer(), make_prefixer()],
+        });
         assert_eq!(RegistryRotation::MESSAGE_TYPE, MessageType::Vrt);
         assert_eq!(event.sn().value(), 1);
         assert_eq!(event.registry(), &saider());
@@ -801,7 +983,7 @@ mod tests {
 
     #[test]
     fn construct_issue_and_access_fields() {
-        let event = Issue::new_unchecked(
+        let event = Issue::new(
             saider(),
             saider(),
             saider(),
@@ -816,7 +998,7 @@ mod tests {
 
     #[test]
     fn construct_revoke_and_access_fields() {
-        let event = Revoke::new_unchecked(
+        let event = Revoke::new(
             saider(),
             saider(),
             saider(),
@@ -884,29 +1066,31 @@ mod tests {
         };
         let events = [
             TelEvent::RegistryInception(RegistryInception::new_unchecked(
-                saider(),
-                Identifier::Basic(make_prefixer()),
-                vec![],
-                Toad::exact(0, 0).unwrap(),
-                vec![],
-                make_noncer(),
+                RegistryInceptionFields {
+                    said: saider(),
+                    issuer: Identifier::Basic(make_prefixer()),
+                    config: vec![],
+                    backer_threshold: Toad::exact(0, 0).unwrap(),
+                    backers: vec![],
+                    nonce: make_noncer(),
+                },
             )),
-            TelEvent::RegistryRotation(RegistryRotation::new_unchecked(
-                saider(),
-                saider(),
-                saider(),
-                Number::new(2),
-                Toad::from_wire(0),
-                vec![],
-                vec![],
-            )),
-            TelEvent::Issue(Issue::new_unchecked(
+            TelEvent::RegistryRotation(RegistryRotation::new_unchecked(RegistryRotationFields {
+                said: saider(),
+                registry: saider(),
+                prior: saider(),
+                sn: Number::new(2),
+                backer_threshold: Toad::from_wire(0),
+                backer_cuts: vec![],
+                backer_additions: vec![],
+            })),
+            TelEvent::Issue(Issue::new(
                 saider(),
                 saider(),
                 saider(),
                 Cow::Borrowed("2026-09-17T12:00:00+00:00"),
             )),
-            TelEvent::Revoke(Revoke::new_unchecked(
+            TelEvent::Revoke(Revoke::new(
                 saider(),
                 saider(),
                 saider(),
@@ -946,7 +1130,7 @@ mod tests {
 
     #[test]
     fn into_static_detaches_borrowed_fields() {
-        let event = Issue::new_unchecked(
+        let event = Issue::new(
             saider(),
             saider(),
             saider(),

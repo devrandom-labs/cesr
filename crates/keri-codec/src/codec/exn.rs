@@ -422,7 +422,7 @@ impl<'a> ParsedExn<'a> {
                 ExnAttributes::Said(Field::new("a", *value).decode::<Said>()?)
             }
             ExnAttributeSpan::Block(payload) => {
-                ExnAttributes::Block(SadBlock::new_unchecked(Cow::Borrowed(*payload)))
+                ExnAttributes::Block(SadBlock::verbatim(Cow::Borrowed(*payload)))
             }
         };
         let embeds = match &self.embeds {
@@ -439,7 +439,7 @@ impl<'a> ParsedExn<'a> {
                     .map(|(label, payload)| {
                         (
                             Cow::Borrowed(*label),
-                            SadBlock::new_unchecked(Cow::Borrowed(*payload)),
+                            SadBlock::verbatim(Cow::Borrowed(*payload)),
                         )
                     })
                     .collect(),
@@ -452,7 +452,7 @@ impl<'a> ParsedExn<'a> {
             prior,
             Cow::Borrowed(self.datetime),
             Cow::Borrowed(self.route),
-            SadBlock::new_unchecked(Cow::Borrowed(self.modifiers)),
+            SadBlock::verbatim(Cow::Borrowed(self.modifiers)),
             attributes,
             embeds,
         ))

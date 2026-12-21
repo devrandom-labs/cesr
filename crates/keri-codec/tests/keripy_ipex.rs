@@ -408,7 +408,7 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
     let apply = Exn::deserialize(apply_record.raw.as_bytes(), json)?;
     let offer = Exn::deserialize(offer_record.raw.as_bytes(), json)?;
     let grant = Exn::deserialize(grant_record.raw.as_bytes(), json)?;
-    let bad = SadBlock::new_unchecked(Cow::Borrowed("{}"));
+    let bad = SadBlock::verbatim(Cow::Borrowed("{}"));
     let IpexMessage::Apply(apply_payload) = IpexMessage::parse(&apply, json)? else {
         return Err("apply vector decoded as another route".into());
     };
@@ -418,7 +418,7 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             apply.datetime(),
             "",
             apply_payload.schema(),
-            &SadBlock::new_unchecked(Cow::Borrowed("[]")),
+            &SadBlock::verbatim(Cow::Borrowed("[]")),
             apply_payload.recipient(),
         )
         .is_err()

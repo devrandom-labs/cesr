@@ -79,6 +79,12 @@ criterion = { version = "5.0.1", package = "codspeed-criterion-compat", default-
 keri = { package = "keri-rs", path = "../keri", default-features = false, features = [
     "credential-verification",
 ] }
+# Tests forge law-violating events through the unchecked constructors; the
+# library itself compiles without `test-utils` (proved by the isolated
+# consumers in `scripts/check_feature_matrix.py`).
+keri-events = { path = "../keri-events", version = "0.6", default-features = false, features = [
+    "test-utils",
+] }
 proptest = "1.10.0"
 rstest = "0.26.1"
 serde = { version = "1.0.228", features = ["derive"] }

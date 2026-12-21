@@ -43,6 +43,7 @@ use keri_events::{
 };
 
 use keri::{KeyState, Signed};
+use keri_events::InceptionFields;
 
 /// Explicit representative limits for public wire-path test fixtures.
 pub const fn message_limits() -> keri_codec::MessageLimits {
@@ -373,20 +374,20 @@ pub fn basic_inception(k0: &Key) -> Fallible<Event> {
             .with_raw(vec![0u8; 32])?
             .build()?,
     );
-    let icp = InceptionEvent::new_unchecked(
-        Identifier::Basic(prefix.clone()),
-        Number::new(0),
-        placeholder,
-        vec![VerifyingKey::from_matter(prefix.as_matter().clone())],
-        SigningThreshold::Simple(1),
-        vec![],
-        SigningThreshold::Simple(0),
-        vec![],
-        Toad::exact(0, 0)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let icp = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: Identifier::Basic(prefix.clone()),
+        sn: Number::new(0),
+        said: placeholder,
+        keys: vec![VerifyingKey::from_matter(prefix.as_matter().clone())],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![],
+        next_threshold: SigningThreshold::Simple(0),
+        witnesses: vec![],
+        witness_threshold: Toad::exact(0, 0)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let ser = icp.serialize()?;
     Event::build(
         ser.as_bytes().to_vec(),

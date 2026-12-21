@@ -43,8 +43,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::VerKeyCode;
 use cesr::crypto::verify_indexed;
-use keri_codec::{BuilderError, CodecError, Deserialize, DeserializeError, Serialize};
-use keri_events::{Acdc, VerifyingKey};
+use keri_codec::{CodecError, Deserialize, DeserializeError, Serialize};
+use keri_events::{Acdc, AcdcAttributes, AcdcField, AcdcFields, SadBlock, VerifyingKey};
 
 use common::{Fallible, siger_from_qb64};
 
@@ -198,7 +198,10 @@ fn signed_vectors_verify_cryptographically() -> Fallible<()> {
 }
 
 #[test]
-fn typed_acdc_writer_rejects_both_attribute_forms() -> Fallible<()> {
+fn aggregate_reference_lifts_to_the_aggregate_alternate_and_round_trips() -> Fallible<()> {
+    // `a` and `A` are alternates by type (`AcdcAttributes`), so a credential
+    // carrying both cannot be constructed; the keripy aggregate vector must
+    // lift to the `Aggregate` alternate and re-serialize byte-exact.
     let row: HappyVector = serde_json::from_str(
         HAPPY
             .lines()
@@ -206,21 +209,56 @@ fn typed_acdc_writer_rejects_both_attribute_forms() -> Fallible<()> {
             .ok_or("missing aggregate reference vector")?,
     )?;
     let source = Acdc::deserialize(row.raw.as_bytes(), keri_codec::JsonLimits::new(4096, 64))?;
-    let both = Acdc::new_unchecked(
-        source.said().clone(),
-        source.nonce().cloned(),
-        source.issuer().clone(),
-        source.registry().cloned(),
-        source.schema().clone(),
-        Some(source.schema().clone()),
-        source.aggregate_attributes().cloned(),
-        source.edges().cloned(),
-        source.rules().cloned(),
-    );
-    assert!(matches!(
-        both.serialize(),
-        Err(CodecError::Builder(BuilderError::AcdcAlternateAttributes))
-    ));
+    let Some(AcdcAttributes::Aggregate(digest)) = source.attribute_alternate() else {
+        return Err(format!("expected the aggregate alternate, got {source:?}").into());
+    };
+    assert_eq!(source.aggregate_attributes(), Some(digest));
+    assert_eq!(source.attributes(), None);
+    assert_eq!(source.serialize()?.as_bytes(), row.raw.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn malformed_block_payload_is_rejected_on_write() -> Fallible<()> {
+    // `SadBlock` carries its payload verbatim; the writer must apply the
+    // read path's strict object scan before splicing it into the body.
+    let row: HappyVector = serde_json::from_str(
+        HAPPY
+            .lines()
+            .find(|line| line.contains("aggregate_reference"))
+            .ok_or("missing aggregate reference vector")?,
+    )?;
+    let source = Acdc::deserialize(row.raw.as_bytes(), keri_codec::JsonLimits::new(4096, 64))?;
+    let rebuild = |schema: &'static str| {
+        Acdc::new(AcdcFields {
+            said: source.said().clone(),
+            nonce: source.nonce().cloned(),
+            issuer: source.issuer().clone(),
+            registry: source.registry().cloned(),
+            schema: AcdcField::Block(SadBlock::verbatim(Cow::Borrowed(schema))),
+            attributes: source.attribute_alternate().cloned(),
+            edges: source.edges().cloned(),
+            rules: source.rules().cloned(),
+        })
+    };
+    assert!(rebuild(r#"{"d":"x"}"#).serialize().is_ok());
+    for (bad, offset) in [
+        (r#"{"d":"x"} "#, 9),
+        (r#"{"d": "x"}"#, 5),
+        (r#"{"d":"x""#, 8),
+        (r#"["x"]"#, 0),
+    ] {
+        let result = rebuild(bad).serialize();
+        assert!(
+            matches!(
+                &result,
+                Err(CodecError::Deserialize(DeserializeError::NonCanonical { offset: at, .. }))
+                    if *at == offset
+            ),
+            "{bad}: expected NonCanonical at {offset}, got {:?}",
+            result.as_ref().map(|_| ())
+        );
+    }
     Ok(())
 }
 

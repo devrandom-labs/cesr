@@ -14,6 +14,7 @@ use keri_events::{
     InceptionIdentityError, KeriEvent, RotationEvent, Seal, SigningThreshold, ThresholdForm, Toad,
     VerifyingKey, WeightedThreshold,
 };
+use keri_events::{DelegatedPrefixError, InceptionFields, RotationFields};
 
 #[test]
 fn unrelated_basic_prefix_is_rejected_by_typed_decode_and_signed_fold() -> Fallible<()> {
@@ -22,20 +23,20 @@ fn unrelated_basic_prefix_is_rejected_by_typed_decode_and_signed_fold() -> Falli
     let next = Key::new()?;
     let template = common::genesis(&attacker, &next)?;
     let victim_prefix = common::nontransferable_prefix_of(&victim)?;
-    let event = InceptionEvent::new_unchecked(
-        Identifier::Basic(victim_prefix),
-        Number::new(0),
-        template.said,
-        vec![attacker.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![],
-        SigningThreshold::Simple(0),
-        vec![],
-        Toad::exact(0, 0)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let event = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: Identifier::Basic(victim_prefix),
+        sn: Number::new(0),
+        said: template.said,
+        keys: vec![attacker.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![],
+        next_threshold: SigningThreshold::Simple(0),
+        witnesses: vec![],
+        witness_threshold: Toad::exact(0, 0)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let serialized = event.serialize()?;
     let signature = attacker.sign(serialized.as_bytes(), 0)?;
     let mut wire = serialized.as_bytes().to_vec();
@@ -139,20 +140,20 @@ fn basic_inception_shape_rejects_cardinality_threshold_and_nontransferable_extra
     for (prefix, keys, threshold, next_keys, next_threshold, witnesses, anchors, expected) in cases
     {
         let toad = Toad::exact(u32::from(!witnesses.is_empty()), witnesses.len())?;
-        let event = InceptionEvent::new_unchecked(
+        let event = InceptionEvent::new_unchecked(InceptionFields {
             prefix,
-            Number::new(0),
-            said.clone(),
+            sn: Number::new(0),
+            said: said.clone(),
             keys,
             threshold,
             next_keys,
             next_threshold,
             witnesses,
-            toad,
-            vec![],
+            witness_threshold: toad,
+            config: vec![],
             anchors,
-            ThresholdForm::HexString,
-        );
+            threshold_form: ThresholdForm::HexString,
+        });
         assert_basic_decode_rejects(&event, &expected)?;
     }
     Ok(())
@@ -195,28 +196,28 @@ fn delegated_basic_prefixes_fail_on_wire_and_direct_fold() -> Fallible<()> {
     let delegator = Key::new()?;
     let said = common::genesis(&key, &next)?.said;
     let basic = common::prefix_of(&key);
-    let inception = InceptionEvent::new_unchecked(
-        Identifier::Basic(basic.clone()),
-        Number::new(0),
-        said.clone(),
-        vec![key.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![common::commit(&next.verfer)?],
-        SigningThreshold::Simple(1),
-        vec![],
-        Toad::exact(0, 0)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let inception = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: Identifier::Basic(basic.clone()),
+        sn: Number::new(0),
+        said: said.clone(),
+        keys: vec![key.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![common::commit(&next.verfer)?],
+        next_threshold: SigningThreshold::Simple(1),
+        witnesses: vec![],
+        witness_threshold: Toad::exact(0, 0)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let dip =
         DelegatedInceptionEvent::new_unchecked(inception, common::prefix_of(&delegator).into());
     let dip_bytes = dip.serialize()?;
     assert!(matches!(
         DelegatedInceptionEvent::deserialize(dip_bytes.as_bytes(), json),
-        Err(CodecError::Deserialize(
-            DeserializeError::DelegatedPrefixNotDigestive
-        ))
+        Err(CodecError::Deserialize(DeserializeError::DelegatedPrefix(
+            DelegatedPrefixError
+        )))
     ));
     let dip_event = KeriEvent::DelegatedInception(dip);
     let dip_signed = Signed::from_host_asserted_parts(
@@ -232,28 +233,28 @@ fn delegated_basic_prefixes_fail_on_wire_and_direct_fold() -> Fallible<()> {
         ))
     ));
 
-    let rotation = RotationEvent::new_unchecked(
-        Identifier::Basic(basic.clone()),
-        Number::new(1),
-        said.clone(),
-        said.clone(),
-        vec![next.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![],
-        SigningThreshold::Simple(0),
-        vec![],
-        vec![],
-        Toad::from_wire(0),
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let rotation = RotationEvent::new_unchecked(RotationFields {
+        prefix: Identifier::Basic(basic.clone()),
+        sn: Number::new(1),
+        said: said.clone(),
+        prior_event_said: said.clone(),
+        keys: vec![next.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![],
+        next_threshold: SigningThreshold::Simple(0),
+        witness_additions: vec![],
+        witness_removals: vec![],
+        witness_threshold: Toad::from_wire(0),
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let drt = DelegatedRotationEvent::new_unchecked(rotation);
     let drt_bytes = drt.serialize()?;
     assert!(matches!(
         DelegatedRotationEvent::deserialize(drt_bytes.as_bytes(), json),
-        Err(CodecError::Deserialize(
-            DeserializeError::DelegatedPrefixNotDigestive
-        ))
+        Err(CodecError::Deserialize(DeserializeError::DelegatedPrefix(
+            DelegatedPrefixError
+        )))
     ));
     assert!(matches!(
         DelegatedRotationBuilder::new()
@@ -262,9 +263,9 @@ fn delegated_basic_prefixes_fail_on_wire_and_direct_fold() -> Fallible<()> {
             .keys(vec![next.verfer.clone()])
             .prior_witnesses(vec![])
             .build(),
-        Err(CodecError::Builder(
-            BuilderError::DelegatedPrefixNotDigestive
-        ))
+        Err(CodecError::Builder(BuilderError::DelegatedPrefix(
+            DelegatedPrefixError
+        )))
     ));
     Ok(())
 }

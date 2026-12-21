@@ -49,7 +49,7 @@ use cesr::crypto::verify_indexed;
 use cesr_stream::group::ControllerIdxSigs;
 use keri::SignedTel;
 use keri_codec::{BuilderError, CodecError, Deserialize, DeserializeError, Message, Serialize};
-use keri_events::{TelEvent, VerifyingKey};
+use keri_events::{BackedAnchorError, TelEvent, VerifyingKey};
 
 use common::{Fallible, siger_from_qb64};
 
@@ -152,7 +152,10 @@ fn rejected_by(err: &CodecError, why: &str) -> bool {
                 CodecError::Deserialize(DeserializeError::UnknownMessageType(_))
             )
         }
-        "anchor_shape" => matches!(err, CodecError::Builder(BuilderError::NonEventBackerAnchor)),
+        "anchor_shape" => matches!(
+            err,
+            CodecError::Builder(BuilderError::BackedAnchor(BackedAnchorError))
+        ),
         _ => false,
     }
 }

@@ -24,6 +24,7 @@ use cesr::core::matter::code::{DigestCode, VerKeyCode};
 use cesr::core::primitives::Number;
 use core::cell::Cell;
 use keri_codec::{Deserialize, Serialize};
+use keri_events::InceptionFields;
 use keri_events::KeriEvent;
 use keri_events::SigningThreshold;
 use keri_events::{
@@ -114,26 +115,26 @@ fn diger(byte: u8) -> Digest<'static> {
 }
 
 fn fixture_icp() -> InceptionEvent<'static> {
-    InceptionEvent::new_unchecked(
-        Identifier::SelfAddressing(saider(0)),
-        Number::new(0),
-        saider(1),
-        vec![verfer(2), verfer(3)],
-        SigningThreshold::Simple(2),
-        vec![diger(4), diger(5)],
-        SigningThreshold::Simple(2),
-        vec![prefixer(6)],
-        Toad::exact(1, 1).unwrap(),
-        vec![ConfigTrait::EstOnly],
-        vec![
+    InceptionEvent::new_unchecked(InceptionFields {
+        prefix: Identifier::SelfAddressing(saider(0)),
+        sn: Number::new(0),
+        said: saider(1),
+        keys: vec![verfer(2), verfer(3)],
+        threshold: SigningThreshold::Simple(2),
+        next_keys: vec![diger(4), diger(5)],
+        next_threshold: SigningThreshold::Simple(2),
+        witnesses: vec![prefixer(6)],
+        witness_threshold: Toad::exact(1, 1).unwrap(),
+        config: vec![ConfigTrait::EstOnly],
+        anchors: vec![
             Seal::Digest { d: saider(7) },
             Seal::Source {
                 s: Number::new(3),
                 d: saider(8),
             },
         ],
-        ThresholdForm::HexString,
-    )
+        threshold_form: ThresholdForm::HexString,
+    })
 }
 
 /// A13's direct qb64 writer reduced this fixture from 38 to 22 allocations.

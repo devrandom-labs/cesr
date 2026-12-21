@@ -142,7 +142,7 @@ impl InteractionBuilder<Ready> {
             return Err(BuilderError::SnBelowMinimum("interaction").into());
         }
 
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             prefix,
             Number::new(sn),
             Said::from_matter(dummy_saider(said_code)?),

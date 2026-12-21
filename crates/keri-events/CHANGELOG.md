@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   term (`checked_mul` / `checked_add` throughout), and stop as soon as a
   clause reaches one. An overflow is reported only when no other clause
   already makes the verdict exactly unsatisfied.
+- Checked construction: `InceptionEvent::new(InceptionFields)`,
+  `RotationEvent::new(RotationFields)`, `DelegatedInceptionEvent::new`,
+  `DelegatedRotationEvent::new`, `RegistryInception::new(RegistryInceptionFields)`,
+  `RegistryRotation::new(RegistryRotationFields)`, `BackedIssue::new` and
+  `BackedRevoke::new` enforce every law that holds for one value without key
+  state or serialization (witness/backer sets and deltas, exact witness
+  threshold, well-formed `kt`/`nt`, inception identity, digestive delegated
+  prefixes, event-seal backer anchors) and return typed errors:
+  `InceptionError`, `RotationError`, `DelegatedPrefixError`,
+  `RegistryInceptionError`, `BackedAnchorError`.
+- `AcdcAttributes` (`Section` | `Aggregate`) and `AcdcFields`: an ACDC carries
+  at most one attribute alternate by construction, so `Acdc::new` is
+  infallible; `Acdc::attribute_alternate` exposes the closed choice.
+- `test-utils` feature gating the unchecked constructors.
 
 ### Changed
 
@@ -35,6 +49,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unreduced product of denominators exceeds `u64` (for example two
   `1/u64::MAX` weights, previously `false` via overflow, are now judged
   exactly as `2/u64::MAX < 1`).
+- [**breaking**] Every `new_unchecked` constructor (`InceptionEvent`,
+  `RotationEvent`, `DelegatedInceptionEvent`, `DelegatedRotationEvent`,
+  `RegistryInception`, `RegistryRotation`, `BackedIssue`, `BackedRevoke`) is
+  compiled only under `cfg(test)` or the `test-utils` feature and takes the
+  matching `*Fields` struct. A downstream build without `test-utils` cannot
+  name them; `scripts/check_feature_matrix.py` proves it with isolated
+  consumers that must fail with `E0599`.
+- [**breaking**] `InteractionEvent::new_unchecked`, `Issue::new_unchecked` and
+  `Revoke::new_unchecked` become infallible `const fn new` (they carry no
+  structural law beyond their types).
+- [**breaking**] `OpaqueSeal::new_unchecked` and `SadBlock::new_unchecked` are
+  renamed `verbatim`: they carry the payload verbatim, and `keri-codec`
+  validates it on both the write and the read path.
+- [**breaking**] `Acdc::new` takes `AcdcFields`; `AlternateAttributesError`
+  is removed (the both-alternates state is unrepresentable).
 
 ## [0.6.0](https://github.com/devrandom-labs/cesr/compare/keri-events-v0.5.0...keri-events-v0.6.0) - 2026-10-02
 

@@ -25,27 +25,27 @@ use alloc::{
     borrow::Cow, borrow::ToOwned, format, string::String, string::ToString, vec, vec::Vec,
 };
 use cesr::core::primitives::{Noncer, Number};
-use keri_events::acdc::{AcdcField, SadBlock};
+use keri_events::acdc::{AcdcAttributes, AcdcField, AcdcFields, SadBlock};
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
 use keri_events::tel::{
-    BackedIssue, BackedRevoke, Issue, RegistryInception, RegistryRotation, Revoke,
+    BackedIssue, BackedRevoke, Issue, RegistryInception, RegistryInceptionFields, RegistryRotation,
+    RegistryRotationFields, Revoke,
 };
 use keri_events::threshold_form::ThresholdForm;
 use keri_events::toad::Toad;
 use keri_events::{
-    Acdc, ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
-    InteractionEvent, KeriEvent, Receipt, RotationEvent, Seal, SigningThreshold, TelEvent,
+    Acdc, ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionError,
+    InceptionEvent, InceptionFields, InteractionEvent, KeriEvent, Receipt, RegistryInceptionError,
+    RotationError, RotationEvent, RotationFields, Seal, SigningThreshold, TelEvent,
 };
 
-use crate::builder::validate_threshold;
-use crate::codec::acdc::{AcdcFieldSpan, ParsedAcdc};
-use crate::codec::event::{ParsedDip, ParsedEvent, ParsedIcp, ParsedIxn, ParsedRot, ParsedSeal};
+use crate::codec::acdc::{AcdcAttributesSpan, AcdcFieldSpan, ParsedAcdc};
+use crate::codec::event::{ParsedDip, ParsedEvent, ParsedIcp, ParsedIxn, ParsedRot};
 use crate::codec::exn::ParsedExn;
 use crate::codec::field::{Field, FromWire};
 use crate::codec::receipt::ParsedRct;
 use crate::codec::tel::{
-    EventSealRef, ParsedBis, ParsedBrv, ParsedIss, ParsedRev, ParsedTel, ParsedVcp, ParsedVrt,
-    TelSadConfig,
+    ParsedBis, ParsedBrv, ParsedIss, ParsedRev, ParsedTel, ParsedVcp, ParsedVrt, TelSadConfig,
 };
 use crate::codec::threshold::{ParsedCount, ParsedTholder};
 #[cfg(test)]
@@ -329,7 +329,7 @@ fn build_receipt<'a>(p: &ParsedRct<'a>) -> Result<Receipt<'a>, CodecError> {
 /// `vcp` `i` differs from `d`, [`DeserializeError::TelSequenceDomain`] if the
 /// wire `s` is off the ilk's pinned value, [`DeserializeError::BackerThresholdOutOfRange`]
 /// if the `vcp` `bt` is out of bounds for its backer set,
-/// [`BuilderError::NonEventBackerAnchor`] if a backed event's `ra`
+/// [`BuilderError::BackedAnchor`] if a backed event's `ra`
 /// is not the event-seal shape, or another [`CodecError`] if a field is
 /// invalid or the SAID does not verify.
 fn deserialize_tel(raw: &[u8], limits: JsonLimits) -> Result<TelEvent<'_>, CodecError> {
@@ -392,25 +392,26 @@ fn build_vcp<'a>(p: &ParsedVcp<'a>) -> Result<RegistryInception<'a>, CodecError>
     let issuer = Field::new("ii", p.issuer).decode::<Identifier>()?;
     let config = Field::each("c", &p.config).decode::<Vec<ConfigTrait>>()?;
     let backers = Field::each("b", &p.backers).decode::<Vec<BasicPrefix>>()?;
-    keri_events::member_set::MemberSet::check_members(&backers, "backers")
-        .map_err(DeserializeError::from)?;
-    let backer_threshold = Toad::exact(
-        Field::new("bt", &p.backer_threshold).decode::<u32>()?,
-        backers.len(),
-    )
-    .map_err(|source| DeserializeError::BackerThresholdOutOfRange {
-        field: "bt",
-        source,
-    })?;
+    let backer_threshold = Toad::from_wire(Field::new("bt", &p.backer_threshold).decode::<u32>()?);
     let nonce = Field::new("n", p.nonce).decode::<Noncer>()?;
-    Ok(RegistryInception::new_unchecked(
+    RegistryInception::new(RegistryInceptionFields {
         said,
         issuer,
         config,
         backer_threshold,
         backers,
         nonce,
-    ))
+    })
+    .map_err(|error| match error {
+        RegistryInceptionError::Backers(source) => DeserializeError::MemberSet(source).into(),
+        RegistryInceptionError::BackerThreshold(source) => {
+            DeserializeError::BackerThresholdOutOfRange {
+                field: "bt",
+                source,
+            }
+            .into()
+        }
+    })
 }
 
 /// Lift a parsed `vrt`. The sequence is stored on the event, so any
@@ -429,14 +430,7 @@ fn build_vrt<'a>(p: &ParsedVrt<'a>) -> Result<RegistryRotation<'a>, CodecError> 
     let backer_threshold = Toad::from_wire(Field::new("bt", &p.backer_threshold).decode::<u32>()?);
     let backer_cuts = Field::each("br", &p.backer_cuts).decode::<Vec<BasicPrefix>>()?;
     let backer_additions = Field::each("ba", &p.backer_additions).decode::<Vec<BasicPrefix>>()?;
-    keri_events::member_set::MemberSet::check_deltas(
-        &backer_cuts,
-        &backer_additions,
-        "backer cuts",
-        "backer additions",
-    )
-    .map_err(DeserializeError::from)?;
-    Ok(RegistryRotation::new_unchecked(
+    RegistryRotation::new(RegistryRotationFields {
         said,
         registry,
         prior,
@@ -444,7 +438,8 @@ fn build_vrt<'a>(p: &ParsedVrt<'a>) -> Result<RegistryRotation<'a>, CodecError> 
         backer_threshold,
         backer_cuts,
         backer_additions,
-    ))
+    })
+    .map_err(|source| DeserializeError::MemberSet(source).into())
 }
 
 /// Lift a parsed `iss` — sequence pinned to 0.
@@ -457,7 +452,7 @@ fn build_iss<'a>(p: &ParsedIss<'a>) -> Result<Issue<'a>, CodecError> {
     let credential = Field::new("i", p.credential).decode::<Said>()?;
     pin_sn(p.sn, 0, "iss")?;
     let registry = Field::new("ri", p.registry).decode::<Said>()?;
-    Ok(Issue::new_unchecked(
+    Ok(Issue::new(
         said,
         credential,
         registry,
@@ -476,7 +471,7 @@ fn build_rev<'a>(p: &ParsedRev<'a>) -> Result<Revoke<'a>, CodecError> {
     pin_sn(p.sn, 1, "rev")?;
     let registry = Field::new("ri", p.registry).decode::<Said>()?;
     let prior = Field::new("p", p.prior).decode::<Said>()?;
-    Ok(Revoke::new_unchecked(
+    Ok(Revoke::new(
         said,
         credential,
         registry,
@@ -496,14 +491,15 @@ fn build_bis<'a>(p: &ParsedBis<'a>) -> Result<BackedIssue<'a>, CodecError> {
     let credential = Field::new("i", p.credential).decode::<Said>()?;
     pin_sn(p.sn, 0, "bis")?;
     let registry = Field::new("ii", p.issuer).decode::<Said>()?;
-    let anchor = event_anchor(p.anchor)?;
-    Ok(BackedIssue::new_unchecked(
+    let anchor = Seal::from_wire("ra", p.anchor)?;
+    BackedIssue::new(
         said,
         credential,
         registry,
         anchor,
         Cow::Borrowed(p.datetime),
-    ))
+    )
+    .map_err(|source| BuilderError::from(source).into())
 }
 
 /// Lift a parsed `brv` — sequence pinned to 1, `ra` the anchoring key
@@ -517,14 +513,9 @@ fn build_brv<'a>(p: &ParsedBrv<'a>) -> Result<BackedRevoke<'a>, CodecError> {
     let credential = Field::new("i", p.credential).decode::<Said>()?;
     pin_sn(p.sn, 1, "brv")?;
     let prior = Field::new("p", p.prior).decode::<Said>()?;
-    let anchor = event_anchor(p.anchor)?;
-    Ok(BackedRevoke::new_unchecked(
-        said,
-        credential,
-        prior,
-        anchor,
-        Cow::Borrowed(p.datetime),
-    ))
+    let anchor = Seal::from_wire("ra", p.anchor)?;
+    BackedRevoke::new(said, credential, prior, anchor, Cow::Borrowed(p.datetime))
+        .map_err(|source| BuilderError::from(source).into())
 }
 
 /// Reject a wire `s` off the ilk's pinned value. The typed events for the
@@ -543,112 +534,77 @@ fn pin_sn(wire: &str, pinned: u128, ilk: &'static str) -> Result<(), CodecError>
     Ok(())
 }
 
-/// Lift a backed event's `ra` anchor, requiring the event-seal shape — the
-/// only form keripy's `SealEvent` anchor renders (the write path enforces
-/// the same rule via `EventSealRef`). Takes the seal by value (`ParsedSeal`
-/// is `Copy`) so the returned `Seal` borrows the event spans, not the parse
-/// scratch. Module-private so it stays off the free-fn ratchet.
-fn event_anchor(seal: ParsedSeal<'_>) -> Result<Seal<'_>, CodecError> {
-    let anchor = Seal::from_wire("ra", seal)?;
-    anchor.event_seal()?;
-    Ok(anchor)
-}
-
 fn build_inception<'a>(p: &ParsedIcp<'a>) -> Result<InceptionEvent<'a>, CodecError> {
     let form = threshold_form_of(&p.witness_threshold);
     check_form_consistency("kt", &p.threshold, form)?;
     check_form_consistency("nt", &p.next_threshold, form)?;
-    let witnesses = Field::each("b", &p.witnesses).decode::<Vec<BasicPrefix>>()?;
-    keri_events::member_set::MemberSet::check_witnesses(&witnesses, "witnesses")
-        .map_err(DeserializeError::from)?;
-    let witness_threshold = Toad::exact(
-        Field::new("bt", &p.witness_threshold).decode::<u32>()?,
-        witnesses.len(),
-    )
-    .map_err(BuilderError::from)?;
-    let keys = Field::each("k", &p.keys).decode::<Vec<VerifyingKey>>()?;
-    let threshold = Field::new("kt", &p.threshold).decode::<SigningThreshold>()?;
-    let next_keys = Field::each("n", &p.next_keys).decode::<Vec<Digest>>()?;
-    let next_threshold = Field::new("nt", &p.next_threshold).decode::<SigningThreshold>()?;
-    check_thresholds_well_formed(&threshold, keys.len(), &next_threshold, next_keys.len())?;
-    let inception = InceptionEvent::new_unchecked(
-        Field::new("i", p.prefix.value).decode::<Identifier>()?,
-        Field::new("s", p.sn).decode::<Number>()?,
-        Field::new("d", p.said.value).decode::<Said>()?,
-        keys,
-        threshold,
-        next_keys,
-        next_threshold,
-        witnesses,
-        witness_threshold,
-        Field::each("c", &p.config).decode::<Vec<ConfigTrait>>()?,
-        Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
-        form,
-    );
-    inception.check_identity().map_err(DeserializeError::from)?;
-    Ok(inception)
+    InceptionEvent::new(InceptionFields {
+        prefix: Field::new("i", p.prefix.value).decode::<Identifier>()?,
+        sn: Field::new("s", p.sn).decode::<Number>()?,
+        said: Field::new("d", p.said.value).decode::<Said>()?,
+        keys: Field::each("k", &p.keys).decode::<Vec<VerifyingKey>>()?,
+        threshold: Field::new("kt", &p.threshold).decode::<SigningThreshold>()?,
+        next_keys: Field::each("n", &p.next_keys).decode::<Vec<Digest>>()?,
+        next_threshold: Field::new("nt", &p.next_threshold).decode::<SigningThreshold>()?,
+        witnesses: Field::each("b", &p.witnesses).decode::<Vec<BasicPrefix>>()?,
+        witness_threshold: Toad::from_wire(Field::new("bt", &p.witness_threshold).decode::<u32>()?),
+        config: Field::each("c", &p.config).decode::<Vec<ConfigTrait>>()?,
+        anchors: Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
+        threshold_form: form,
+    })
+    .map_err(|error| match error {
+        InceptionError::Witnesses(source) => DeserializeError::MemberSet(source).into(),
+        InceptionError::Identity(source) => DeserializeError::InceptionIdentity(source).into(),
+        threshold_law @ (InceptionError::WitnessThreshold(_)
+        | InceptionError::SigningThreshold { .. }
+        | InceptionError::NextThreshold { .. }) => BuilderError::from(threshold_law).into(),
+    })
 }
 
 fn build_delegated_inception<'a>(
     p: &ParsedDip<'a>,
 ) -> Result<DelegatedInceptionEvent<'a>, CodecError> {
     let inception = build_inception(&p.icp)?;
-    if !matches!(inception.prefix(), Identifier::SelfAddressing(_)) {
-        return Err(DeserializeError::DelegatedPrefixNotDigestive.into());
-    }
-    Ok(DelegatedInceptionEvent::new_unchecked(
-        inception,
-        Field::new("di", p.delegator).decode::<Identifier>()?,
-    ))
+    let delegator = Field::new("di", p.delegator).decode::<Identifier>()?;
+    DelegatedInceptionEvent::new(inception, delegator)
+        .map_err(|source| DeserializeError::from(source).into())
 }
 
 fn build_delegated_rotation<'a>(
     p: &ParsedRot<'a>,
 ) -> Result<DelegatedRotationEvent<'a>, CodecError> {
-    let rotation = build_rotation(p)?;
-    if !matches!(rotation.prefix(), Identifier::SelfAddressing(_)) {
-        return Err(DeserializeError::DelegatedPrefixNotDigestive.into());
-    }
-    Ok(DelegatedRotationEvent::new_unchecked(rotation))
+    DelegatedRotationEvent::new(build_rotation(p)?)
+        .map_err(|source| DeserializeError::from(source).into())
 }
 
 fn build_rotation<'a>(p: &ParsedRot<'a>) -> Result<RotationEvent<'a>, CodecError> {
     let form = threshold_form_of(&p.witness_threshold);
     check_form_consistency("kt", &p.threshold, form)?;
     check_form_consistency("nt", &p.next_threshold, form)?;
-    let keys = Field::each("k", &p.keys).decode::<Vec<VerifyingKey>>()?;
-    let threshold = Field::new("kt", &p.threshold).decode::<SigningThreshold>()?;
-    let next_keys = Field::each("n", &p.next_keys).decode::<Vec<Digest>>()?;
-    let next_threshold = Field::new("nt", &p.next_threshold).decode::<SigningThreshold>()?;
-    check_thresholds_well_formed(&threshold, keys.len(), &next_threshold, next_keys.len())?;
-    let additions = Field::each("ba", &p.witness_additions).decode::<Vec<BasicPrefix>>()?;
-    let removals = Field::each("br", &p.witness_removals).decode::<Vec<BasicPrefix>>()?;
-    keri_events::member_set::MemberSet::check_witness_deltas(
-        &removals,
-        &additions,
-        "witness removals",
-        "witness additions",
-    )
-    .map_err(DeserializeError::from)?;
-    Ok(RotationEvent::new_unchecked(
-        Field::new("i", p.prefix).decode::<Identifier>()?,
-        Field::new("s", p.sn).decode::<Number>()?,
-        Field::new("d", p.said.value).decode::<Said>()?,
-        Field::new("p", p.prior).decode::<Said>()?,
-        keys,
-        threshold,
-        next_keys,
-        next_threshold,
-        additions,
-        removals,
-        Toad::from_wire(Field::new("bt", &p.witness_threshold).decode::<u32>()?),
-        Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
-        form,
-    ))
+    RotationEvent::new(RotationFields {
+        prefix: Field::new("i", p.prefix).decode::<Identifier>()?,
+        sn: Field::new("s", p.sn).decode::<Number>()?,
+        said: Field::new("d", p.said.value).decode::<Said>()?,
+        prior_event_said: Field::new("p", p.prior).decode::<Said>()?,
+        keys: Field::each("k", &p.keys).decode::<Vec<VerifyingKey>>()?,
+        threshold: Field::new("kt", &p.threshold).decode::<SigningThreshold>()?,
+        next_keys: Field::each("n", &p.next_keys).decode::<Vec<Digest>>()?,
+        next_threshold: Field::new("nt", &p.next_threshold).decode::<SigningThreshold>()?,
+        witness_additions: Field::each("ba", &p.witness_additions).decode::<Vec<BasicPrefix>>()?,
+        witness_removals: Field::each("br", &p.witness_removals).decode::<Vec<BasicPrefix>>()?,
+        witness_threshold: Toad::from_wire(Field::new("bt", &p.witness_threshold).decode::<u32>()?),
+        anchors: Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
+        threshold_form: form,
+    })
+    .map_err(|error| match error {
+        RotationError::WitnessDeltas(source) => DeserializeError::MemberSet(source).into(),
+        threshold_law @ (RotationError::SigningThreshold { .. }
+        | RotationError::NextThreshold { .. }) => BuilderError::from(threshold_law).into(),
+    })
 }
 
 fn build_interaction<'a>(p: &ParsedIxn<'a>) -> Result<InteractionEvent<'a>, CodecError> {
-    Ok(InteractionEvent::new_unchecked(
+    Ok(InteractionEvent::new(
         Field::new("i", p.prefix).decode::<Identifier>()?,
         Field::new("s", p.sn).decode::<Number>()?,
         Field::new("d", p.said.value).decode::<Said>()?,
@@ -661,25 +617,6 @@ fn build_interaction<'a>(p: &ParsedIxn<'a>) -> Result<InteractionEvent<'a>, Code
 // Cross-field threshold checks (not single-field lifts, so they stay here
 // rather than moving into the `Field`/`FromWire` vocabulary in `codec::field`)
 // ---------------------------------------------------------------------------
-
-/// Read-path threshold well-formedness (spine phase 3): exactly the checks
-/// the establishment builders run at construction, via the same shared
-/// `validate_threshold` -> [`SigningThreshold::check_well_formed`]. `kt`
-/// must be well-formed for the key count; `nt` for the next-key count, but
-/// only when next keys are committed (an abandonment event carries `n: []`,
-/// `nt: 0`, which is valid and not a threshold over any key set).
-fn check_thresholds_well_formed(
-    threshold: &SigningThreshold,
-    key_count: usize,
-    next_threshold: &SigningThreshold,
-    next_key_count: usize,
-) -> Result<(), CodecError> {
-    validate_threshold(threshold, key_count, "signing")?;
-    if next_key_count != 0 {
-        validate_threshold(next_threshold, next_key_count, "next signing")?;
-    }
-    Ok(())
-}
 
 /// Infer the event's numeric-threshold wire form from `bt` — the field that
 /// is always present and always numeric-capable on icp/rot, so it is the
@@ -771,9 +708,7 @@ fn lift_block_or_said<'a>(
         AcdcFieldSpan::Block(payload) => {
             let text = core::str::from_utf8(payload)
                 .map_err(|_| InternalError::EventLayout("nested ACDC block is not UTF-8"))?;
-            Ok(AcdcField::Block(SadBlock::new_unchecked(Cow::Borrowed(
-                text,
-            ))))
+            Ok(AcdcField::Block(SadBlock::verbatim(Cow::Borrowed(text))))
         }
     }
 }
@@ -801,11 +736,15 @@ fn build_acdc<'a>(p: &ParsedAcdc<'a>) -> Result<Acdc<'a>, CodecError> {
     let attributes = p
         .attributes
         .as_ref()
-        .map(|f| lift_block_or_said(f, "a"))
-        .transpose()?;
-    let aggregate_attributes = p
-        .aggregate_attributes
-        .map(|v| Field::new("A", v).decode::<Digest>())
+        .map(|alternate| match alternate {
+            AcdcAttributesSpan::Section(section) => {
+                lift_block_or_said(section, "a").map(AcdcAttributes::Section)
+            }
+            AcdcAttributesSpan::Aggregate(digest) => Field::new("A", *digest)
+                .decode::<Digest>()
+                .map(AcdcAttributes::Aggregate)
+                .map_err(CodecError::from),
+        })
         .transpose()?;
     let edges = p
         .edges
@@ -817,17 +756,16 @@ fn build_acdc<'a>(p: &ParsedAcdc<'a>) -> Result<Acdc<'a>, CodecError> {
         .as_ref()
         .map(|f| lift_block_or_said(f, "r"))
         .transpose()?;
-    Ok(Acdc::new_unchecked(
+    Ok(Acdc::new(AcdcFields {
         said,
         nonce,
         issuer,
         registry,
         schema,
         attributes,
-        aggregate_attributes,
         edges,
         rules,
-    ))
+    }))
 }
 
 /// Deserialize one canonical exn message and verify its outer SAID, the
@@ -871,6 +809,7 @@ mod tests {
     use cesr::core::matter::builder::MatterBuilder;
     use cesr::core::matter::code::{CesrCode, DigestCode, VerKeyCode, VerserCode};
     use cesr::core::primitives::{Number, Saider, Verser};
+    use keri_events::DelegatedPrefixError;
     use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
     use keri_events::toad::ToadError;
     use keri_events::{
@@ -1021,20 +960,20 @@ mod tests {
 
     #[test]
     fn roundtrip_icp() {
-        let event = InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(make_saider()),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_witness()],
-            Toad::exact(1, 1).unwrap(),
-            vec![ConfigTrait::EstOnly],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(make_saider()),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![make_witness()],
+            witness_threshold: Toad::exact(1, 1).unwrap(),
+            config: vec![ConfigTrait::EstOnly],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_inception(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1061,20 +1000,20 @@ mod tests {
         // A basic-derivation inception (#144): `i` is the public key, not the
         // SAID. The writer must carry it verbatim and the reader must narrow
         // it back to Identifier::Basic with the same qb64.
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_inception(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1094,21 +1033,21 @@ mod tests {
 
     #[test]
     fn roundtrip_rot() {
-        let event = RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_witness()],
-            vec![],
-            Toad::from_wire(1),
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![make_witness()],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(1),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_rotation(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1130,7 +1069,7 @@ mod tests {
 
     #[test]
     fn roundtrip_ixn() {
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(3),
             make_saider(),
@@ -1160,20 +1099,20 @@ mod tests {
     #[test]
     fn roundtrip_dip() {
         let event = DelegatedInceptionEvent::new_unchecked(
-            InceptionEvent::new_unchecked(
-                Identifier::SelfAddressing(make_saider()),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_witness()],
-                Toad::exact(1, 1).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            ),
+            InceptionEvent::new_unchecked(InceptionFields {
+                prefix: Identifier::SelfAddressing(make_saider()),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_witness()],
+                witness_threshold: Toad::exact(1, 1).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            }),
             make_prefixer().into(),
         );
         let serialized = event.serialize().unwrap();
@@ -1199,21 +1138,22 @@ mod tests {
 
     #[test]
     fn roundtrip_drt() {
-        let event = DelegatedRotationEvent::new_unchecked(RotationEvent::new_unchecked(
-            Identifier::SelfAddressing(make_saider()),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_witness()],
-            vec![],
-            Toad::from_wire(1),
-            vec![],
-            ThresholdForm::HexString,
-        ));
+        let event =
+            DelegatedRotationEvent::new_unchecked(RotationEvent::new_unchecked(RotationFields {
+                prefix: Identifier::SelfAddressing(make_saider()),
+                sn: Number::new(1),
+                said: make_saider(),
+                prior_event_said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witness_additions: vec![make_witness()],
+                witness_removals: vec![],
+                witness_threshold: Toad::from_wire(1),
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            }));
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_delegated_rotation(serialized.as_bytes(), crate::JsonLimits::new(4096, 64))
@@ -1239,20 +1179,20 @@ mod tests {
 
     #[test]
     fn deserialize_event_dispatches_icp() {
-        let icp = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let icp = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let ser = KeriEvent::Inception(icp).serialize().unwrap();
         let deser = deserialize_event(ser.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
         assert!(matches!(deser, KeriEvent::Inception(_)));
@@ -1260,21 +1200,21 @@ mod tests {
 
     #[test]
     fn deserialize_event_dispatches_rot() {
-        let rot = RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let rot = RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let ser = KeriEvent::Rotation(rot).serialize().unwrap();
         let deser = deserialize_event(ser.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
         assert!(matches!(deser, KeriEvent::Rotation(_)));
@@ -1282,7 +1222,7 @@ mod tests {
 
     #[test]
     fn deserialize_event_dispatches_ixn() {
-        let ixn = InteractionEvent::new_unchecked(
+        let ixn = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(1),
             make_saider(),
@@ -1300,20 +1240,20 @@ mod tests {
 
     #[test]
     fn tampered_said_fails_verification() {
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let mut json_str = String::from_utf8(serialized.as_bytes().to_vec()).unwrap();
 
@@ -1334,21 +1274,21 @@ mod tests {
 
     #[test]
     fn tampered_rot_said_fails() {
-        let event = RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let mut json_str = String::from_utf8(serialized.as_bytes().to_vec()).unwrap();
 
@@ -1383,7 +1323,7 @@ mod tests {
                 i: Identifier::Basic(make_prefixer()),
             },
         ];
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(2),
             make_saider(),
@@ -1443,20 +1383,20 @@ mod tests {
 
     #[test]
     fn roundtrip_weighted_threshold() {
-        let event = InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(make_saider()),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer(), make_verfer()],
-            weighted(vec![vec![(1, 2), (1, 2)]]),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(make_saider()),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer(), make_verfer()],
+            threshold: weighted(vec![vec![(1, 2), (1, 2)]]),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_inception(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1473,20 +1413,20 @@ mod tests {
 
     #[test]
     fn roundtrip_config_traits() {
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![ConfigTrait::EstOnly, ConfigTrait::DoNotDelegate],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![ConfigTrait::EstOnly, ConfigTrait::DoNotDelegate],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_inception(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1503,20 +1443,20 @@ mod tests {
 
     #[test]
     fn roundtrip_weighted_threshold_boundary_values() {
-        let event = InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(make_saider()),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer(), make_verfer(), make_verfer()],
-            weighted(vec![vec![(0, 1), (1, 2), (1, 1)]]),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(make_saider()),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer(), make_verfer(), make_verfer()],
+            threshold: weighted(vec![vec![(0, 1), (1, 2), (1, 1)]]),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let json: serde_json::Value =
             serde_json::from_slice(serialized.as_bytes()).expect("valid json");
@@ -1554,38 +1494,38 @@ mod tests {
     }
 
     fn probe_icp() -> InceptionEvent<'static> {
-        InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn probe_rot() -> RotationEvent<'static> {
-        RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     #[test]
@@ -1640,7 +1580,7 @@ mod tests {
 
     #[test]
     fn deserialize_interaction_rejects_length_mismatched_raw() {
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(1),
             make_saider(),
@@ -1907,20 +1847,20 @@ mod tests {
     /// SAID-valid.
     #[test]
     fn weighted_kt_arity_above_key_count_is_rejected_at_deserialize() {
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer(), make_verfer()],
-            weighted(vec![vec![(1, 2), (1, 2), (1, 2)]]),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer(), make_verfer()],
+            threshold: weighted(vec![vec![(1, 2), (1, 2), (1, 2)]]),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
 
         assert!(matches!(
@@ -1941,20 +1881,20 @@ mod tests {
     /// count (when next keys are committed), exactly as the builder enforces.
     #[test]
     fn nt_exceeding_next_key_count_is_rejected_at_deserialize() {
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(2), // one next key, nt = 2
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(2), // one next key, nt = 2
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
 
         assert!(matches!(
@@ -1975,21 +1915,21 @@ mod tests {
     /// rotation read path (`build_rotation`, shared by `rot` and `drt`).
     #[test]
     fn rot_kt_exceeding_key_count_is_rejected_at_deserialize() {
-        let event = RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(2), // one key, kt = 2
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(2), // one key, kt = 2
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
 
         assert!(matches!(
@@ -2011,21 +1951,21 @@ mod tests {
     /// are committed, exactly as in the builder.
     #[test]
     fn rot_with_no_next_keys_and_zero_nt_still_deserializes() {
-        let event = RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![],
-            SigningThreshold::Simple(0),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![],
+            next_threshold: SigningThreshold::Simple(0),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let serialized = event.serialize().unwrap();
         let deserialized =
             deserialize_rotation(serialized.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -2475,7 +2415,7 @@ mod tests {
         }
 
         fn ixn_with_anchor(seal: Seal<'static>) -> Vec<u8> {
-            let event = InteractionEvent::new_unchecked(
+            let event = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(2),
                 make_saider(),
@@ -2487,20 +2427,20 @@ mod tests {
 
         fn icp_with_kt(kt: SigningThreshold, key_count: usize) -> Vec<u8> {
             let keys: Vec<VerifyingKey<'static>> = (0..key_count).map(|_| make_verfer()).collect();
-            let event = InceptionEvent::new_unchecked(
-                Identifier::SelfAddressing(make_saider()),
-                Number::new(0),
-                make_saider(),
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: Identifier::SelfAddressing(make_saider()),
+                sn: Number::new(0),
+                said: make_saider(),
                 keys,
-                kt,
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![],
-                Toad::exact(0, 0).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            );
+                threshold: kt,
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![],
+                witness_threshold: Toad::exact(0, 0).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             event.serialize().unwrap().as_bytes().to_vec()
         }
 
@@ -2582,7 +2522,7 @@ mod tests {
         #[test]
         fn seal_opaque_variant_is_pinned() {
             let raw = "{\"purpose\":\"demo\",\"nested\":{\"n\":[1,null,true]}}";
-            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::new_unchecked(raw.to_owned())));
+            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::verbatim(raw.to_owned())));
             let strict = ixn_strict_eq_oracle(&bytes);
             let Seal::Opaque(opaque) = &strict.anchors()[0] else {
                 unreachable!("expected Opaque seal")
@@ -2592,16 +2532,26 @@ mod tests {
 
         #[test]
         fn signed_interaction_rejects_ambiguous_opaque_anchor_keys() {
-            for raw in [
-                r#"{"x":1,"x":2}"#,
-                r#"{"x":1,"\u0078":2}"#,
-                r#"{"child":{"x":1,"x":2}}"#,
+            // The writer rejects ambiguous anchors, so the wire bytes are
+            // forged: serialize a same-length distinct-key template, splice
+            // the duplicate-key payload over it, and re-seal the SAID.
+            for (template, raw) in [
+                (r#"{"x":1,"y":2}"#, r#"{"x":1,"x":2}"#),
+                (r#"{"x":1,"\u0079":2}"#, r#"{"x":1,"\u0078":2}"#),
+                (r#"{"child":{"x":1,"y":2}}"#, r#"{"child":{"x":1,"x":2}}"#),
             ] {
-                let bytes =
-                    ixn_with_anchor(Seal::Opaque(OpaqueSeal::new_unchecked(raw.to_owned())));
+                assert_eq!(template.len(), raw.len());
+                let mut bytes =
+                    ixn_with_anchor(Seal::Opaque(OpaqueSeal::verbatim(template.to_owned())));
+                let at = bytes
+                    .windows(template.len())
+                    .position(|w| w == template.as_bytes())
+                    .unwrap();
+                bytes[at..at + raw.len()].copy_from_slice(raw.as_bytes());
+                let sealed = resaid(bytes);
                 assert!(
                     matches!(
-                        deserialize_interaction(&bytes, crate::JsonLimits::new(4096, 64)),
+                        deserialize_interaction(&sealed, crate::JsonLimits::new(4096, 64)),
                         Err(CodecError::Deserialize(DeserializeError::InvalidAnchor {
                             source: crate::error::OpaqueScanError::DuplicateKey { .. },
                             ..
@@ -2615,7 +2565,7 @@ mod tests {
         #[test]
         fn signed_interaction_preserves_opaque_anchor_large_json_integer() {
             let raw = format!("{{\"n\":1{}}}", "0".repeat(400));
-            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::new_unchecked(raw.clone())));
+            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::verbatim(raw.clone())));
             let parsed = deserialize_interaction(&bytes, crate::JsonLimits::new(4096, 64)).unwrap();
             let Seal::Opaque(anchor) = &parsed.anchors()[0] else {
                 unreachable!("large-integer anchor was not opaque")
@@ -2663,7 +2613,7 @@ mod tests {
                 "{\"d\":5}".to_owned(),
             ];
             for raw in cases {
-                let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::new_unchecked(raw.clone())));
+                let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::verbatim(raw.clone())));
                 let strict = ixn_strict_eq_oracle(&bytes);
                 let Seal::Opaque(opaque) = &strict.anchors()[0] else {
                     unreachable!("expected Opaque seal for {raw}")
@@ -2680,7 +2630,7 @@ mod tests {
         fn kind_shaped_anchor_with_invalid_verser_errors_on_both_paths() {
             let d = qb64(&make_saider());
             let raw = format!("{{\"t\":\"icp\",\"d\":\"{d}\"}}");
-            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::new_unchecked(raw)));
+            let bytes = ixn_with_anchor(Seal::Opaque(OpaqueSeal::verbatim(raw)));
             assert!(matches!(
                 deserialize_interaction(&bytes, crate::JsonLimits::new(4096, 64)),
                 Err(CodecError::Deserialize(
@@ -2782,9 +2732,9 @@ mod tests {
 
             assert!(matches!(
                 deserialize_delegated_inception(&bytes, crate::JsonLimits::new(4096, 64)),
-                Err(CodecError::Deserialize(
-                    DeserializeError::DelegatedPrefixNotDigestive
-                ))
+                Err(CodecError::Deserialize(DeserializeError::DelegatedPrefix(
+                    DelegatedPrefixError
+                )))
             ));
         }
 
@@ -2848,15 +2798,15 @@ mod tests {
             // Toad::exact requires a governing witness set of exactly 10 for
             // bt=10 to be in range; the read path now validates this at
             // `build_inception`, so the wire witness count must agree.
-            let event = InceptionEvent::new_unchecked(
-                Identifier::SelfAddressing(make_saider()),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                (0..10)
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: Identifier::SelfAddressing(make_saider()),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: (0..10)
                     .map(|tag| {
                         BasicPrefix::from_matter(
                             MatterBuilder::new()
@@ -2868,11 +2818,11 @@ mod tests {
                         )
                     })
                     .collect(),
-                Toad::exact(10, 10).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            );
+                witness_threshold: Toad::exact(10, 10).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let bytes = event.serialize().unwrap().as_bytes().to_vec();
             // bt renders as hex: 10 -> "a".
             let json: Value = serde_json::from_slice(&bytes).unwrap();
@@ -2888,20 +2838,20 @@ mod tests {
         /// Extends the pre-existing `roundtrip_config_traits` with oracle equivalence.
         #[test]
         fn config_both_known_codes_are_pinned() {
-            let event = InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![],
-                Toad::exact(0, 0).unwrap(),
-                vec![ConfigTrait::EstOnly, ConfigTrait::DoNotDelegate],
-                vec![],
-                ThresholdForm::HexString,
-            );
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![],
+                witness_threshold: Toad::exact(0, 0).unwrap(),
+                config: vec![ConfigTrait::EstOnly, ConfigTrait::DoNotDelegate],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let bytes = event.serialize().unwrap().as_bytes().to_vec();
             let strict = icp_strict_eq_oracle(&bytes);
             assert_eq!(
@@ -2945,7 +2895,7 @@ mod tests {
         /// Extends `deserialize_event_dispatches_ixn` with byte-reproduction of the original.
         #[test]
         fn dispatch_ixn_arm_is_pinned() {
-            let ixn = InteractionEvent::new_unchecked(
+            let ixn = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),
@@ -2966,20 +2916,20 @@ mod tests {
         #[test]
         fn dispatch_dip_arm_is_pinned() {
             let dip = DelegatedInceptionEvent::new_unchecked(
-                InceptionEvent::new_unchecked(
-                    Identifier::SelfAddressing(make_saider()),
-                    Number::new(0),
-                    make_saider(),
-                    vec![make_verfer()],
-                    SigningThreshold::Simple(1),
-                    vec![make_diger()],
-                    SigningThreshold::Simple(1),
-                    vec![],
-                    Toad::exact(0, 0).unwrap(),
-                    vec![],
-                    vec![],
-                    ThresholdForm::HexString,
-                ),
+                InceptionEvent::new_unchecked(InceptionFields {
+                    prefix: Identifier::SelfAddressing(make_saider()),
+                    sn: Number::new(0),
+                    said: make_saider(),
+                    keys: vec![make_verfer()],
+                    threshold: SigningThreshold::Simple(1),
+                    next_keys: vec![make_diger()],
+                    next_threshold: SigningThreshold::Simple(1),
+                    witnesses: vec![],
+                    witness_threshold: Toad::exact(0, 0).unwrap(),
+                    config: vec![],
+                    anchors: vec![],
+                    threshold_form: ThresholdForm::HexString,
+                }),
                 make_prefixer().into(),
             );
             let bytes = KeriEvent::DelegatedInception(dip)
@@ -2996,19 +2946,21 @@ mod tests {
         #[test]
         fn dispatch_drt_arm_is_pinned() {
             let drt = DelegatedRotationEvent::new_unchecked(RotationEvent::new_unchecked(
-                Identifier::SelfAddressing(make_saider()),
-                Number::new(1),
-                make_saider(),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![],
-                vec![],
-                Toad::from_wire(0),
-                vec![],
-                ThresholdForm::HexString,
+                RotationFields {
+                    prefix: Identifier::SelfAddressing(make_saider()),
+                    sn: Number::new(1),
+                    said: make_saider(),
+                    prior_event_said: make_saider(),
+                    keys: vec![make_verfer()],
+                    threshold: SigningThreshold::Simple(1),
+                    next_keys: vec![make_diger()],
+                    next_threshold: SigningThreshold::Simple(1),
+                    witness_additions: vec![],
+                    witness_removals: vec![],
+                    witness_threshold: Toad::from_wire(0),
+                    anchors: vec![],
+                    threshold_form: ThresholdForm::HexString,
+                },
             ));
             let bytes = KeriEvent::DelegatedRotation(drt)
                 .serialize()
@@ -3037,7 +2989,7 @@ mod tests {
         /// field consistent) through a public `deserialize_*` entry point.
         #[test]
         fn error_non_canonical_from_reordered_field() {
-            let mut bytes = InteractionEvent::new_unchecked(
+            let mut bytes = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(3),
                 make_saider(),
@@ -3066,7 +3018,7 @@ mod tests {
         /// byte offset. This is the distinguishing property of the rewrite.
         #[test]
         fn field_deletion_is_non_canonical_never_missing_field() {
-            let bytes = InteractionEvent::new_unchecked(
+            let bytes = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(3),
                 make_saider(),
@@ -3116,7 +3068,7 @@ mod tests {
         /// route through the strict path.
         #[test]
         fn error_invalid_version_string_wrong_kind() {
-            let mut mutated = InteractionEvent::new_unchecked(
+            let mut mutated = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),
@@ -3153,7 +3105,7 @@ mod tests {
         /// value — so the SAID no longer matches).
         #[test]
         fn error_said_mismatch_on_tampered_field() {
-            let mut mutated = InteractionEvent::new_unchecked(
+            let mut mutated = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),
@@ -3182,7 +3134,7 @@ mod tests {
         /// pins the parse layer; this pins the public dispatch layer.
         #[test]
         fn error_unknown_message_type_at_public_dispatch() {
-            let mut bytes = KeriEvent::Interaction(InteractionEvent::new_unchecked(
+            let mut bytes = KeriEvent::Interaction(InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),
@@ -3209,7 +3161,7 @@ mod tests {
         /// or `Message::parse`.
         #[test]
         fn receipt_message_type_rejected_at_key_event_dispatch() {
-            let mut bytes = KeriEvent::Interaction(InteractionEvent::new_unchecked(
+            let mut bytes = KeriEvent::Interaction(InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),

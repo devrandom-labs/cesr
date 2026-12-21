@@ -715,6 +715,7 @@ mod tests {
     use cesr::core::matter::builder::MatterBuilder;
     use cesr::core::matter::code::{CesrCode, DigestCode, VerKeyCode};
     use cesr::core::primitives::Number;
+    use keri_events::InceptionFields;
     use keri_events::InteractionEvent;
     use keri_events::threshold_form::ThresholdForm;
     use keri_events::toad::Toad;
@@ -736,7 +737,7 @@ mod tests {
         let saider_fixture: Said<'static> = Saider::digest(DigestCode::Blake3_256, b"seed")
             .unwrap()
             .into();
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             prefixer.into(),
             Number::new(1),
             saider_fixture.clone(),
@@ -930,20 +931,20 @@ mod tests {
                 .build()
                 .unwrap(),
         );
-        InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(prefix_said),
-            Number::new(0),
-            d_said,
-            vec![verfer],
-            SigningThreshold::Simple(1),
-            vec![diger],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(prefix_said),
+            sn: Number::new(0),
+            said: d_said,
+            keys: vec![verfer],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![diger],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     #[test]

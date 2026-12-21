@@ -19,6 +19,7 @@ use keri_events::{
     BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InteractionEvent, OpaqueSeal,
     RotationEvent, Said, Seal, SigningThreshold, VerifyingKey, WeightedThreshold,
 };
+use keri_events::{InceptionFields, RotationFields};
 use proptest::prelude::*;
 
 /// Namespace for raw→primitive test-fixture builders (keeps them off the
@@ -122,7 +123,7 @@ pub(crate) fn verser(pick: u8) -> Verser<'static> {
 )]
 pub(crate) fn opaque(pick: u8) -> OpaqueSeal<'static> {
     let raw = OPAQUE_POOL[usize::from(pick) % OPAQUE_POOL.len()];
-    OpaqueSeal::new_unchecked(raw)
+    OpaqueSeal::verbatim(raw)
 }
 
 /// A plain-data spec that both generates itself (proptest) and builds its
@@ -328,17 +329,17 @@ impl EventSpec for IcpSpec {
 
     fn build(self) -> Self::Event {
         let (prefix, sn, said, keys, kt, next, nt, wits, bt, config, anchors) = self;
-        InceptionEvent::new_unchecked(
-            prefix.build(),
-            Number::new(sn),
-            Fixture::saider(said),
-            keys.into_iter().map(Fixture::verfer).collect(),
-            kt.build(),
-            next.into_iter().map(Fixture::diger).collect(),
-            nt.build(),
-            wits.into_iter().map(Fixture::witness).collect(),
-            Toad::from_wire(bt),
-            config
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: prefix.build(),
+            sn: Number::new(sn),
+            said: Fixture::saider(said),
+            keys: keys.into_iter().map(Fixture::verfer).collect(),
+            threshold: kt.build(),
+            next_keys: next.into_iter().map(Fixture::diger).collect(),
+            next_threshold: nt.build(),
+            witnesses: wits.into_iter().map(Fixture::witness).collect(),
+            witness_threshold: Toad::from_wire(bt),
+            config: config
                 .iter()
                 .map(|p| {
                     if *p {
@@ -348,9 +349,9 @@ impl EventSpec for IcpSpec {
                     }
                 })
                 .collect(),
-            anchors.into_iter().map(SealSpec::build).collect(),
-            ThresholdForm::HexString,
-        )
+            anchors: anchors.into_iter().map(SealSpec::build).collect(),
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 }
 
@@ -375,21 +376,21 @@ impl EventSpec for RotSpec {
 
     fn build(self) -> Self::Event {
         let (prefix, sn, said, prior, keys, kt, next, nt, wits, bt, anchors) = self;
-        RotationEvent::new_unchecked(
-            prefix.build(),
-            Number::new(sn),
-            Fixture::saider(said),
-            Fixture::saider(prior),
-            keys.into_iter().map(Fixture::verfer).collect(),
-            kt.build(),
-            next.into_iter().map(Fixture::diger).collect(),
-            nt.build(),
-            wits.clone().into_iter().map(Fixture::witness).collect(),
-            wits.into_iter().map(Fixture::witness).collect(),
-            Toad::from_wire(bt),
-            anchors.into_iter().map(SealSpec::build).collect(),
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: prefix.build(),
+            sn: Number::new(sn),
+            said: Fixture::saider(said),
+            prior_event_said: Fixture::saider(prior),
+            keys: keys.into_iter().map(Fixture::verfer).collect(),
+            threshold: kt.build(),
+            next_keys: next.into_iter().map(Fixture::diger).collect(),
+            next_threshold: nt.build(),
+            witness_additions: wits.clone().into_iter().map(Fixture::witness).collect(),
+            witness_removals: wits.into_iter().map(Fixture::witness).collect(),
+            witness_threshold: Toad::from_wire(bt),
+            anchors: anchors.into_iter().map(SealSpec::build).collect(),
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 }
 
@@ -408,7 +409,7 @@ impl EventSpec for IxnSpec {
 
     fn build(self) -> Self::Event {
         let (prefix, sn, said, prior, anchors) = self;
-        InteractionEvent::new_unchecked(
+        InteractionEvent::new(
             prefix.build(),
             Number::new(sn),
             Fixture::saider(said),

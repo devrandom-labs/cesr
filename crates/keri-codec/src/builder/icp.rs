@@ -10,15 +10,15 @@ use cesr::core::primitives::Number;
 use keri_events::SigningThreshold;
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
 use keri_events::threshold_form::ThresholdForm;
-use keri_events::{ConfigTrait, DelegatedInceptionEvent, Identifier, InceptionEvent, Seal};
+use keri_events::{
+    ConfigTrait, DelegatedInceptionEvent, Identifier, InceptionEvent, InceptionFields, Seal,
+};
 
 use super::establishment::KeyConfiguration;
 use super::sealed::Sealed;
 use super::witness::WitnessConfiguration;
 use super::{Direct, EventBuilderState, dummy_saider};
-#[cfg(test)]
-use crate::error::BuilderError;
-use crate::error::CodecError;
+use crate::error::{BuilderError, CodecError};
 use crate::serialize::SerializedEvent;
 use crate::traits::Serialize;
 
@@ -67,7 +67,9 @@ impl InceptionKind for Direct {
 
 impl InceptionKind for Delegated {
     fn seal(self, inception: InceptionEvent<'static>) -> Result<SerializedEvent, CodecError> {
-        DelegatedInceptionEvent::new_unchecked(inception, self.delegator).serialize()
+        DelegatedInceptionEvent::new(inception, self.delegator)
+            .map_err(BuilderError::from)?
+            .serialize()
     }
 }
 
@@ -248,20 +250,21 @@ impl<K: InceptionKind> InceptionChain<Ready, K> {
         let authority = key_configuration.validate()?;
         let (witnesses, witness_threshold) = witness_configuration.validate()?;
 
-        let inception = InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(Said::from_matter(dummy_saider(said_code)?)),
-            Number::new(0),
-            Said::from_matter(dummy_saider(said_code)?),
-            authority.keys,
-            authority.threshold,
-            authority.next_keys,
-            authority.next_threshold,
+        let inception = InceptionEvent::new(InceptionFields {
+            prefix: Identifier::SelfAddressing(Said::from_matter(dummy_saider(said_code)?)),
+            sn: Number::new(0),
+            said: Said::from_matter(dummy_saider(said_code)?),
+            keys: authority.keys,
+            threshold: authority.threshold,
+            next_keys: authority.next_keys,
+            next_threshold: authority.next_threshold,
             witnesses,
             witness_threshold,
             config,
             anchors,
-            authority.threshold_form,
-        );
+            threshold_form: authority.threshold_form,
+        })
+        .map_err(BuilderError::from)?;
 
         self.kind.seal(inception)
     }

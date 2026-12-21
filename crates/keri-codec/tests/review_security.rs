@@ -17,6 +17,7 @@ use keri_codec::{
 use keri_events::{Identifier, KeriEvent, Seal, TelEvent};
 
 use common::{Event, Key, interaction_anchoring, seed};
+use keri_events::{InceptionFields, RotationFields};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 const CORPUS: &str = include_str!("review_numeric.jsonl");
@@ -231,20 +232,20 @@ fn review_core_rejects_zero_next_threshold() -> Fallible<()> {
     let committed = Key::from_seed_bytes(&[0x72; 32])?;
     let template = common::genesis(&controller, &committed)?;
     let build = |said: keri_events::Said<'static>| {
-        InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(said.clone()),
-            Number::new(0),
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(said.clone()),
+            sn: Number::new(0),
             said,
-            vec![controller.verfer.clone()],
-            SigningThreshold::Simple(1),
-            vec![common::commit(&committed.verfer).unwrap()],
-            SigningThreshold::Simple(0),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+            keys: vec![controller.verfer.clone()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![common::commit(&committed.verfer).unwrap()],
+            next_threshold: SigningThreshold::Simple(0),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     };
     let wire = build(template.said).serialize()?;
     let body = KeriEvent::Inception(build(wire.said().clone().into_static()));
@@ -286,21 +287,21 @@ fn review_core_rejects_invalid_next_threshold_on_rotation_without_advancing() ->
     let raw = String::from_utf8(valid.bytes)?.replace("\"nt\":\"1\"", "\"nt\":\"0\"");
     let (bytes, said) = common::reseal_spans(raw.into_bytes(), &[b"\"d\":\""])?;
     SadCodes::from_pairs(&[("d", DigestCode::Blake3_256)])?.verify(&bytes)?;
-    let body = KeriEvent::Rotation(RotationEvent::new_unchecked(
-        rot.prefix().clone().into_static(),
-        rot.sn(),
+    let body = KeriEvent::Rotation(RotationEvent::new_unchecked(RotationFields {
+        prefix: rot.prefix().clone().into_static(),
+        sn: rot.sn(),
         said,
-        rot.prior_event_said().clone().into_static(),
-        rot.keys().to_vec(),
-        rot.threshold().clone(),
-        rot.next_keys().to_vec(),
-        SigningThreshold::Simple(0),
-        rot.witness_additions().to_vec(),
-        rot.witness_removals().to_vec(),
-        rot.witness_threshold(),
-        rot.anchors().to_vec(),
-        rot.threshold_form(),
-    ));
+        prior_event_said: rot.prior_event_said().clone().into_static(),
+        keys: rot.keys().to_vec(),
+        threshold: rot.threshold().clone(),
+        next_keys: rot.next_keys().to_vec(),
+        next_threshold: SigningThreshold::Simple(0),
+        witness_additions: rot.witness_additions().to_vec(),
+        witness_removals: rot.witness_removals().to_vec(),
+        witness_threshold: rot.witness_threshold(),
+        anchors: rot.anchors().to_vec(),
+        threshold_form: rot.threshold_form(),
+    }));
     assert_eq!(body.serialize()?.as_bytes(), bytes);
     let signed =
         Signed::from_host_asserted_parts(&body, &bytes, vec![reveal.sign(&bytes, 0)?], vec![]);

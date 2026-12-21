@@ -277,7 +277,7 @@ impl<'a> RoutedBody<'a> {
             datetime,
             route,
             reply_route,
-            payload: SadBlock::new_unchecked(alloc::borrow::Cow::Borrowed(payload)),
+            payload: SadBlock::verbatim(alloc::borrow::Cow::Borrowed(payload)),
             payload_text: payload,
         })
     }

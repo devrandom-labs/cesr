@@ -25,9 +25,15 @@ impl<'a> InteractionEvent<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Ixn;
 
-    /// Assembles an interaction event without checking its SAID or history.
+    /// Creates an interaction event from its constituent fields.
+    ///
+    /// An interaction event has no structural law that holds without key
+    /// state or serialization, so there is nothing to reject here: the
+    /// `said` is verified over the serialized body by `keri-codec`, and the
+    /// sequence placement (`sn >= 1`, in order) and prior-digest chaining are
+    /// key-state rules enforced by the `keri-rs` fold.
     #[must_use]
-    pub const fn new_unchecked(
+    pub const fn new(
         prefix: Identifier<'a>,
         sn: Number,
         said: Said<'a>,
@@ -118,7 +124,7 @@ mod tests {
 
     #[test]
     fn construct_and_access_fields() {
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(2),
             make_saider(),
@@ -150,7 +156,7 @@ mod tests {
         ) -> &'short InteractionEvent<'short> {
             e
         }
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(2),
             make_saider(),

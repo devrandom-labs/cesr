@@ -23,6 +23,23 @@ use crate::error::OpaqueScanError;
 pub(crate) struct OpaqueScan;
 
 impl OpaqueScan {
+    /// Confirms `payload` is exactly one complete compact-JSON object — the
+    /// write-path counterpart of the read path's [`Self::object_len`] scan.
+    ///
+    /// # Errors
+    ///
+    /// The [`OpaqueScanError`] from the object scan, or
+    /// [`OpaqueScanError::UnexpectedByte`] at the first byte past a complete
+    /// object (no compact-JSON production allows trailing bytes).
+    pub(crate) fn check_payload(payload: &[u8]) -> Result<(), OpaqueScanError> {
+        let len = Self::object_len(payload, &mut JsonBudget::unlimited())?;
+        if len == payload.len() {
+            Ok(())
+        } else {
+            Err(OpaqueScanError::UnexpectedByte { offset: len })
+        }
+    }
+
     /// Byte length of one complete compact-JSON object at the start of `input`.
     ///
     /// Iterative — nesting depth costs heap (one container-kind entry per open

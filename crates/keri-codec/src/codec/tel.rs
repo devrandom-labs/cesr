@@ -27,7 +27,7 @@ use cesr::core::primitives::Ordinal;
 use cesr::core::version::SerializationKind;
 use keri_events::MessageType;
 use keri_events::TelEvent;
-use keri_events::tel::{RegistryInception, RegistryRotation};
+use keri_events::tel::{BackedAnchorError, RegistryInception, RegistryRotation};
 use keri_events::threshold_form::ThresholdForm;
 
 #[cfg(feature = "alloc")]
@@ -446,7 +446,7 @@ impl TelBodyRef<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`BuilderError::NonEventBackerAnchor`](crate::error::BuilderError)
+    /// Returns [`BuilderError::BackedAnchor`](crate::error::BuilderError)
     /// if a backed event's `ra` anchor is not the event-seal shape (the
     /// only form keripy's `SealEvent` anchor renders), or the head-writer's
     /// version-grammar errors.
@@ -578,7 +578,7 @@ impl EventSealRef for keri_events::Seal<'_> {
     fn event_seal(&self) -> Result<&Self, CodecError> {
         match self {
             Self::Event { .. } => Ok(self),
-            _ => Err(BuilderError::NonEventBackerAnchor.into()),
+            _ => Err(BuilderError::from(BackedAnchorError).into()),
         }
     }
 }

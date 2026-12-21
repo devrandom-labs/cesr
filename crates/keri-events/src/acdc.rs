@@ -29,6 +29,30 @@ use cesr::core::primitives::Noncer;
 use crate::identifier::Identifier;
 use crate::primitive::{Digest, Said};
 
+/// The attributes of a credential: the attributes section (`a`) or its
+/// aggregate digest (`A`), never both (keripy `SerderACDC` field domain
+/// `alts=dict(a="A", A="a")`, `core/serdering.py`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AcdcAttributes<'a> {
+    /// Attributes section (`a`) — block or bare SAID; the block's `a.i`
+    /// names the issuee (keripy `attrib`/`issuee`).
+    Section(AcdcField<'a, SadBlock<'a>>),
+    /// Aggregate attributes (`A`) — the digest form of the attributes
+    /// section (keripy `aggreg`).
+    Aggregate(Digest<'a>),
+}
+
+impl AcdcAttributes<'_> {
+    /// Detach from the source buffer by owning every borrowed field.
+    #[must_use]
+    pub fn into_static(self) -> AcdcAttributes<'static> {
+        match self {
+            Self::Section(section) => AcdcAttributes::Section(section.into_static()),
+            Self::Aggregate(digest) => AcdcAttributes::Aggregate(digest.into_static()),
+        }
+    }
+}
+
 /// A SAIDified field map carried verbatim — the generic ACDC block.
 ///
 /// Attributes, edges, rules, and status blocks are schema-defined or
@@ -41,9 +65,15 @@ use crate::primitive::{Digest, Said};
 pub struct SadBlock<'a>(Cow<'a, str>);
 
 impl<'a> SadBlock<'a> {
-    /// Wraps a raw SAD block without checking its JSON syntax or SAID.
+    /// Wraps a SAD block payload verbatim.
+    ///
+    /// Contract: `payload` is exactly one well-formed *compact* JSON object.
+    /// This crate does not parse JSON (validation was moved to the crate
+    /// that owns JSON, #193 P3), so the contract is the caller's: every
+    /// `keri-codec` call site constructs a block only from a span its strict
+    /// scanner has already accepted. The payload's own SAID is not checked.
     #[must_use]
-    pub const fn new_unchecked(payload: Cow<'a, str>) -> Self {
+    pub const fn verbatim(payload: Cow<'a, str>) -> Self {
         Self(payload)
     }
 
@@ -88,6 +118,28 @@ impl<'a> AcdcField<'a, SadBlock<'a>> {
     }
 }
 
+/// The constituent fields of an [`Acdc`], named so its constructor takes
+/// one value instead of positional arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcdcFields<'a> {
+    /// The credential's SAID (`d`).
+    pub said: Said<'a>,
+    /// Salty uuid nonce (`u`).
+    pub nonce: Option<Noncer<'a>>,
+    /// Issuer identifier (`i`).
+    pub issuer: Identifier<'a>,
+    /// Registry reference (`ri`).
+    pub registry: Option<AcdcField<'a, SadBlock<'a>>>,
+    /// Schema (`s`).
+    pub schema: AcdcField<'a, SadBlock<'a>>,
+    /// Attributes (`a`) or aggregate attributes (`A`).
+    pub attributes: Option<AcdcAttributes<'a>>,
+    /// Edges (`e`).
+    pub edges: Option<AcdcField<'a, SadBlock<'a>>>,
+    /// Rules (`r`).
+    pub rules: Option<AcdcField<'a, SadBlock<'a>>>,
+}
+
 /// An ACDC v1.1 credential SAD (keripy `SerderACDC`, protocol
 /// `Protocols.acdc`).
 ///
@@ -109,12 +161,8 @@ pub struct Acdc<'a> {
     registry: Option<AcdcField<'a, SadBlock<'a>>>,
     /// Schema (`s`) — required; block or bare SAID (keripy `schema`).
     schema: AcdcField<'a, SadBlock<'a>>,
-    /// Attributes (`a`) — block or bare SAID; the block's `a.i` names
-    /// the issuee (keripy `attrib`/`issuee`).
-    attributes: Option<AcdcField<'a, SadBlock<'a>>>,
-    /// Aggregate attributes (`A`) — the digest form of the attributes
-    /// section (keripy `aggreg`).
-    aggregate_attributes: Option<Digest<'a>>,
+    /// Attributes (`a`) or aggregate attributes (`A`) — alternates.
+    attributes: Option<AcdcAttributes<'a>>,
     /// Edges (`e`) — block or bare SAID (keripy `edge`); typed as the
     /// generic SAIDified block pending the bounded edge-form pass.
     edges: Option<AcdcField<'a, SadBlock<'a>>>,
@@ -123,23 +171,24 @@ pub struct Acdc<'a> {
 }
 
 impl<'a> Acdc<'a> {
-    /// Creates a credential from constituent fields without checking its SAID.
+    /// Creates a credential from its constituent fields.
+    ///
+    /// The attribute alternates are exclusive by construction
+    /// ([`AcdcAttributes`]), so no structural law is left to reject here: the
+    /// `said` and every nested block's SAID are verified over the serialized
+    /// body by `keri-codec`.
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "constructor mirrors the full field set"
-    )]
-    pub const fn new_unchecked(
-        said: Said<'a>,
-        nonce: Option<Noncer<'a>>,
-        issuer: Identifier<'a>,
-        registry: Option<AcdcField<'a, SadBlock<'a>>>,
-        schema: AcdcField<'a, SadBlock<'a>>,
-        attributes: Option<AcdcField<'a, SadBlock<'a>>>,
-        aggregate_attributes: Option<Digest<'a>>,
-        edges: Option<AcdcField<'a, SadBlock<'a>>>,
-        rules: Option<AcdcField<'a, SadBlock<'a>>>,
-    ) -> Self {
+    pub fn new(fields: AcdcFields<'a>) -> Self {
+        let AcdcFields {
+            said,
+            nonce,
+            issuer,
+            registry,
+            schema,
+            attributes,
+            edges,
+            rules,
+        } = fields;
         Self {
             said,
             nonce,
@@ -147,7 +196,6 @@ impl<'a> Acdc<'a> {
             registry,
             schema,
             attributes,
-            aggregate_attributes,
             edges,
             rules,
         }
@@ -186,13 +234,26 @@ impl<'a> Acdc<'a> {
     /// Attributes (`a`).
     #[must_use]
     pub const fn attributes(&self) -> Option<&AcdcField<'a, SadBlock<'a>>> {
-        self.attributes.as_ref()
+        match &self.attributes {
+            Some(AcdcAttributes::Section(section)) => Some(section),
+            Some(AcdcAttributes::Aggregate(_)) | None => None,
+        }
     }
 
     /// Aggregate attributes (`A`).
     #[must_use]
     pub const fn aggregate_attributes(&self) -> Option<&Digest<'a>> {
-        self.aggregate_attributes.as_ref()
+        match &self.attributes {
+            Some(AcdcAttributes::Aggregate(digest)) => Some(digest),
+            Some(AcdcAttributes::Section(_)) | None => None,
+        }
+    }
+
+    /// Attributes section (`a`) or aggregate attributes (`A`), whichever
+    /// the credential carries.
+    #[must_use]
+    pub const fn attribute_alternate(&self) -> Option<&AcdcAttributes<'a>> {
+        self.attributes.as_ref()
     }
 
     /// Edges (`e`).
@@ -216,8 +277,7 @@ impl<'a> Acdc<'a> {
             issuer: self.issuer.into_static(),
             registry: self.registry.map(AcdcField::into_static),
             schema: self.schema.into_static(),
-            attributes: self.attributes.map(AcdcField::into_static),
-            aggregate_attributes: self.aggregate_attributes.map(Digest::into_static),
+            attributes: self.attributes.map(AcdcAttributes::into_static),
             edges: self.edges.map(AcdcField::into_static),
             rules: self.rules.map(AcdcField::into_static),
         }
@@ -265,7 +325,7 @@ mod tests {
     }
 
     fn block() -> SadBlock<'static> {
-        SadBlock::new_unchecked(Cow::<str>::Owned(SCHEMA_BLOCK.to_owned()))
+        SadBlock::verbatim(Cow::<str>::Owned(SCHEMA_BLOCK.to_owned()))
     }
 
     fn nonce() -> Noncer<'static> {
@@ -290,17 +350,16 @@ mod tests {
 
     #[test]
     fn construct_minimal_credential_with_schema_said() {
-        let credential = Acdc::new_unchecked(
-            saider(),
-            None,
-            issuer(),
-            None,
-            AcdcField::Said(saider()),
-            None,
-            None,
-            None,
-            None,
-        );
+        let credential = Acdc::new(AcdcFields {
+            said: saider(),
+            nonce: None,
+            issuer: issuer(),
+            registry: None,
+            schema: AcdcField::Said(saider()),
+            attributes: None,
+            edges: None,
+            rules: None,
+        });
         assert_eq!(credential.said(), &saider());
         assert!(credential.nonce().is_none());
         assert_eq!(credential.issuer(), &issuer());
@@ -314,26 +373,49 @@ mod tests {
 
     #[test]
     fn construct_full_credential_and_access_fields() {
-        let credential = Acdc::new_unchecked(
-            saider(),
-            Some(nonce()),
-            issuer(),
-            Some(AcdcField::Said(saider())),
-            AcdcField::Block(block()),
-            Some(AcdcField::Block(block())),
-            Some(digester()),
-            Some(AcdcField::Said(saider())),
-            Some(AcdcField::Block(block())),
-        );
+        let credential = Acdc::new(AcdcFields {
+            said: saider(),
+            nonce: Some(nonce()),
+            issuer: issuer(),
+            registry: Some(AcdcField::Said(saider())),
+            schema: AcdcField::Block(block()),
+            attributes: Some(AcdcAttributes::Section(AcdcField::Block(block()))),
+            edges: Some(AcdcField::Said(saider())),
+            rules: Some(AcdcField::Block(block())),
+        });
         assert_eq!(credential.said(), &saider());
         assert_eq!(credential.nonce(), Some(&nonce()));
         assert_eq!(credential.issuer(), &issuer());
         assert_eq!(credential.registry(), Some(&AcdcField::Said(saider())));
         assert_eq!(credential.schema(), &AcdcField::Block(block()));
         assert_eq!(credential.attributes(), Some(&AcdcField::Block(block())));
-        assert_eq!(credential.aggregate_attributes(), Some(&digester()));
+        assert_eq!(credential.aggregate_attributes(), None);
+        assert_eq!(
+            credential.attribute_alternate(),
+            Some(&AcdcAttributes::Section(AcdcField::Block(block())))
+        );
         assert_eq!(credential.edges(), Some(&AcdcField::Said(saider())));
         assert_eq!(credential.rules(), Some(&AcdcField::Block(block())));
+    }
+
+    #[test]
+    fn aggregate_attributes_exclude_the_section() {
+        let credential = Acdc::new(AcdcFields {
+            said: saider(),
+            nonce: None,
+            issuer: issuer(),
+            registry: None,
+            schema: AcdcField::Said(saider()),
+            attributes: Some(AcdcAttributes::Aggregate(digester())),
+            edges: None,
+            rules: None,
+        });
+        assert_eq!(credential.aggregate_attributes(), Some(&digester()));
+        assert_eq!(credential.attributes(), None);
+        assert_eq!(
+            credential.into_static().attribute_alternate(),
+            Some(&AcdcAttributes::Aggregate(digester()))
+        );
     }
 
     #[test]
@@ -349,7 +431,7 @@ mod tests {
     fn sad_block_preserves_payload_verbatim() {
         let payload = r#"{"d":"Ek00","n":"Eek00","s":"Esaid"}"#;
         let buffer = payload.to_owned();
-        let section = SadBlock::new_unchecked(Cow::<str>::Borrowed(buffer.as_str()));
+        let section = SadBlock::verbatim(Cow::<str>::Borrowed(buffer.as_str()));
         assert_eq!(section.payload(), payload);
         let owned = section.into_static();
         assert_eq!(owned.payload(), payload);
@@ -358,19 +440,16 @@ mod tests {
     #[test]
     fn into_static_detaches_all_borrowed_fields() {
         let buffer = SCHEMA_BLOCK.to_owned();
-        let credential = Acdc::new_unchecked(
-            saider(),
-            Some(nonce()),
-            issuer(),
-            Some(AcdcField::Said(saider())),
-            AcdcField::Block(SadBlock::new_unchecked(Cow::<str>::Borrowed(
-                buffer.as_str(),
-            ))),
-            Some(AcdcField::Said(saider())),
-            Some(digester()),
-            None,
-            None,
-        );
+        let credential = Acdc::new(AcdcFields {
+            said: saider(),
+            nonce: Some(nonce()),
+            issuer: issuer(),
+            registry: Some(AcdcField::Said(saider())),
+            schema: AcdcField::Block(SadBlock::verbatim(Cow::<str>::Borrowed(buffer.as_str()))),
+            attributes: Some(AcdcAttributes::Section(AcdcField::Said(saider()))),
+            edges: None,
+            rules: None,
+        });
         let owned = credential.into_static();
         assert_eq!(owned.said(), &saider());
         assert_eq!(payload_of(owned.schema()), Some(SCHEMA_BLOCK));

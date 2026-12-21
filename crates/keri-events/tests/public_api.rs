@@ -13,7 +13,7 @@ const fn assert_value_traits<T: Clone + Debug + PartialEq + Eq>() {}
 fn public_data_contract_is_explicit_without_feature_unification() {
     assert_value_traits::<KeriEvent<'static>>();
 
-    let raw = SadBlock::new_unchecked(Cow::Borrowed("{}"));
+    let raw = SadBlock::verbatim(Cow::Borrowed("{}"));
     assert_eq!(raw.payload(), "{}");
     assert_eq!(raw.clone(), raw);
 }

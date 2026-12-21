@@ -65,7 +65,7 @@ impl Encode for Seal<'_> {
                 d.encode(out);
                 out.push(b'}');
             }
-            // Verbatim: the payload is compact JSON by `new_unchecked`'s caller
+            // Verbatim: the payload is compact JSON by `OpaqueSeal::verbatim`'s caller
             // contract (the strict reader enforces it via `OpaqueScan` before
             // construction); re-escaping through `write_str` would corrupt it.
             Seal::Opaque(raw) => out.extend_from_slice(raw.as_str().as_bytes()),
@@ -128,7 +128,7 @@ impl<'a> FromWire<ParsedSeal<'a>> for Seal<'a> {
             // `OpaqueScan::object_len`) already proved the span is one
             // well-formed compact object, so wrapping it is a verbatim,
             // infallible move — no re-validation (#193 P3).
-            ParsedSeal::Opaque { raw } => Ok(Seal::Opaque(OpaqueSeal::new_unchecked(raw))),
+            ParsedSeal::Opaque { raw } => Ok(Seal::Opaque(OpaqueSeal::verbatim(raw))),
         }
     }
 }
@@ -379,7 +379,7 @@ mod tests {
         // must preserve them byte-for-byte.
         let payload = "{\"x\":1e2,\"u\":\"\\u00e9\"}";
         assert_eq!(
-            encoded(&Seal::Opaque(OpaqueSeal::new_unchecked(payload))),
+            encoded(&Seal::Opaque(OpaqueSeal::verbatim(payload))),
             payload
         );
     }
@@ -413,7 +413,7 @@ mod tests {
                 t: make_verser(),
                 d: make_saider(),
             },
-            Seal::Opaque(OpaqueSeal::new_unchecked("{\"app\":[1,2]}")),
+            Seal::Opaque(OpaqueSeal::verbatim("{\"app\":[1,2]}")),
         ];
         for seal in &seals {
             let mut buf = Vec::new();

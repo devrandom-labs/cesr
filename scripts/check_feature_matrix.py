@@ -3,6 +3,9 @@
 
 Each manifest has one path dependency, so workspace dev dependencies and Cargo's
 feature unification cannot make a broken standalone feature look healthy.
+
+On the host it also proves the keri-events construction seal: a downstream
+consumer without `test-utils` cannot name any unchecked constructor.
 """
 
 import argparse
@@ -33,6 +36,30 @@ PROFILES = (
     ("keri-rs", "wire", "wire"),
     ("keri-rs", "std,wire", "std-wire"),
     ("keri-rs", "credential-verification", "credential"),
+)
+
+
+# Unchecked constructors that exist only behind keri-events `test-utils`: each
+# probe must fail to compile without the feature (E0599) and compile with it.
+SEALED_CONSTRUCTORS = (
+    "InceptionEvent",
+    "RotationEvent",
+    "DelegatedInceptionEvent",
+    "DelegatedRotationEvent",
+    "RegistryInception",
+    "RegistryRotation",
+    "BackedIssue",
+    "BackedRevoke",
+)
+# Types with no unchecked constructor under any feature: their every law is
+# enforced by `new` or by the type itself, so the probe fails either way.
+ABSENT_CONSTRUCTORS = (
+    "InteractionEvent",
+    "Issue",
+    "Revoke",
+    "Acdc",
+    "OpaqueSeal",
+    "SadBlock",
 )
 
 
@@ -102,6 +129,53 @@ def check_profile(directory, package, features, label, target):
     return result.returncode == 0 and resolution_ok
 
 
+def probe_constructor(directory, type_name, features):
+    label = "test-utils" if features else "production"
+    project = directory / f"seal-{type_name}-{label}"
+    (project / "src").mkdir(parents=True)
+    (project / "src" / "lib.rs").write_text(
+        f"pub fn probe() {{\n    let _ = keri_events::{type_name}::new_unchecked;\n}}\n"
+    )
+    selected = ", ".join(f'"{feature}"' for feature in features)
+    (project / "Cargo.toml").write_text(
+        f'[package]\nname = "seal-{type_name.lower()}-{label}"\nversion = "0.0.0"\n'
+        f'edition = "2024"\n[dependencies]\n'
+        f'keri-events = {{ path = "{crate_path("keri-events")}", features = [{selected}] }}\n'
+    )
+    command = ["cargo", "check", "--offline", "--manifest-path", str(project / "Cargo.toml")]
+    return subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+
+
+def unresolved_constructor(result, type_name):
+    return (
+        result.returncode != 0
+        and "error[E0599]" in result.stderr
+        and "new_unchecked" in result.stderr
+        and type_name in result.stderr
+    )
+
+
+def check_seal(directory):
+    results = []
+    for type_name in SEALED_CONSTRUCTORS + ABSENT_CONSTRUCTORS:
+        production = probe_constructor(directory, type_name, ())
+        sealed = unresolved_constructor(production, type_name)
+        forging = probe_constructor(directory, type_name, ("test-utils",))
+        if type_name in SEALED_CONSTRUCTORS:
+            control = forging.returncode == 0
+            kind = "sealed"
+        else:
+            control = unresolved_constructor(forging, type_name)
+            kind = "absent"
+        ok = sealed and control
+        print(f"keri-events  seal:{type_name:24} {kind:26} {'PASS' if ok else 'FAIL'}", flush=True)
+        if not ok:
+            for result in (production, forging):
+                print("\n".join(result.stderr.splitlines()[-12:]), file=sys.stderr, flush=True)
+        results.append(ok)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Cargo target triple; default is the host")
@@ -117,6 +191,8 @@ def main():
             check_profile(directory, package, features, label, args.target)
             for package, features, label in PROFILES
         ]
+        if not args.target:
+            results.extend(check_seal(directory))
     return 0 if all(results) else 1
 
 

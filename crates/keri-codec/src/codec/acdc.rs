@@ -27,7 +27,7 @@ use core::str;
 
 use crate::codec::Encode;
 use crate::codec::scanner::Scanner;
-use crate::error::{BuilderError, CodecError, InternalError, VersionGrammarError};
+use crate::error::{CodecError, InternalError, VersionGrammarError};
 use crate::said::SadCodes;
 use crate::traits::JsonLimits;
 use cesr::core::matter::code::DigestCode;
@@ -53,14 +53,22 @@ pub(crate) struct ParsedAcdc<'a> {
     pub(crate) registry: Option<AcdcFieldSpan<'a>>,
     /// Schema (`s`) — block-or-SAID, required.
     pub(crate) schema: AcdcFieldSpan<'a>,
-    /// Attributes (`a`) — block-or-SAID.
-    pub(crate) attributes: Option<AcdcFieldSpan<'a>>,
-    /// Aggregate attributes (`A`).
-    pub(crate) aggregate_attributes: Option<&'a str>,
+    /// Attributes (`a`, block-or-SAID) or aggregate attributes (`A`).
+    pub(crate) attributes: Option<AcdcAttributesSpan<'a>>,
     /// Edges (`e`) — block-or-SAID.
     pub(crate) edges: Option<AcdcFieldSpan<'a>>,
     /// Rules (`r`) — block-or-SAID.
     pub(crate) rules: Option<AcdcFieldSpan<'a>>,
+}
+
+/// The scanned attribute alternate: the attributes section (`a`) or the
+/// aggregate attributes digest (`A`) — never both.
+#[derive(Debug)]
+pub(crate) enum AcdcAttributesSpan<'a> {
+    /// The attributes section (`a`), block-or-SAID.
+    Section(AcdcFieldSpan<'a>),
+    /// The aggregate attributes digest string span (`A`).
+    Aggregate(&'a str),
 }
 
 /// One block-or-SAID field as scanned: either a string span (the bare-Said
@@ -108,7 +116,10 @@ impl<'a> ParsedAcdc<'a> {
         let spans = [
             self.registry.as_ref(),
             Some(&self.schema),
-            self.attributes.as_ref(),
+            match &self.attributes {
+                Some(AcdcAttributesSpan::Section(section)) => Some(section),
+                Some(AcdcAttributesSpan::Aggregate(_)) | None => None,
+            },
             self.edges.as_ref(),
             self.rules.as_ref(),
         ];
@@ -143,13 +154,17 @@ impl<'a> ParsedAcdc<'a> {
         let Some(schema) = schema_span else {
             return Err(sc.err_at(s_at, ",\"s\":").into());
         };
-        let attributes = Self::optional(&mut sc, ",\"a\":", Self::field_span)?;
+        let section = Self::optional(&mut sc, ",\"a\":", Self::field_span)?;
         let aggregate_at = sc.pos;
-        let aggregate_attributes =
-            Self::optional(&mut sc, ",\"A\":", |inner| Ok(inner.string()?.value))?;
-        if attributes.is_some() && aggregate_attributes.is_some() {
-            return Err(sc.err_at(aggregate_at, "only one of a and A").into());
-        }
+        let aggregate = Self::optional(&mut sc, ",\"A\":", |inner| Ok(inner.string()?.value))?;
+        let attributes = match (section, aggregate) {
+            (Some(_), Some(_)) => {
+                return Err(sc.err_at(aggregate_at, "only one of a and A").into());
+            }
+            (Some(section_span), None) => Some(AcdcAttributesSpan::Section(section_span)),
+            (None, Some(digest_span)) => Some(AcdcAttributesSpan::Aggregate(digest_span)),
+            (None, None) => None,
+        };
         let edges = Self::optional(&mut sc, ",\"e\":", Self::field_span)?;
         let rules = Self::optional(&mut sc, ",\"r\":", Self::field_span)?;
         sc.expect("}")?;
@@ -161,7 +176,6 @@ impl<'a> ParsedAcdc<'a> {
             registry,
             schema,
             attributes,
-            aggregate_attributes,
             edges,
             rules,
         })
@@ -268,9 +282,6 @@ impl AcdcBodyRef<'_> {
         said_placeholder: &str,
         buf: &mut Vec<u8>,
     ) -> Result<(), CodecError> {
-        if self.0.attributes().is_some() && self.0.aggregate_attributes().is_some() {
-            return Err(BuilderError::AcdcAlternateAttributes.into());
-        }
         let vs = VersionString::new(Protocol::Acdc, 1, 0, SerializationKind::Json, 0)
             .map_err(VersionGrammarError::from)?
             .to_str();
@@ -288,13 +299,13 @@ impl AcdcBodyRef<'_> {
         self.0.issuer().encode(buf);
         if let Some(registry) = self.0.registry() {
             buf.extend_from_slice(b",\"ri\":");
-            Self::encode_field(registry, buf);
+            Self::encode_field(registry, buf)?;
         }
         buf.extend_from_slice(b",\"s\":");
-        Self::encode_field(self.0.schema(), buf);
+        Self::encode_field(self.0.schema(), buf)?;
         if let Some(attributes) = self.0.attributes() {
             buf.extend_from_slice(b",\"a\":");
-            Self::encode_field(attributes, buf);
+            Self::encode_field(attributes, buf)?;
         }
         if let Some(digest) = self.0.aggregate_attributes() {
             buf.extend_from_slice(b",\"A\":");
@@ -302,11 +313,11 @@ impl AcdcBodyRef<'_> {
         }
         if let Some(edges) = self.0.edges() {
             buf.extend_from_slice(b",\"e\":");
-            Self::encode_field(edges, buf);
+            Self::encode_field(edges, buf)?;
         }
         if let Some(rules) = self.0.rules() {
             buf.extend_from_slice(b",\"r\":");
-            Self::encode_field(rules, buf);
+            Self::encode_field(rules, buf)?;
         }
         buf.push(b'}');
         Ok(())
@@ -315,10 +326,24 @@ impl AcdcBodyRef<'_> {
     /// Render one block-or-SAID field: a quoted qb64 string, or the block's
     /// payload bytes verbatim (canonical JSON — re-rendering would not be
     /// guaranteed byte-identical for nested-SAID blocks).
-    fn encode_field(field: &AcdcField<'_, SadBlock<'_>>, buf: &mut Vec<u8>) {
+    /// Renders a block-or-SAID field. A block payload is spliced verbatim
+    /// only after the same strict object scan the read path applies
+    /// ([`Scanner::object_value_span`]) accepts it whole, so the writer
+    /// enforces the [`SadBlock`] compact-JSON contract instead of trusting
+    /// its caller.
+    fn encode_field(
+        field: &AcdcField<'_, SadBlock<'_>>,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), CodecError> {
         match field {
             AcdcField::Said(said) => said.encode(buf),
-            AcdcField::Block(block) => buf.extend_from_slice(block.payload().as_bytes()),
+            AcdcField::Block(block) => {
+                let mut scanner = Scanner::new(block.payload().as_bytes());
+                scanner.object_value_span()?;
+                scanner.finish()?;
+                buf.extend_from_slice(block.payload().as_bytes());
+            }
         }
+        Ok(())
     }
 }

@@ -24,8 +24,8 @@ use keri_codec::{Deserialize, Serialize};
 use keri_events::KeriEvent;
 use keri_events::SigningThreshold;
 use keri_events::{
-    BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InteractionEvent, Said, Seal,
-    ThresholdForm, Toad, VerifyingKey,
+    BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InceptionFields,
+    InteractionEvent, Said, Seal, ThresholdForm, Toad, VerifyingKey,
 };
 
 fn prefixer(byte: u8) -> BasicPrefix<'static> {
@@ -86,32 +86,32 @@ fn single_witness_toad() -> Toad {
 /// A representative inception: two keys, two next-key digests, one witness,
 /// one config trait, two anchors.
 fn fixture_icp() -> InceptionEvent<'static> {
-    InceptionEvent::new_unchecked(
-        Identifier::Basic(prefixer(0)),
-        Number::new(0),
-        saider(1),
-        vec![verfer(2), verfer(3)],
-        SigningThreshold::Simple(2),
-        vec![diger(4), diger(5)],
-        SigningThreshold::Simple(2),
-        vec![prefixer(6)],
-        single_witness_toad(),
-        vec![ConfigTrait::EstOnly],
-        vec![
+    InceptionEvent::new_unchecked(InceptionFields {
+        prefix: Identifier::Basic(prefixer(0)),
+        sn: Number::new(0),
+        said: saider(1),
+        keys: vec![verfer(2), verfer(3)],
+        threshold: SigningThreshold::Simple(2),
+        next_keys: vec![diger(4), diger(5)],
+        next_threshold: SigningThreshold::Simple(2),
+        witnesses: vec![prefixer(6)],
+        witness_threshold: single_witness_toad(),
+        config: vec![ConfigTrait::EstOnly],
+        anchors: vec![
             Seal::Digest { d: saider(7) },
             Seal::Source {
                 s: Number::new(3),
                 d: saider(8),
             },
         ],
-        ThresholdForm::HexString,
-    )
+        threshold_form: ThresholdForm::HexString,
+    })
 }
 
 /// An anchor-heavy interaction: 16 digest seals (the value-array hot loop).
 fn fixture_ixn() -> InteractionEvent<'static> {
     let anchors = (0..16_u8).map(|i| Seal::Digest { d: saider(i) }).collect();
-    InteractionEvent::new_unchecked(
+    InteractionEvent::new(
         Identifier::Basic(prefixer(0)),
         Number::new(1),
         saider(1),

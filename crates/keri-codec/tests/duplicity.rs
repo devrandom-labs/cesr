@@ -15,6 +15,7 @@ use keri::{
     SameSnVerdict,
 };
 use keri_codec::Serialize;
+use keri_events::InceptionFields;
 use keri_events::{ConfigTrait, InceptionEvent, KeriEvent, Seal};
 
 /// icp → ixn1 → ixn2: a rot at sn 1 or 2 supersedes (lastEst.s = 0 < sn).
@@ -218,20 +219,20 @@ fn competing_inception_is_duplicitous() -> Fallible<()> {
     let KeriEvent::Inception(body) = &icp.parsed else {
         return Err("basic inception fixture has wrong kind".into());
     };
-    let different_config = InceptionEvent::new_unchecked(
-        body.prefix().clone(),
-        body.sn(),
-        body.said().clone(),
-        body.keys().to_vec(),
-        body.threshold().clone(),
-        body.next_keys().to_vec(),
-        body.next_threshold().clone(),
-        body.witnesses().to_vec(),
-        body.witness_threshold(),
-        vec![ConfigTrait::DoNotDelegate],
-        vec![],
-        body.threshold_form(),
-    );
+    let different_config = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: body.prefix().clone(),
+        sn: body.sn(),
+        said: body.said().clone(),
+        keys: body.keys().to_vec(),
+        threshold: body.threshold().clone(),
+        next_keys: body.next_keys().to_vec(),
+        next_threshold: body.next_threshold().clone(),
+        witnesses: body.witnesses().to_vec(),
+        witness_threshold: body.witness_threshold(),
+        config: vec![ConfigTrait::DoNotDelegate],
+        anchors: vec![],
+        threshold_form: body.threshold_form(),
+    });
     let serialized = different_config.serialize()?;
     let icp2 = Event::build(
         serialized.as_bytes().to_vec(),

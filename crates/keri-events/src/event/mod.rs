@@ -20,9 +20,9 @@ pub mod interaction;
 pub mod rotation;
 
 pub use delegation::{DelegatedInceptionEvent, DelegatedRotationEvent};
-pub use inception::InceptionEvent;
+pub use inception::{InceptionEvent, InceptionFields};
 pub use interaction::InteractionEvent;
-pub use rotation::RotationEvent;
+pub use rotation::{RotationEvent, RotationFields};
 
 /// A unified KERI event encompassing all event types.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,20 +195,20 @@ mod tests {
         use crate::toad::Toad;
         use cesr::core::primitives::Number;
 
-        InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![ConfigTrait::EstOnly],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![ConfigTrait::EstOnly],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn make_interaction() -> InteractionEvent<'static> {
@@ -218,7 +218,7 @@ mod tests {
     fn make_interaction_with_anchors(anchors: Vec<Seal<'static>>) -> InteractionEvent<'static> {
         use cesr::core::primitives::Number;
 
-        InteractionEvent::new_unchecked(
+        InteractionEvent::new(
             make_prefixer().into(),
             Number::new(1),
             make_saider(),

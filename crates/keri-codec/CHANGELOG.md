@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- [**breaking**] Production event construction goes through the checked
+  `keri-events` constructors; this crate no longer depends on any unchecked
+  constructor outside its tests.
+- [**breaking**] `DeserializeError::DelegatedPrefixNotDigestive` becomes
+  `DeserializeError::DelegatedPrefix(DelegatedPrefixError)`;
+  `BuilderError::NonEventBackerAnchor` becomes
+  `BuilderError::BackedAnchor(BackedAnchorError)`; `BuilderError` gains
+  `DelegatedPrefix(DelegatedPrefixError)`.
+- [**breaking**] `BuilderError::AcdcAlternateAttributes` is removed: an ACDC
+  holding both `a` and `A` is unrepresentable in `keri-events`, and the parser
+  still rejects such bodies.
+
+### Fixed
+
+- Serialization validates opaque seal payloads and ACDC block payloads before
+  splicing them: a non-canonical, truncated, non-object or duplicate-key
+  payload is rejected with `BuilderError::InvalidOpaqueAnchor { index, source }`
+  (events) or `DeserializeError::NonCanonical` (ACDC blocks) instead of
+  emitting bytes the read path would refuse.
+
 ## [0.10.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.9.0...keri-codec-v0.10.0) - 2026-10-02
 
 ### Added

@@ -30,7 +30,10 @@ use cesr::crypto::error::DigestError;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::ParseError;
 use keri_events::toad::ToadError;
-use keri_events::{InceptionIdentityError, MemberSetError, SigningThresholdError};
+use keri_events::{
+    BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
+    MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError,
+};
 
 /// Version-string grammar failures: parsing or constructing the CESR version
 /// string, or a version string that parsed but violates a codec-level rule.
@@ -186,8 +189,8 @@ pub enum DeserializeError {
     InceptionIdentity(#[from] InceptionIdentityError),
 
     /// Delegated key events require a digestive identifier prefix.
-    #[error("delegated key event requires a digestive identifier prefix")]
-    DelegatedPrefixNotDigestive,
+    #[error(transparent)]
+    DelegatedPrefix(#[from] DelegatedPrefixError),
     /// Unknown message type code in the `t` field.
     #[error("unknown message type: {0}")]
     UnknownMessageType(String),
@@ -334,18 +337,19 @@ pub enum DeserializeError {
 /// they are codec bugs, carried by [`InternalError`].
 #[derive(Debug, thiserror::Error)]
 pub enum BuilderError {
-    /// ACDC v1 has alternate attribute fields: `a` and `A` cannot coexist.
-    #[error("ACDC attributes a and A are alternates")]
-    AcdcAlternateAttributes,
     /// Static witness membership law violated during construction.
     #[error(transparent)]
     MemberSet(#[from] MemberSetError),
-    /// A delegated rotation requires a digestive identifier prefix.
-    #[error("delegated rotation requires a digestive identifier prefix")]
-    DelegatedPrefixNotDigestive,
+    /// A delegated key event requires a digestive identifier prefix.
+    #[error(transparent)]
+    DelegatedPrefix(#[from] DelegatedPrefixError),
     /// Witness-threshold domain rule violated.
     #[error(transparent)]
     Toad(#[from] ToadError),
+    /// An inception prefix does not match its controlling authority — the
+    /// build-time counterpart of [`DeserializeError::InceptionIdentity`].
+    #[error(transparent)]
+    InceptionIdentity(#[from] InceptionIdentityError),
 
     /// A key list that must be non-empty.
     #[error("`{0}` must not be empty")]
@@ -365,8 +369,22 @@ pub enum BuilderError {
 
     /// A backed event's `ra` anchor that is not the event-seal shape — the
     /// only form keripy's `SealEvent` anchor renders on the TEL wire.
-    #[error("backed event `ra` anchor must be an event seal {{i,s,d}}")]
-    NonEventBackerAnchor,
+    #[error(transparent)]
+    BackedAnchor(#[from] BackedAnchorError),
+
+    /// An opaque anchor (`a[index]`) that is not exactly one compact-JSON
+    /// object — the write-path counterpart of
+    /// [`DeserializeError::InvalidAnchor`]. `OpaqueSeal` carries its payload
+    /// verbatim, so the writer enforces its contract before splicing it.
+    #[error("anchor {index} is not exactly one compact-JSON object: {source}")]
+    InvalidOpaqueAnchor {
+        /// Position of the offending seal in the event's anchor list.
+        index: usize,
+        /// The compact-JSON scan rejection, with offsets relative to the
+        /// payload's first byte.
+        #[source]
+        source: OpaqueScanError,
+    },
 
     /// A `vcp` carrying the NB (no-backers) configuration trait together
     /// with a non-empty backer set — keripy's `incept` raises
@@ -449,6 +467,55 @@ pub enum InternalError {
         #[source]
         source: MatterBuildError,
     },
+}
+
+// ---------------------------------------------------------------------------
+// keri-events constructor laws, rendered in the codec's builder domain. The
+// read path keeps its own renderings (`deserialize.rs`), which differ for the
+// membership and identity laws.
+// ---------------------------------------------------------------------------
+
+impl From<InceptionError> for BuilderError {
+    fn from(error: InceptionError) -> Self {
+        match error {
+            InceptionError::Witnesses(source) => Self::MemberSet(source),
+            InceptionError::WitnessThreshold(source) => Self::Toad(source),
+            InceptionError::SigningThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "signing",
+                source,
+            },
+            InceptionError::NextThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "next signing",
+                source,
+            },
+            InceptionError::Identity(source) => Self::InceptionIdentity(source),
+        }
+    }
+}
+
+impl From<RotationError> for BuilderError {
+    fn from(error: RotationError) -> Self {
+        match error {
+            RotationError::SigningThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "signing",
+                source,
+            },
+            RotationError::NextThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "next signing",
+                source,
+            },
+            RotationError::WitnessDeltas(source) => Self::MemberSet(source),
+        }
+    }
+}
+
+impl From<RegistryInceptionError> for BuilderError {
+    fn from(error: RegistryInceptionError) -> Self {
+        match error {
+            RegistryInceptionError::Backers(source) => Self::MemberSet(source),
+            RegistryInceptionError::BackerThreshold(source) => Self::Toad(source),
+        }
+    }
 }
 
 /// The codec-boundary error union: every domain error, lifted by `?` into the

@@ -518,7 +518,7 @@ fn apply_payload<'a>(
         .ok_or_else(|| sc.err("canonical attribute map"))?;
     let filter_payload =
         core::str::from_utf8(filter_bytes).map_err(|_| sc.err("canonical attribute map"))?;
-    let filter = SadBlock::new_unchecked(Cow::Borrowed(filter_payload));
+    let filter = SadBlock::verbatim(Cow::Borrowed(filter_payload));
     sc.expect(",\"i\":")?;
     let recipient = Field::new("i", sc.string()?.value).decode::<Identifier>()?;
     sc.expect("}")?;
@@ -899,8 +899,8 @@ fn build_envelope(
         prior.cloned().map(Said::into_static),
         Cow::Owned(dt.to_owned()),
         Cow::Owned(route.route().to_owned()),
-        SadBlock::new_unchecked(Cow::Owned("{}".to_owned())),
-        ExnAttributes::Block(SadBlock::new_unchecked(Cow::Owned(payload.to_owned()))),
+        SadBlock::verbatim(Cow::Owned("{}".to_owned())),
+        ExnAttributes::Block(SadBlock::verbatim(Cow::Owned(payload.to_owned()))),
         embeds,
     ))
 }
