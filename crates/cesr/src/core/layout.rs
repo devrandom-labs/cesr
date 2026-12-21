@@ -34,7 +34,7 @@
 use alloc::{vec, vec::Vec};
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE as B64_URL_SAFE;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_NO_PAD;
 use thiserror::Error as ThisError;
 
 use crate::b64::binary::ZeroLead;
@@ -361,11 +361,21 @@ impl Layout {
         };
         let mut decoded = Vec::with_capacity(self.zero_prefix() + self.raw_bytes);
         for chunk in [first, tail] {
-            B64_URL_SAFE
+            B64_NO_PAD
                 .decode_vec(chunk, &mut decoded)
                 .map_err(|_| PayloadError::InvalidBase64)?;
         }
-        self.check_zero_prefix(&decoded[..self.zero_prefix()])?;
+        let total = self
+            .zero_prefix()
+            .checked_add(self.raw_bytes)
+            .ok_or(PayloadError::InvalidBase64)?;
+        if decoded.len() != total {
+            return Err(PayloadError::InvalidBase64);
+        }
+        let prefix = decoded
+            .get(..self.zero_prefix())
+            .ok_or(PayloadError::InvalidBase64)?;
+        self.check_zero_prefix(prefix)?;
         decoded.drain(..self.zero_prefix());
         Ok(decoded)
     }
@@ -854,17 +864,17 @@ mod tests {
             let body = &text[layout.code_chars()..];
             prop_assert_eq!(layout.decode_qb64_body(body).unwrap(), raw.as_slice());
 
-            let qb2 = B64_URL_SAFE.decode(&text).unwrap();
+            let qb2 = B64_NO_PAD.decode(&text).unwrap();
             prop_assert_eq!(qb2.len(), layout.qb2_bytes());
             prop_assert_eq!(layout.qb2_raw(&qb2).unwrap(), &raw[..]);
-            prop_assert_eq!(B64_URL_SAFE.encode(&qb2).into_bytes(), text.as_slice());
+            prop_assert_eq!(B64_NO_PAD.encode(&qb2).into_bytes(), text.as_slice());
 
             let pad_bits = 2 * layout.pad_size();
             if pad_bits > 0 {
                 let mut forged = qb2.clone();
                 forged[layout.code_bytes() - 1] ^= 1 << flip.index(pad_bits);
                 prop_assert_eq!(layout.qb2_raw(&forged), Err(PayloadError::NonZeroPadBits));
-                let forged_text = B64_URL_SAFE.encode(&forged).into_bytes();
+                let forged_text = B64_NO_PAD.encode(&forged).into_bytes();
                 prop_assert_eq!(
                     layout.decode_qb64_body(&forged_text[layout.code_chars()..]),
                     Err(PayloadError::NonZeroPadBits)
@@ -874,7 +884,7 @@ mod tests {
                 let mut forged = qb2;
                 forged[layout.code_bytes() + flip.index(layout.lead_bytes())] ^= 1 << (seed % 8);
                 prop_assert_eq!(layout.qb2_raw(&forged), Err(PayloadError::NonZeroLeadBytes));
-                let forged_text = B64_URL_SAFE.encode(&forged).into_bytes();
+                let forged_text = B64_NO_PAD.encode(&forged).into_bytes();
                 prop_assert_eq!(
                     layout.decode_qb64_body(&forged_text[layout.code_chars()..]),
                     Err(PayloadError::NonZeroLeadBytes)

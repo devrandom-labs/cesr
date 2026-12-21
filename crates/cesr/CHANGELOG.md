@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Indexer::to_qb2` no longer returns an empty vector on an internal encoding
   failure (`unwrap_or_default`).
+- `Layout::decode_qb64_body` and `MatterBuilder::from_qualified_base64` decode
+  with `URL_SAFE_NO_PAD`: RFC 4648 `=` padding (outside the CESR alphabet) in a
+  payload's head or tail is `PayloadError::InvalidBase64` /
+  `ParsingError::Base64` instead of a short raw value that later failed to
+  re-encode. `decode_qb64_body` also checks the decoded length exactly.
+- `MatterBuilder::from_qualified_base64` rejects a soft field outside the
+  Base64 alphabet with `ValidationError::InvalidSoftFormat` (previously only
+  non-UTF-8 soft was rejected, as `ParsingError::InvalidUtf8`).
 
 ## [0.12.0](https://github.com/devrandom-labs/cesr/compare/cesr-rs-v0.11.1...cesr-rs-v0.12.0) - 2026-10-02
 

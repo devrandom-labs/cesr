@@ -19,7 +19,7 @@ use cesr::core::layout::{Layout, PayloadError};
 use cesr::core::matter::MatterPart;
 use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::MatterCode;
-use cesr::core::matter::error::{MatterBuildError, ValidationError};
+use cesr::core::matter::error::{MatterBuildError, ParsingError, ValidationError};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use serde::Deserialize;
@@ -184,10 +184,12 @@ proptest! {
             panic!("{code:?}: forged qb64 parsed or failed for another reason");
         };
         prop_assert_eq!(found, part);
-        prop_assert!(
-            MatterBuilder::new().from_qualified_base2(&forged).is_err(),
-            "{:?}: forged qb2 parsed", code
-        );
+        let Err(MatterBuildError::Validation(ValidationError::NonCanonicalEncoding(found_qb2))) =
+            MatterBuilder::new().from_qualified_base2(&forged)
+        else {
+            panic!("{code:?}: forged qb2 parsed or failed for another reason");
+        };
+        prop_assert_eq!(found_qb2, part);
     }
 }
 
@@ -267,4 +269,181 @@ fn transcoding_composes_over_concatenation() {
         .collect();
     assert_eq!(binary, piecewise);
     assert_eq!(Qb2(&binary).encode().unwrap(), joined);
+}
+
+/// Every way to splice RFC 4648 `=` padding into a qb64 payload body: at the
+/// end of the pad-absorbing head chunk and at the end of the body, as one and
+/// as two characters. `=` is outside the CESR alphabet in every position.
+fn padding_forgeries(body: &[u8], pad: usize) -> Vec<Vec<u8>> {
+    let head = (4 - pad) % 4;
+    let ends = [head, body.len()];
+    ends.into_iter()
+        .filter(|&end| end > 0)
+        .flat_map(|end| {
+            (1..=end.min(2)).map(move |count| {
+                let mut forged = body.to_vec();
+                forged[end - count..end].fill(b'=');
+                forged
+            })
+        })
+        .collect()
+}
+
+fn every_layout() -> Vec<Layout> {
+    fixed_matter_codes()
+        .into_iter()
+        .map(|(_, layout)| layout)
+        .chain(IndexedSigCode::ALL.iter().map(IndexedSigCode::layout))
+        .collect()
+}
+
+/// `=` padding in the head or tail of a payload body is rejected as invalid
+/// Base64 for every table layout — never decoded short and never indexed out
+/// of bounds.
+#[test]
+fn layout_body_rejects_base64_padding() {
+    let probes = [
+        Layout::new(1, 1, 1, 4).unwrap(),
+        Layout::new(2, 1, 0, 4).unwrap(),
+    ];
+    for layout in probes.into_iter().chain(every_layout()) {
+        let body = vec![b'A'; layout.qb64_chars() - layout.code_chars()];
+        for forged in padding_forgeries(&body, layout.pad_size()) {
+            assert_eq!(
+                layout.decode_qb64_body(&forged),
+                Err(PayloadError::InvalidBase64),
+                "{layout:?} accepted {:?}",
+                String::from_utf8_lossy(&forged)
+            );
+        }
+    }
+}
+
+/// `MatterBuilder::from_qualified_base64` rejects `=` in any padding position
+/// of every fixed-size code with the typed Base64 error.
+#[test]
+fn matter_qb64_rejects_base64_padding() {
+    for (code, layout) in fixed_matter_codes() {
+        let raw = raw_bytes(layout.raw_bytes(), 7);
+        let text = MatterBuilder::new()
+            .with_code(code)
+            .with_raw(&raw[..])
+            .unwrap()
+            .build()
+            .unwrap()
+            .to_qb64b();
+        let (code_text, body) = text.split_at(layout.code_chars());
+        for forged_body in padding_forgeries(body, layout.pad_size()) {
+            let forged = [code_text, &forged_body].concat();
+            let result = MatterBuilder::new().from_qualified_base64(&forged[..]);
+            assert!(
+                matches!(
+                    result,
+                    Err(MatterBuildError::Parsing(ParsingError::Base64(_)))
+                ),
+                "{code:?}: {result:?}"
+            );
+        }
+    }
+    for forged in [&b"MA=="[..], &[b"D".as_slice(), &[b'A'; 41], b"=="].concat()] {
+        let result = MatterBuilder::new().from_qualified_base64(forged);
+        assert!(
+            matches!(
+                result,
+                Err(MatterBuildError::Parsing(ParsingError::Base64(_)))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+/// `IndexerBuilder::from_qb64` rejects `=` in any padding position of every
+/// indexed-signature code with the typed payload error.
+#[test]
+fn indexer_qb64_rejects_base64_padding() {
+    for code in IndexedSigCode::ALL {
+        let layout = code.layout();
+        let raw = raw_bytes(layout.raw_bytes(), 11);
+        let text = indexer(*code, 0, 0, &raw).to_qb64().into_bytes();
+        let (code_text, body) = text.split_at(layout.code_chars());
+        for forged_body in padding_forgeries(body, layout.pad_size()) {
+            let forged = [code_text, &forged_body].concat();
+            assert_eq!(
+                IndexerBuilder::new().from_qb64(&forged),
+                Err(IndexerParseError::Payload(PayloadError::InvalidBase64)),
+                "{code:?}"
+            );
+        }
+    }
+    let mut ed25519 = b"AA==".to_vec();
+    ed25519.extend_from_slice(&[b'A'; 82]);
+    ed25519.extend_from_slice(b"==");
+    assert_eq!(
+        IndexerBuilder::new().from_qb64(&ed25519),
+        Err(IndexerParseError::Payload(PayloadError::InvalidBase64))
+    );
+}
+
+/// Exhaustive over every post-quantum indexed code: each pad bit and each
+/// lead bit is load-bearing through both public parse entry points.
+#[test]
+fn post_quantum_indexed_pad_and_lead_bits_are_rejected_exhaustively() {
+    let post_quantum: Vec<_> = IndexedSigCode::ALL
+        .iter()
+        .filter(|code| code.layout().raw_bytes() > 114)
+        .collect();
+    let leads: Vec<usize> = post_quantum
+        .iter()
+        .map(|code| code.layout().lead_bytes())
+        .collect();
+    assert!(leads.contains(&0) && leads.contains(&1), "{leads:?}");
+    for code in post_quantum {
+        let layout = code.layout();
+        let binary = indexer(*code, 0, 0, &raw_bytes(layout.raw_bytes(), 3)).to_qb2();
+        let pad_bits = 2 * layout.pad_size();
+        let flips = (0..pad_bits)
+            .map(|bit| (layout.code_bytes() - 1, 1u8 << bit, PayloadError::NonZeroPadBits))
+            .chain((0..8 * layout.lead_bytes()).map(|bit| {
+                (
+                    layout.code_bytes() + bit / 8,
+                    1u8 << (bit % 8),
+                    PayloadError::NonZeroLeadBytes,
+                )
+            }));
+        for (byte, mask, expected) in flips {
+            let mut forged = binary.clone();
+            forged[byte] ^= mask;
+            assert_eq!(
+                IndexerBuilder::new().from_qb2(&forged),
+                Err(IndexerParseError::Payload(expected)),
+                "{code:?} qb2"
+            );
+            let forged_text = Qb2(&forged).encode().unwrap();
+            assert_eq!(
+                IndexerBuilder::new().from_qb64(&forged_text),
+                Err(IndexerParseError::Payload(expected)),
+                "{code:?} qb64"
+            );
+        }
+    }
+}
+
+/// A soft field outside the Base64 alphabet is rejected, so every parsed
+/// Matter re-encodes to valid qb64 (bolero `matter_from_qb64` finding:
+/// `Tag3` with soft `\x065g`).
+#[test]
+fn matter_qb64_rejects_non_base64_soft() {
+    for (forged, code) in [
+        (&b"X\x065g"[..], "X"),
+        (&b"X5g="[..], "X"),
+        (&b"0J_*"[..], "0J"),
+    ] {
+        let result = MatterBuilder::new().from_qualified_base64(forged);
+        let Err(MatterBuildError::Validation(ValidationError::InvalidSoftFormat { code: found })) =
+            result
+        else {
+            panic!("{forged:?}: {result:?}");
+        };
+        assert_eq!(found, code);
+    }
 }
