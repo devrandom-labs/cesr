@@ -12,6 +12,12 @@
 //! (`Kramer._isNewerMdt`). Lags satisfy `0 < sl <= ll <= xl`
 //! (`Kramer._parseValidateCtyp`).
 //!
+//! One check runs earlier than keripy's: a request whose sender state the
+//! host has not supplied is first held to the widest window any sender
+//! gets — the long lag, and its exchange — so a request no key state could
+//! make timely is rejected and never waits for one. keripy cues a key-state
+//! fetch before it looks at the window.
+//!
 //! The host owns the clock, the cache and the key-state store: it passes
 //! `now`, the cached datetime, and the sender's accepted key state in, and
 //! persists the returned [`KramAcceptance`]. Seal-reference authentication
@@ -176,7 +182,8 @@ pub enum KramError {
     #[error(transparent)]
     Timestamp(#[from] TimestampError),
     /// The request carries no signatures (keripy
-    /// `MissingAuthAttachmentError`).
+    /// `MissingAuthAttachmentError`). Nothing authenticates it, so it is
+    /// rejected outright like any event with zero verified signatures.
     #[error("KRAM request carries no signatures")]
     MissingSignatures,
     /// The request is not strictly newer than the host's cached request.
@@ -199,7 +206,8 @@ pub enum KramError {
     TooOld {
         /// The request's datetime.
         datetime: UtcTimestamp,
-        /// `now - drift - lag`.
+        /// `now - drift - lag`: the sender's lag, or the long lag when the
+        /// sender's key state was not supplied.
         earliest: UtcTimestamp,
     },
     /// The request is further in the future than drift allows.
@@ -229,14 +237,16 @@ pub enum KramError {
 }
 
 impl KramError {
-    /// Classify a rejection for host escrow or terminal rejection.
+    /// Classify a rejection for host escrow or terminal rejection. Only a
+    /// timely, signed request waits: for the sender's key state, or for the
+    /// rest of a multi-key sender's signatures.
     #[must_use]
     pub const fn disposition(&self) -> Disposition {
         match self {
-            Self::MissingSignatures => Disposition::Awaiting(EvidenceKind::Signatures),
             Self::MissingSenderState => Disposition::Awaiting(EvidenceKind::KramSenderState),
             Self::Signatures(rejection) => rejection.disposition(),
             Self::Timestamp(_)
+            | Self::MissingSignatures
             | Self::NotNewer { .. }
             | Self::SenderStateMismatch
             | Self::TooOld { .. }
@@ -252,7 +262,8 @@ impl KramRequest<'_> {
     /// accepted current key state, and the datetime the host cached for
     /// this request's cache key. Checks run in keripy's order: datetime,
     /// attachments, monotonicity, key state, message window, exchange
-    /// window, signatures.
+    /// window, signatures. Without a key state the windows are still
+    /// checked, at the long lag, before [`KramError::MissingSenderState`].
     ///
     /// # Errors
     ///
@@ -276,7 +287,10 @@ impl KramRequest<'_> {
                 cached: previous,
             });
         }
-        let state = sender_state.ok_or(KramError::MissingSenderState)?;
+        let Some(state) = sender_state else {
+            self.check_timely(policy, now, datetime, policy.lag(KramAuth::MultiKey))?;
+            return Err(KramError::MissingSenderState);
+        };
         if state.prefix() != self.sender {
             return Err(KramError::SenderStateMismatch);
         }
@@ -285,6 +299,26 @@ impl KramRequest<'_> {
             _ => KramAuth::MultiKey,
         };
         let lag = policy.lag(auth);
+        self.check_timely(policy, now, datetime, lag)?;
+        Authority::new(state.keys(), state.threshold())
+            .verify(self.body, self.signatures)
+            .map_err(KramError::Signatures)?;
+        Ok(KramAcceptance {
+            datetime,
+            auth,
+            lag,
+        })
+    }
+
+    /// `now - drift - lag <= datetime <= now + drift`, then the exchange
+    /// window if the request belongs to one.
+    fn check_timely(
+        &self,
+        policy: &KramPolicy,
+        now: UtcTimestamp,
+        datetime: UtcTimestamp,
+        lag: Duration,
+    ) -> Result<(), KramError> {
         let drift = policy.windows().drift;
         let earliest =
             shift(now, drift, Shift::Back).and_then(|opening| shift(opening, lag, Shift::Back))?;
@@ -305,14 +339,7 @@ impl KramRequest<'_> {
                 });
             }
         }
-        Authority::new(state.keys(), state.threshold())
-            .verify(self.body, self.signatures)
-            .map_err(KramError::Signatures)?;
-        Ok(KramAcceptance {
-            datetime,
-            auth,
-            lag,
-        })
+        Ok(())
     }
 }
 

@@ -66,7 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TryFrom<KramWindows>` (named `Duration` fields `drift`, `short_lag`,
   `long_lag`, `exchange_lag`) and enforces `0 < short_lag <= long_lag <=
   exchange_lag` (`KramPolicyError`). Every rejection is a `KramError`
-  variant with a `disposition()`. Seal-reference auth, multi-delivery
+  variant with a `disposition()`: only a timely, signed request waits —
+  for the sender's key state (`MissingSenderState`) or for the rest of a
+  multi-key sender's signatures. A request with no signatures is terminal.
+  A request whose sender state is not supplied is first held to the widest
+  window (`now - drift - long_lag ..= now + drift`, and its exchange), so
+  one that no key state could make timely is `TooOld` / `TooNew` /
+  `OutsideExchange` and never awaits key state; keripy cues a key-state
+  fetch before it checks the window. Seal-reference auth, multi-delivery
   signature accumulation, denial lists and cache pruning stay with the host.
 - `UtcTimestamp::parse`: strict RFC 3339 `date-time` (upper-case `T`/`Z`,
   1–9 fraction digits, `Z` or `±HH:MM`, no leap second) to a UTC

@@ -282,6 +282,13 @@ fn a_request_must_be_strictly_newer_than_the_cached_one() -> Fallible<()> {
         req.judge(&policy(), now()?, Some(&state), Some(just_older))?,
         accepted
     );
+    let just_newer = UtcTimestamp::from_unix_nanos(accepted.datetime.unix_nanos() + 1);
+    let rollback = req.judge(&policy(), now()?, Some(&state), Some(just_newer));
+    assert!(
+        matches!(rollback, Err(KramError::NotNewer { datetime, cached })
+            if datetime == accepted.datetime && cached == just_newer),
+        "{rollback:?}"
+    );
     // keripy checks the cache before it looks up key state.
     let no_state = req.judge(&policy(), now()?, None, Some(accepted.datetime));
     assert!(
@@ -292,7 +299,7 @@ fn a_request_must_be_strictly_newer_than_the_cached_one() -> Fallible<()> {
 }
 
 #[test]
-fn missing_evidence_awaits_and_wrong_evidence_is_terminal() -> Fallible<()> {
+fn missing_sender_state_awaits_and_unsigned_or_wrong_evidence_is_terminal() -> Fallible<()> {
     let sender = Single::new()?;
     let snapshot = snapshot_of(&sender.event)?;
     let state = snapshot.view();
@@ -309,8 +316,8 @@ fn missing_evidence_awaits_and_wrong_evidence_is_terminal() -> Fallible<()> {
         "{unsigned:?}"
     );
     assert_eq!(
-        KramError::MissingSignatures.disposition(),
-        Disposition::Awaiting(EvidenceKind::Signatures)
+        unsigned.map_err(|e| e.disposition()).err(),
+        Some(Disposition::Terminal)
     );
 
     let stateless = request(&sender.event, NOW, &sigs, KramTransaction::Message).judge(
@@ -324,8 +331,8 @@ fn missing_evidence_awaits_and_wrong_evidence_is_terminal() -> Fallible<()> {
         "{stateless:?}"
     );
     assert_eq!(
-        KramError::MissingSenderState.disposition(),
-        Disposition::Awaiting(EvidenceKind::KramSenderState)
+        stateless.map_err(|e| e.disposition()).err(),
+        Some(Disposition::Awaiting(EvidenceKind::KramSenderState))
     );
 
     let other = Single::new()?;
@@ -362,6 +369,177 @@ fn missing_evidence_awaits_and_wrong_evidence_is_terminal() -> Fallible<()> {
         bad.map_err(|e| e.disposition()).err(),
         Some(Disposition::Terminal)
     );
+    Ok(())
+}
+
+/// Nothing authenticates a request with no signatures, so no other defect
+/// — an expired datetime, a replayed one, an unknown sender, a closed
+/// exchange — turns it into one a host would park.
+#[test]
+fn an_unsigned_request_is_terminal_whatever_else_is_wrong() -> Fallible<()> {
+    let sender = Single::new()?;
+    let snapshot = snapshot_of(&sender.event)?;
+    let state = snapshot.view();
+    let clock = now()?;
+    let closed = KramTransaction::Exchange {
+        started: at("2026-10-01T12:30:00.000000+00:00")?,
+    };
+    for (datetime, sender_state, cached, transaction) in [
+        (NOW, Some(&state), None, KramTransaction::Message),
+        (NOW, None, None, KramTransaction::Message),
+        ("1970-01-01T00:00:00Z", None, None, KramTransaction::Message),
+        (NOW, None, Some(clock), KramTransaction::Message),
+        (NOW, None, None, closed),
+    ] {
+        let unsigned = request(&sender.event, datetime, &[], transaction).judge(
+            &policy(),
+            clock,
+            sender_state,
+            cached,
+        );
+        assert!(
+            matches!(unsigned, Err(KramError::MissingSignatures)),
+            "{datetime}: {unsigned:?}"
+        );
+        assert_eq!(
+            unsigned.map_err(|e| e.disposition()).err(),
+            Some(Disposition::Terminal),
+            "{datetime}"
+        );
+    }
+    Ok(())
+}
+
+/// Without the sender's key state a signed request is held to the widest
+/// window any sender gets — `now - drift - long_lag ..= now + drift` — so
+/// it awaits key state exactly when some key state could make it timely.
+#[test]
+fn a_request_without_sender_state_is_held_to_the_widest_window() -> Fallible<()> {
+    let sender = Single::new()?;
+    let sigs = [sender.k0.sign(BODY, 0)?];
+    let clock = now()?;
+    let stateless = |datetime: &str| {
+        request(&sender.event, datetime, &sigs, KramTransaction::Message).judge(
+            &policy(),
+            clock,
+            None,
+            None,
+        )
+    };
+    let opening = at("2026-10-01T11:58:59.000000+00:00")?;
+    let closing = at("2026-10-01T12:00:01.000000+00:00")?;
+
+    for datetime in [
+        "2026-10-01T11:58:59.000000+00:00",
+        "2026-10-01T11:59:00.000000+00:00",
+        NOW,
+        "2026-10-01T12:00:01.000000+00:00",
+    ] {
+        let awaiting = stateless(datetime);
+        assert!(
+            matches!(awaiting, Err(KramError::MissingSenderState)),
+            "{datetime}: {awaiting:?}"
+        );
+        assert_eq!(
+            awaiting.map_err(|e| e.disposition()).err(),
+            Some(Disposition::Awaiting(EvidenceKind::KramSenderState)),
+            "{datetime}"
+        );
+    }
+    for datetime in [
+        "2026-10-01T11:58:58.999999+00:00",
+        "1970-01-01T00:00:00.000000+00:00",
+    ] {
+        let too_old = stateless(datetime);
+        assert!(
+            matches!(too_old, Err(KramError::TooOld { datetime: d, earliest })
+                if d == at(datetime)? && earliest == opening),
+            "{datetime}: {too_old:?}"
+        );
+        assert_eq!(
+            too_old.map_err(|e| e.disposition()).err(),
+            Some(Disposition::Terminal),
+            "{datetime}"
+        );
+    }
+    let just_late = "2026-10-01T12:00:01.000001+00:00";
+    let too_new = stateless(just_late);
+    assert!(
+        matches!(too_new, Err(KramError::TooNew { datetime, latest })
+            if datetime == at(just_late)? && latest == closing),
+        "{too_new:?}"
+    );
+    assert_eq!(
+        too_new.map_err(|e| e.disposition()).err(),
+        Some(Disposition::Terminal)
+    );
+
+    // Inside the long lag but past the short one: it waits for key state,
+    // and a single-key state then rejects it on that sender's own window.
+    let snapshot = snapshot_of(&sender.event)?;
+    let held_short = request(
+        &sender.event,
+        "2026-10-01T11:59:00.000000+00:00",
+        &sigs,
+        KramTransaction::Message,
+    )
+    .judge(&policy(), clock, Some(&snapshot.view()), None);
+    assert!(
+        matches!(held_short, Err(KramError::TooOld { earliest, .. })
+            if earliest == at("2026-10-01T11:59:49.000000+00:00")?),
+        "{held_short:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_request_without_sender_state_must_fall_inside_its_exchange() -> Fallible<()> {
+    let sender = Single::new()?;
+    let sigs = [sender.k0.sign(BODY, 0)?];
+    let clock = now()?;
+    let datetime = "2026-10-01T11:59:55.000000+00:00";
+    let stateless = |started: UtcTimestamp| {
+        request(
+            &sender.event,
+            datetime,
+            &sigs,
+            KramTransaction::Exchange { started },
+        )
+        .judge(&policy(), clock, None, None)
+    };
+
+    for started in [
+        "2026-10-01T11:59:55.000000+00:00",
+        "2026-10-01T11:54:55.000000+00:00",
+    ] {
+        let awaiting = stateless(at(started)?);
+        assert!(
+            matches!(awaiting, Err(KramError::MissingSenderState)),
+            "{started}: {awaiting:?}"
+        );
+    }
+    for (started, closes) in [
+        (
+            "2026-10-01T11:59:55.000001+00:00",
+            "2026-10-01T12:04:55.000001+00:00",
+        ),
+        (
+            "2026-10-01T11:54:54.999999+00:00",
+            "2026-10-01T11:59:54.999999+00:00",
+        ),
+    ] {
+        let outside = stateless(at(started)?);
+        assert!(
+            matches!(outside, Err(KramError::OutsideExchange { datetime: d, started: s, closes: c })
+                if d == at(datetime)? && s == at(started)? && c == at(closes)?),
+            "{started}: {outside:?}"
+        );
+        assert_eq!(
+            outside.map_err(|e| e.disposition()).err(),
+            Some(Disposition::Terminal),
+            "{started}"
+        );
+    }
     Ok(())
 }
 
