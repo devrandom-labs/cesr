@@ -77,6 +77,7 @@ pub use cold::Tritet;
 pub use error::{LimitKind, ParseError, SpanKind};
 pub use framing::{FrameLimits, FrameSpan, MessageFramer};
 pub use group::CesrGroup;
+pub use group::EnclosureKind;
 pub use group::Groups;
 pub use scanner::{
     CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason, FrameWorkLimits,

@@ -83,6 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Base64 alphabet with `ValidationError::InvalidSoftFormat` (previously only
   non-UTF-8 soft was rejected, as `ParsingError::InvalidUtf8`).
 
+### Changed (breaking)
+
+- `SigningKeyMaterial::sign_indexed` returns a `Siger` without an attached
+  `Verfer` for every algorithm (it previously attached a transferable verfer
+  for Ed25519/ECDSA only), so a freshly signed `Siger` equals its wire
+  decoding. `KeyPair::sign_indexed` is unchanged.
+
 ## [0.12.0](https://github.com/devrandom-labs/cesr/compare/cesr-rs-v0.11.1...cesr-rs-v0.12.0) - 2026-10-02
 
 ### Added

@@ -20,7 +20,7 @@ use cesr_stream::scanner::{
     AttachmentContent, CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason,
     FrameWorkLimits, OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
 };
-use cesr_stream::{ColdCode, LimitKind, ParseError};
+use cesr_stream::{ColdCode, EnclosureKind, LimitKind, ParseError};
 use proptest::prelude::*;
 
 const LIMITS: FrameWorkLimits = FrameWorkLimits {
@@ -998,5 +998,139 @@ fn header_only_declarations_are_rejected_immediately() {
             "{:?}",
             String::from_utf8_lossy(&header)
         );
+    }
+}
+
+fn enclose(code: CounterCodeV1, payload: &[u8]) -> Vec<u8> {
+    assert_eq!(payload.len() % 4, 0);
+    concat(&[&counter(code, payload.len() / 4), payload])
+}
+
+/// Asserts the first open-stream scan of `stream` rejects with `expected`,
+/// and that the rejection does not depend on chunking.
+fn assert_rejected_at_once(stream: &[u8], expected: impl Fn() -> FrameRejectReason) {
+    let mut scanner = CesrStreamScanner::new(LIMITS);
+    assert_eq!(
+        scanner.scan(stream),
+        StreamStep::Malformed(expected()),
+        "{:?}",
+        String::from_utf8_lossy(stream)
+    );
+    assert_eq!(reject(stream, LIMITS), expected());
+}
+
+/// An enclosure's payload length is fixed by its outer counter, so a
+/// truncated primitive or version head inside it is malformed at once, even
+/// with later frames already buffered: the scanner never waits for bytes the
+/// enclosure cannot hold, so the attachment budget cannot be bypassed.
+#[test]
+fn truncated_atom_inside_a_complete_enclosure_is_malformed_immediately() {
+    let partial_primitive = b"DAAA";
+    let partial_head = b"{\"v\"";
+    let pathed = enclose(CounterCodeV1::PathedMaterialCouples, partial_primitive);
+    assert_eq!(pathed, b"-LABDAAA");
+    let trailing = concat(&[&body("icp"), &envelope(&signatures(1))]);
+    let truncated_inside =
+        |missing| FrameRejectReason::Malformed(ParseError::Truncated { missing });
+    let text_cases = [
+        (pathed.clone(), 40),
+        (enclose(CounterCodeV1::AttachmentGroup, &pathed), 40),
+        (enclose(CounterCodeV1::GenericGroup, partial_primitive), 40),
+        (enclose(CounterCodeV1::GenericGroup, partial_head), 1),
+        (
+            enclose(CounterCodeV1::BodyWithAttachmentGroup, partial_head),
+            1,
+        ),
+        (enclose(CounterCodeV1::GenericGroup, b"-_AA"), 4),
+    ];
+    for (group, missing) in text_cases {
+        let expected = || truncated_inside(missing);
+        assert_rejected_at_once(&concat(&[&group, &trailing]), expected);
+        assert_rejected_at_once(&concat(&[&body("ixn"), &group, &trailing]), expected);
+    }
+    let binary_trailing = binary(&envelope(&signatures(1)));
+    for group in [
+        binary(&pathed),
+        binary(&enclose(CounterCodeV1::AttachmentGroup, &pathed)),
+    ] {
+        let expected = || truncated_inside(30);
+        assert_rejected_at_once(&concat(&[&group, &binary_trailing]), expected);
+        assert_rejected_at_once(&concat(&[&body("ixn"), &group]), expected);
+    }
+}
+
+/// Serialized bodies are admitted only inside body enclosures (`-T`, `-U`);
+/// pathed material (`-L`) admits primitives and groups, and an attachment
+/// envelope (`-V`) admits nested groups only.
+#[test]
+fn enclosures_admit_only_their_grammar() {
+    let json = body("icpx");
+    let cbor = [0xa1, b'a', b'b', b'c'];
+    let msgpack = [0x81, b'a', b'b', b'c'];
+    let primitive = concat(&[b"D", &[b'A'; 43]]);
+    let rejected = |enclosure, found| {
+        FrameRejectReason::Malformed(ParseError::EnclosedContent { enclosure, found })
+    };
+    let cases = [
+        (
+            CounterCodeV1::AttachmentGroup,
+            &json[..],
+            EnclosureKind::AttachmentEnvelope,
+            ColdCode::Json,
+        ),
+        (
+            CounterCodeV1::AttachmentGroup,
+            &cbor[..],
+            EnclosureKind::AttachmentEnvelope,
+            ColdCode::Cbor,
+        ),
+        (
+            CounterCodeV1::AttachmentGroup,
+            &msgpack[..],
+            EnclosureKind::AttachmentEnvelope,
+            ColdCode::MessagePack,
+        ),
+        (
+            CounterCodeV1::AttachmentGroup,
+            &primitive[..],
+            EnclosureKind::AttachmentEnvelope,
+            ColdCode::CesrBase64,
+        ),
+        (
+            CounterCodeV1::PathedMaterialCouples,
+            &json[..],
+            EnclosureKind::PathedMaterial,
+            ColdCode::Json,
+        ),
+        (
+            CounterCodeV1::PathedMaterialCouples,
+            &cbor[..],
+            EnclosureKind::PathedMaterial,
+            ColdCode::Cbor,
+        ),
+        (
+            CounterCodeV1::PathedMaterialCouples,
+            &msgpack[..],
+            EnclosureKind::PathedMaterial,
+            ColdCode::MessagePack,
+        ),
+    ];
+    for (code, payload, enclosure, found) in cases {
+        let group = enclose(code, payload);
+        let expected = || rejected(enclosure, found);
+        assert_rejected_at_once(&group, expected);
+        assert_rejected_at_once(&concat(&[&body("exn"), &group]), expected);
+    }
+    let binary_envelope = binary(&enclose(CounterCodeV1::AttachmentGroup, &primitive));
+    assert_rejected_at_once(&binary_envelope, || {
+        rejected(EnclosureKind::AttachmentEnvelope, ColdCode::CesrBase64)
+    });
+    for admitted in [
+        enclose(CounterCodeV1::PathedMaterialCouples, &primitive),
+        enclose(CounterCodeV1::GenericGroup, &json),
+        enclose(CounterCodeV1::BodyWithAttachmentGroup, &json),
+        enclose(CounterCodeV1::AttachmentGroup, &signatures(1)),
+    ] {
+        assert_eq!(scan_whole(&admitted, LIMITS).unwrap().len(), 1);
     }
 }

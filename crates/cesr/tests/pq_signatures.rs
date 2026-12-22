@@ -843,6 +843,37 @@ fn signing_key_material_signs_for_every_algorithm_from_its_seed() {
     }
 }
 
+/// Every algorithm's indexed signature has the shape a wire-decoded `Siger`
+/// has (no attached verification key), so a freshly signed `Siger` equals its
+/// own decoding; classical signatures stay byte-identical to `KeyPair`'s.
+#[test]
+fn signing_key_material_sigers_match_their_wire_decoding() {
+    let message = b"wire-shaped siger";
+    for algorithm in all_algorithms() {
+        let seed = vec![9; algorithm.seed_len()];
+        let key = SigningKeyMaterial::from_seed(algorithm, &seed).unwrap();
+        for mode in [IndexMode::Both, IndexMode::CurrentOnly] {
+            for index in [0, 1, 63, 64] {
+                let siger = key.sign_indexed(message, index, mode).unwrap();
+                assert!(siger.verfer().is_none(), "{algorithm:?} {mode:?} {index}");
+                let qb64 = siger.to_qb64();
+                let (indexer, consumed) = IndexerBuilder::new().from_qb64(qb64.as_bytes()).unwrap();
+                assert_eq!(consumed, qb64.len());
+                assert_eq!(siger, Siger::new(indexer), "{algorithm:?} {mode:?} {index}");
+            }
+        }
+        if algorithm == SignatureAlgorithm::Ed25519 {
+            let keypair = KeyPair::<cesr::crypto::Ed25519>::from_seed_bytes(
+                seed.as_slice().try_into().unwrap(),
+            );
+            let expected = keypair.sign_indexed(message, 2, IndexMode::Both).unwrap();
+            let siger = key.sign_indexed(message, 2, IndexMode::Both).unwrap();
+            assert_eq!(siger.code(), expected.code());
+            assert_eq!(siger.raw(), expected.raw());
+        }
+    }
+}
+
 #[test]
 fn signing_key_material_rejects_bad_seeds_and_foreign_codes() {
     for algorithm in all_algorithms() {

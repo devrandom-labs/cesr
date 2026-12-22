@@ -12,6 +12,7 @@
 )]
 
 use cesr::core::indexer::code::IndexMode;
+use cesr::core::primitives::Siger;
 use cesr::crypto::salt::{Salt, Tier};
 use keri::{
     Custodian, CustodyPhase, InceptionKeySpec, PathConvention, RotationKeySpec, SaltyCustodian,
@@ -82,12 +83,15 @@ fn keripy_custody_sequence_matches_vectors() {
                     .unwrap()
                     .sign_indexed(&message, u32::try_from(position).unwrap(), IndexMode::Both)
                     .unwrap()
+                    .to_qb64()
             })
             .collect();
-        assert_eq!(
-            custodian.sign(&message, None).unwrap(),
-            fresh,
-            "step {n} signatures"
-        );
+        let held: Vec<_> = custodian
+            .sign(&message, None)
+            .unwrap()
+            .iter()
+            .map(Siger::to_qb64)
+            .collect();
+        assert_eq!(held, fresh, "step {n} signatures");
     }
 }

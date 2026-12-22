@@ -73,6 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [**breaking**] `Acdc::new` takes `AcdcFields`; `AlternateAttributesError`
   is removed (the both-alternates state is unrepresentable).
 
+### Fixed
+
+- Weighted-threshold clauses are bracketed on the `2^-64` fixed-point grid in
+  one allocation-free pass before exact limb arithmetic, so
+  `SigningThreshold::check_well_formed` rejects a long clause of tiny weights
+  in linear time (20 000 weights: 0 allocations, versus 180 001 before).
+
 ## [0.6.0](https://github.com/devrandom-labs/cesr/compare/keri-events-v0.5.0...keri-events-v0.6.0) - 2026-10-02
 
 ### Added

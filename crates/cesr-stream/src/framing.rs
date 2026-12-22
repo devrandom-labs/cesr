@@ -7,7 +7,7 @@
 
 use crate::cold::ColdCode;
 use crate::error::{LimitKind, ParseError, SpanKind};
-use crate::group::{GroupFrameCursor, UnwrapGeneric};
+use crate::group::{EnclosedPayload, EnclosureKind, GroupFrameCursor, UnwrapGeneric};
 use crate::message::JsonVersionHead;
 use crate::parse::TextStream;
 use crate::scanner::FrameDomain;
@@ -22,6 +22,41 @@ pub(crate) struct EnclosureScan {
     pub(crate) signatures: usize,
     /// Nested body-enclosing groups (`-T`, `-U`).
     pub(crate) body_enclosures: usize,
+}
+
+/// One pending position inside an enclosure payload during the bounded walk.
+#[derive(Debug, Clone, Copy)]
+struct EnclosureLevel<'a> {
+    payload: EnclosedPayload<'a>,
+    cursor: usize,
+    depth: usize,
+    version: CesrVersion,
+}
+
+impl<'a> EnclosureLevel<'a> {
+    /// The first position of `payload`, past any leading genus-version
+    /// selector, which sets the counter version inside it.
+    fn enter(
+        payload: EnclosedPayload<'a>,
+        depth: usize,
+        outer: CesrVersion,
+    ) -> Result<Self, ParseError> {
+        let (version, cursor) = FrameLimits::enclosed_version(payload.bytes, outer)?;
+        Ok(Self {
+            payload,
+            cursor,
+            depth,
+            version,
+        })
+    }
+
+    fn advanced(self, consumed: usize) -> Result<Self, ParseError> {
+        let cursor = self
+            .cursor
+            .checked_add(consumed)
+            .ok_or(ParseError::Overflow(SpanKind::CursorPosition))?;
+        Ok(Self { cursor, ..self })
+    }
 }
 
 /// Caller-selected limits for V1 messages and V1/V2 attachment groups.
@@ -77,7 +112,7 @@ impl FrameLimits {
 
     pub(crate) fn scan_enclosure(
         self,
-        payload: &[u8],
+        payload: EnclosedPayload<'_>,
         prior_signatures: usize,
         version: CesrVersion,
         domain: FrameDomain,
@@ -89,33 +124,25 @@ impl FrameLimits {
                 actual: 1,
             });
         }
-        let (initial_version, initial_offset) = Self::enclosed_version(payload, version)?;
-        let mut stack = vec![(payload, initial_offset, 1usize, initial_version)];
+        let mut stack = vec![EnclosureLevel::enter(payload, 1, version)?];
         let mut nested_groups = 0usize;
         let mut body_enclosures = 0usize;
         let mut signatures = prior_signatures;
-        while let Some((bytes, cursor, depth, level_version)) = stack.pop() {
-            if cursor == bytes.len() {
+        while let Some(level) = stack.pop() {
+            let Some(tail) = level.payload.bytes.get(level.cursor..) else {
+                return Err(ParseError::Overflow(SpanKind::GroupSpan));
+            };
+            let Some(&lead) = tail.first() else {
                 continue;
-            }
-            let tail = bytes
-                .get(cursor..)
-                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
-            if tail.first() != Some(&b'-') {
-                let (consumed, atom_signatures) = self.skip_enclosed_atom(tail)?;
-                signatures = signatures.saturating_add(atom_signatures);
-                if signatures > self.max_signatures {
-                    return Err(ParseError::LimitExceeded {
-                        kind: LimitKind::Signatures,
-                        limit: self.max_signatures,
-                        actual: signatures,
-                    });
-                }
-                stack.push((bytes, cursor + consumed, depth, level_version));
+            };
+            if lead != b'-' {
+                let consumed =
+                    self.skip_enclosed_atom(tail, level.payload.kind, &mut signatures)?;
+                stack.push(level.advanced(consumed)?);
                 continue;
             }
             self.enter_nested_group(&mut nested_groups)?;
-            let mut group = self.open_enclosed_group(tail, level_version, domain)?;
+            let mut group = self.open_enclosed_group(tail, level.version, domain)?;
             if group.is_body_enclosure() {
                 body_enclosures = body_enclosures
                     .checked_add(1)
@@ -128,8 +155,7 @@ impl FrameLimits {
                     self.max_group_elements,
                     self.max_signatures.saturating_sub(signatures),
                 )
-                .map_err(|error| match error {
-                    ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
+                .map_err(|error| match Self::complete(error) {
                     ParseError::LimitExceeded {
                         kind: LimitKind::Signatures,
                         actual,
@@ -142,18 +168,17 @@ impl FrameLimits {
                     other => other,
                 })?;
             signatures = signatures.saturating_add(group.signature_count());
-            stack.push((bytes, cursor + end, depth, level_version));
+            stack.push(level.advanced(end)?);
             if let Some(inner) = group.enclosing_payload(tail)? {
-                let next_depth = depth.saturating_add(1);
-                if next_depth > self.max_nesting_depth {
+                let depth = level.depth.saturating_add(1);
+                if depth > self.max_nesting_depth {
                     return Err(ParseError::LimitExceeded {
                         kind: LimitKind::NestingDepth,
                         limit: self.max_nesting_depth,
-                        actual: next_depth,
+                        actual: depth,
                     });
                 }
-                let (inner_version, inner_offset) = Self::enclosed_version(inner, level_version)?;
-                stack.push((inner, inner_offset, next_depth, inner_version));
+                stack.push(EnclosureLevel::enter(inner, depth, level.version)?);
             }
         }
         Ok(EnclosureScan {
@@ -162,8 +187,16 @@ impl FrameLimits {
         })
     }
 
-    /// Reads a nested group's counter inside a complete enclosure payload,
-    /// where a short read is truncation rather than a wait for more bytes.
+    /// An enclosure payload's length is fixed by its outer counter, so a
+    /// short read inside it is truncation rather than a wait for more bytes.
+    fn complete(error: ParseError) -> ParseError {
+        match error {
+            ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
+            other => other,
+        }
+    }
+
+    /// Reads a nested group's counter inside a complete enclosure payload.
     fn open_enclosed_group(
         self,
         tail: &[u8],
@@ -174,10 +207,7 @@ impl FrameLimits {
             CesrVersion::V1 => GroupFrameCursor::new_v1(tail),
             CesrVersion::V2 => GroupFrameCursor::new_v2(tail),
         };
-        let group = next.map_err(|error| match error {
-            ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
-            other => other,
-        })?;
+        let group = next.map_err(Self::complete)?;
         if domain == FrameDomain::Binary && group.is_body_enclosure() {
             return Err(ParseError::BinaryBodyEnclosure);
         }
@@ -185,10 +215,44 @@ impl FrameLimits {
         Ok(group)
     }
 
-    fn skip_enclosed_atom(self, input: &[u8]) -> Result<(usize, usize), ParseError> {
-        let first = input.first().ok_or(ParseError::NeedBytes(1))?;
-        match ColdCode::detect(*first)? {
-            cold @ (ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack) => {
+    /// Skips one non-group atom inside a complete enclosure payload, after
+    /// checking that `enclosure`'s grammar admits it, and adds its signatures
+    /// to `signatures` within the frame's limit. Returns the bytes consumed.
+    fn skip_enclosed_atom(
+        self,
+        input: &[u8],
+        enclosure: EnclosureKind,
+        signatures: &mut usize,
+    ) -> Result<usize, ParseError> {
+        let first = input.first().ok_or(ParseError::Truncated { missing: 1 })?;
+        let cold = ColdCode::detect(*first)?;
+        if !enclosure.admits(cold) {
+            return Err(ParseError::EnclosedContent {
+                enclosure,
+                found: cold,
+            });
+        }
+        let (consumed, atom_signatures) = self
+            .skip_admitted_atom(input, cold)
+            .map_err(Self::complete)?;
+        *signatures = signatures.saturating_add(atom_signatures);
+        if *signatures > self.max_signatures {
+            return Err(ParseError::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: self.max_signatures,
+                actual: *signatures,
+            });
+        }
+        Ok(consumed)
+    }
+
+    fn skip_admitted_atom(
+        self,
+        input: &[u8],
+        cold: ColdCode,
+    ) -> Result<(usize, usize), ParseError> {
+        match cold {
+            ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack => {
                 let size = JsonVersionHead::event_size(input, cold)?;
                 if size > self.max_body_bytes {
                     return Err(ParseError::LimitExceeded {
@@ -213,7 +277,7 @@ impl FrameLimits {
                     usize::from(SignatureCode::try_from(code).is_ok()),
                 ))
             }
-            cold @ ColdCode::CesrBinary => Err(ParseError::UnsupportedColdStart { domain: cold }),
+            ColdCode::CesrBinary => Err(ParseError::UnsupportedColdStart { domain: cold }),
         }
     }
 
@@ -233,10 +297,7 @@ impl FrameLimits {
         payload: &[u8],
         version: CesrVersion,
     ) -> Result<(CesrVersion, usize), ParseError> {
-        UnwrapGeneric::check_genus_version_offset(payload, version).map_err(|error| match error {
-            ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
-            other => other,
-        })
+        UnwrapGeneric::check_genus_version_offset(payload, version).map_err(Self::complete)
     }
     pub(crate) fn check_elements(self, group: &GroupFrameCursor) -> Result<(), ParseError> {
         let Some(declared) = group.element_count() else {
@@ -964,6 +1025,23 @@ mod tests {
             MessageFramer::new(limits()).advance(&pipeline, false),
             Err(ParseError::Truncated { missing: 4 })
         ));
+    }
+
+    #[test]
+    fn complete_enclosure_with_partial_atom_is_truncated() {
+        for (wire, missing) in [
+            (&b"-LABDAAA"[..], 40),
+            (&b"-TABDAAA"[..], 40),
+            (&b"-TAB{\"v\""[..], 1),
+            (&b"-VAC-LABDAAA"[..], 40),
+        ] {
+            for end_of_input in [false, true] {
+                assert_eq!(
+                    MessageFramer::new(limits()).advance(wire, end_of_input),
+                    Err(ParseError::Truncated { missing })
+                );
+            }
+        }
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //!
 //! A clause is met when the exact sum of its signed weights reaches one.
 //! [`NarrowSum`] decides that in `u128` while every partial sum's least common
-//! denominator fits; [`WideSum`] decides the same sum over an unbounded limb
-//! vector once it does not. Both are exact, so the verdict never depends on
+//! denominator fits; [`FixedPointBounds`] brackets the sum on the `2^-64`
+//! grid in one allocation-free pass and decides whenever the bracket excludes
+//! one; [`WideSum`] decides the remaining sums over an unbounded limb vector.
+//! All three are exact where they decide, so the verdict never depends on
 //! which one ran — adding a signer can only add a non-negative term.
 
 use alloc::vec;
@@ -54,6 +56,53 @@ impl NarrowSum {
             };
         }
         Some(false)
+    }
+}
+
+/// Lower and upper bounds on a sum of weights, in units of `2^-64`: the sum
+/// of each weight's floor and ceiling on that grid. Each weight is at most
+/// one, so every term is at most `2^64` and only a clause of `2^64` weights
+/// could overflow the `u128` totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FixedPointBounds {
+    floor: u128,
+    ceiling: u128,
+}
+
+impl FixedPointBounds {
+    const ONE: u128 = 1 << 64;
+
+    /// The bounds of `weights`' sum; `None` only if a total overflows `u128`.
+    pub(super) fn of(mut weights: impl Iterator<Item = Weight>) -> Option<Self> {
+        weights.try_fold(
+            Self {
+                floor: 0,
+                ceiling: 0,
+            },
+            |bounds, weight| {
+                let scaled = u128::from(weight.numerator()) << 64;
+                let denominator = NonZeroU128::from(weight.denominator());
+                let floor = scaled / denominator;
+                let ceiling = floor.checked_add(u128::from(scaled % denominator != 0))?;
+                Some(Self {
+                    floor: bounds.floor.checked_add(floor)?,
+                    ceiling: bounds.ceiling.checked_add(ceiling)?,
+                })
+            },
+        )
+    }
+
+    /// `Some(reached)` when the bracket lies wholly on one side of one:
+    /// floors reaching `2^64` prove the exact sum reaches one, and ceilings
+    /// below `2^64` prove it does not. `None` when one lies inside.
+    pub(super) const fn reaches_one(self) -> Option<bool> {
+        if self.floor >= Self::ONE {
+            Some(true)
+        } else if self.ceiling < Self::ONE {
+            Some(false)
+        } else {
+            None
+        }
     }
 }
 
@@ -244,7 +293,7 @@ fn gcd_nonzero(a: u64, b: NonZeroU64) -> NonZeroU64 {
     reason = "test code: unwrap documents the failing invariant"
 )]
 mod tests {
-    use super::{Limbs, NarrowSum, WideSum};
+    use super::{FixedPointBounds, Limbs, NarrowSum, WideSum};
     use crate::threshold::Weight;
     use alloc::vec::Vec;
     use core::cmp::Ordering;
@@ -289,6 +338,52 @@ mod tests {
         ]);
         assert_eq!(NarrowSum::reaches_one(above.iter().copied()), None);
         assert!(WideSum::reaches_one(above.into_iter()));
+    }
+
+    /// Thousands of tiny weights over distinct 64-bit denominators overflow
+    /// `u128`, yet their ceilings sum far below `2^64`: the bounds reject the
+    /// clause in one pass, before any limb arithmetic.
+    #[test]
+    fn fixed_point_bounds_reject_many_tiny_weights() {
+        let tiny: Vec<Weight> = (0..4096_u64)
+            .map(|offset| Weight::new(1, u64::MAX - 2 * offset).unwrap())
+            .collect();
+        assert_eq!(NarrowSum::reaches_one(tiny.iter().copied()), None);
+        let bounds = FixedPointBounds::of(tiny.iter().copied()).unwrap();
+        assert_eq!(
+            bounds,
+            FixedPointBounds {
+                floor: 4096,
+                ceiling: 8192
+            }
+        );
+        assert_eq!(bounds.reaches_one(), Some(false));
+        assert!(!WideSum::reaches_one(tiny.into_iter()));
+    }
+
+    #[test]
+    fn fixed_point_bounds_decide_only_outside_the_bracket() {
+        for (pairs, floor, ceiling, verdict) in [
+            (&[(1, 2), (1, 2)][..], 1 << 64, 1 << 64, Some(true)),
+            (
+                &[(1, 3), (1, 3), (1, 3)][..],
+                (1 << 64) - 1,
+                (1 << 64) + 2,
+                None,
+            ),
+            (
+                &[(1, 3), (1, 3)][..],
+                0x5555_5555_5555_5555 * 2,
+                0x5555_5555_5555_5556 * 2,
+                Some(false),
+            ),
+            (&[(0, 1), (0, u64::MAX)][..], 0, 0, Some(false)),
+            (&[][..], 0, 0, Some(false)),
+        ] {
+            let bounds = FixedPointBounds::of(weights(pairs).into_iter()).unwrap();
+            assert_eq!(bounds, FixedPointBounds { floor, ceiling }, "{pairs:?}");
+            assert_eq!(bounds.reaches_one(), verdict, "{pairs:?}");
+        }
     }
 
     #[test]
@@ -339,6 +434,16 @@ mod tests {
         fn wide_agrees_with_narrow(run in proptest::collection::vec(weight_strategy(), 0..6)) {
             if let Some(narrow) = NarrowSum::reaches_one(run.iter().copied()) {
                 prop_assert_eq!(WideSum::reaches_one(run.into_iter()), narrow);
+            }
+        }
+
+        /// Wherever the fixed-point bounds decide, the exact sum agrees.
+        #[test]
+        fn bounds_agree_with_wide(run in proptest::collection::vec(weight_strategy(), 0..6)) {
+            let bounds = FixedPointBounds::of(run.iter().copied()).unwrap();
+            prop_assert!(bounds.floor <= bounds.ceiling);
+            if let Some(bounded) = bounds.reaches_one() {
+                prop_assert_eq!(WideSum::reaches_one(run.into_iter()), bounded);
             }
         }
 

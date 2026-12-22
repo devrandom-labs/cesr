@@ -14,7 +14,7 @@ mod sum;
 
 pub use bitmask::{Positions, ThresholdBitmask, ThresholdBitmaskError};
 
-use sum::{NarrowSum, WideSum};
+use sum::{FixedPointBounds, NarrowSum, WideSum};
 
 /// Signing threshold — either a simple numeric threshold or a weighted
 /// fractional threshold structure.
@@ -307,8 +307,14 @@ impl WeightedThreshold {
 
     /// Whether the exact sum of `weights` reaches one. Weights are
     /// non-negative, so the sums stop at the first partial sum that does.
+    /// The limb sum is quadratic in the clause length, so it runs only when
+    /// neither the `u128` sum nor the linear fixed-point bounds decide.
     fn reaches_one(weights: impl Iterator<Item = Weight> + Clone) -> bool {
-        NarrowSum::reaches_one(weights.clone()).unwrap_or_else(|| WideSum::reaches_one(weights))
+        NarrowSum::reaches_one(weights.clone())
+            .or_else(|| {
+                FixedPointBounds::of(weights.clone()).and_then(FixedPointBounds::reaches_one)
+            })
+            .unwrap_or_else(|| WideSum::reaches_one(weights))
     }
 }
 

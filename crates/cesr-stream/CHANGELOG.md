@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- `ParseError::EnclosedContent { enclosure, found }` and the public
+  `group::EnclosureKind` (`AttachmentEnvelope`, `Bodies`, `PathedMaterial`):
+  enclosure payloads are scanned under their own grammar. Serialized bodies
+  (JSON/CBOR/MessagePack) are admitted only inside `-T`/`-U`; `-L` admits
+  CESR primitives and nested groups; `-V` admits nested groups only.
+
 - Removed the `async` feature, the `codec` module (`CesrCodec`,
   `MessageCodec`), and the `tokio-util`/`futures-core` dependencies. The crate
   is sans-I/O only; drive `CesrStreamScanner` from any runtime.
@@ -49,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TranscodeError::BodyEnclosure`, leaving `out` unchanged.
 
 ### Fixed
+
+- A truncated primitive or version head inside a complete `-L`, `-V`, `-T`
+  or `-U` enclosure is now `Truncated` (scanner: `Malformed(Truncated)`, in
+  binary-domain bytes for qb2 groups) instead of an internal `NeedBytes` that
+  made an open-stream scanner wait forever and bypass `max_attachment_bytes`.
 
 - `CesrStreamScanner`: a byte that opens no attachment group ends the current
   frame, which is returned intact; the byte is then judged as the next cold

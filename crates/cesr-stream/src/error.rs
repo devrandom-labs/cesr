@@ -1,4 +1,5 @@
 use crate::cold::ColdCode;
+use crate::group::EnclosureKind;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -119,6 +120,17 @@ pub enum ParseError {
     /// frames body enclosures.
     #[error("body-enclosing group in the binary domain")]
     BinaryBodyEnclosure,
+
+    /// An atom inside an enclosing group's payload that the group's grammar
+    /// does not admit: serialized bodies belong only inside `-T`/`-U`, and an
+    /// attachment envelope (`-V`) holds nested groups only.
+    #[error("{found:?} content is not admitted inside a {enclosure:?} enclosure")]
+    EnclosedContent {
+        /// The grammar of the enclosure holding the atom.
+        enclosure: EnclosureKind,
+        /// The domain selected by the atom's lead byte.
+        found: ColdCode,
+    },
 
     /// The detected stream domain is not implemented by this framer.
     #[error("unsupported cold-start domain: {domain:?}")]

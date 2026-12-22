@@ -11,7 +11,6 @@ use crate::core::primitives::{Siger, Signer, Verfer};
 use crate::crypto::algo::{Ed25519, Secp256k1, Secp256r1, SignatureAlgorithm};
 use crate::crypto::error::{KeyError, SignatureError};
 use crate::crypto::keypair::KeyPair;
-use crate::crypto::material::SignaturePrimitive;
 use crate::crypto::ml_dsa::MlDsaSigningKey;
 use crate::crypto::slh_dsa::SlhDsaSigningKey;
 
@@ -146,6 +145,10 @@ impl SigningKeyMaterial {
     /// OS randomness as `rnd` (FIPS 204 Algorithm 2) or `opt_rand`
     /// (FIPS 205 Algorithm 22).
     ///
+    /// The result carries no [`Verfer`] for any algorithm, matching a `Siger`
+    /// decoded from the wire: this key does not know whether its controller
+    /// is transferable, so it cannot choose the verification-key code.
+    ///
     /// # Errors
     ///
     /// [`SignatureError`] when signing fails or the indexed primitive does not
@@ -157,25 +160,25 @@ impl SigningKeyMaterial {
         mode: IndexMode,
     ) -> Result<Siger<'static>, SignatureError> {
         match self {
-            Self::Ed25519(key) => key.sign_indexed(data, index, mode),
-            Self::Secp256k1(key) => key.sign_indexed(data, index, mode),
-            Self::Secp256r1(key) => key.sign_indexed(data, index, mode),
-            Self::MlDsa(key) => Self::indexed(self.algorithm(), &key.sign(data)?, index, mode),
-            Self::SlhDsa(key) => Self::indexed(self.algorithm(), &key.sign(data)?, index, mode),
+            Self::Ed25519(key) => self.indexed(key.sign(data)?.raw(), index, mode),
+            Self::Secp256k1(key) => self.indexed(key.sign(data)?.raw(), index, mode),
+            Self::Secp256r1(key) => self.indexed(key.sign(data)?.raw(), index, mode),
+            Self::MlDsa(key) => self.indexed(key.sign(data)?.as_bytes(), index, mode),
+            Self::SlhDsa(key) => self.indexed(key.sign(data)?.as_bytes(), index, mode),
         }
     }
 
     fn indexed(
-        algorithm: SignatureAlgorithm,
-        signature: &SignaturePrimitive,
+        &self,
+        signature: &[u8],
         index: u32,
         mode: IndexMode,
     ) -> Result<Siger<'static>, SignatureError> {
         let indexer = IndexerBuilder::new()
-            .with_code(algorithm.indexed_code(mode).for_index(index))
+            .with_code(self.algorithm().indexed_code(mode).for_index(index))
             .with_index(index)
             .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
-            .with_raw(signature.as_bytes().to_vec())
+            .with_raw(signature.to_vec())
             .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
         Ok(Siger::new(indexer))
     }

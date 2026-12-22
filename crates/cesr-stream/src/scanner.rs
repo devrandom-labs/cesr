@@ -1041,6 +1041,14 @@ impl BinaryGroup {
 
     /// Restates a text-window attachment-size rejection in binary bytes.
     fn rebase(reason: FrameRejectReason, limits: FrameLimits) -> Halt {
+        if let FrameRejectReason::Malformed(ParseError::Truncated { missing }) = reason {
+            return missing
+                .div_ceil(4)
+                .checked_mul(3)
+                .map_or(overflow(SpanKind::QuadletSpan), |binary| {
+                    Halt::Reject(ParseError::Truncated { missing: binary }.into())
+                });
+        }
         let FrameRejectReason::LimitExceeded {
             kind: LimitKind::AttachmentBytes,
             actual,

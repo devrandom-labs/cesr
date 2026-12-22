@@ -15,6 +15,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 
 use cesr::core::indexer::code::IndexMode;
 use cesr::core::matter::code::DigestCode;
+use cesr::core::primitives::Siger;
 use cesr::crypto::salt::{Salt, Tier};
 use cesr::crypto::{MlDsaParameterSet, SignatureAlgorithm};
 use keri::{
@@ -146,9 +147,12 @@ fn signatures_from_stretched_keys_equal_fresh_stretches() -> Result<(), Box<dyn 
                 .unwrap()
                 .sign_indexed(message, position, IndexMode::Both)
                 .unwrap()
+                .to_qb64()
         })
         .collect::<Vec<_>>();
-    assert_eq!(held, fresh);
+    assert!(held.iter().all(|siger| siger.verfer().is_none()));
+    let held_wire = held.iter().map(Siger::to_qb64).collect::<Vec<_>>();
+    assert_eq!(held_wire, fresh);
     Ok(())
 }
 

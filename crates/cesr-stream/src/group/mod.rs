@@ -72,6 +72,7 @@ pub use kinds::TypedDigestSealCouples;
 pub use kinds::TypedMediaQuadruples;
 pub use kinds::WitnessIdxSigs;
 
+use crate::cold::ColdCode;
 use crate::encode::EncodeCount;
 use crate::error::LimitKind;
 use crate::error::ParseError;
@@ -739,22 +740,42 @@ pub(crate) struct GroupFrameCursor {
     nested_counted: bool,
     signature_total: usize,
     version: CesrVersion,
-    enclosure: Enclosure,
+    enclosure: Option<EnclosureKind>,
     payload_start: Option<usize>,
 }
 
-/// How a group's payload relates to the groups and bodies inside it.
+/// How a group's payload relates to the groups and bodies inside it. A
+/// group the framer does not look inside has no enclosure kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Enclosure {
-    /// Elements or quadlets the framer does not look inside.
-    Opaque,
-    /// An attachment group (`-V`): nested groups, closing the frame.
+pub enum EnclosureKind {
+    /// An attachment group (`-V`): nested groups only, closing the frame.
     AttachmentEnvelope,
-    /// A generic (`-T`) or body-with-attachment (`-U`) group: nested groups
-    /// and serialized bodies, framed natively only in the text domain.
+    /// A generic (`-T`) or body-with-attachment (`-U`) group: nested groups,
+    /// primitives and serialized bodies, framed natively only in the text
+    /// domain.
     Bodies,
-    /// Pathed material (`-L`): a path primitive then nested groups.
+    /// Pathed material (`-L`): CESR primitives and nested groups.
     PathedMaterial,
+}
+
+impl EnclosureKind {
+    /// Whether an atom whose lead byte selects `cold` may appear directly
+    /// inside this enclosure's payload. Nested groups are always permitted.
+    pub(crate) const fn admits(self, cold: ColdCode) -> bool {
+        match self {
+            Self::AttachmentEnvelope => false,
+            Self::Bodies => true,
+            Self::PathedMaterial => matches!(cold, ColdCode::CesrBase64),
+        }
+    }
+}
+
+/// The complete payload of an enclosing group, tagged with the grammar that
+/// governs what may appear inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EnclosedPayload<'a> {
+    pub(crate) kind: EnclosureKind,
+    pub(crate) bytes: &'a [u8],
 }
 
 impl GroupFrameCursor {
@@ -772,7 +793,7 @@ impl GroupFrameCursor {
                 .unwrap_or(usize::MAX)
                 .saturating_mul(K::SIGNATURES_PER_ELEMENT),
             version,
-            enclosure: Enclosure::Opaque,
+            enclosure: None,
             payload_start: None,
         }
     }
@@ -794,7 +815,7 @@ impl GroupFrameCursor {
             nested_counted: false,
             signature_total: 0,
             version,
-            enclosure: Enclosure::Opaque,
+            enclosure: None,
             payload_start: Some(start),
         })
     }
@@ -808,28 +829,28 @@ impl GroupFrameCursor {
     }
 
     pub(crate) const fn is_attachment_envelope(&self) -> bool {
-        matches!(self.enclosure, Enclosure::AttachmentEnvelope)
+        matches!(self.enclosure, Some(EnclosureKind::AttachmentEnvelope))
     }
 
     /// Whether this group encloses serialized bodies (`-T` generic, `-U`
     /// body-with-attachment), which only the text domain frames natively.
     pub(crate) const fn is_body_enclosure(&self) -> bool {
-        matches!(self.enclosure, Enclosure::Bodies)
+        matches!(self.enclosure, Some(EnclosureKind::Bodies))
     }
 
     pub(crate) fn enclosing_payload<'a>(
         &self,
         input: &'a [u8],
-    ) -> Result<Option<&'a [u8]>, ParseError> {
-        if self.enclosure == Enclosure::Opaque {
+    ) -> Result<Option<EnclosedPayload<'a>>, ParseError> {
+        let Some(kind) = self.enclosure else {
             return Ok(None);
-        }
+        };
         let start = self
             .payload_start
             .ok_or(ParseError::Overflow(SpanKind::GroupStart))?;
         input
             .get(start..self.end)
-            .map(Some)
+            .map(|bytes| Some(EnclosedPayload { kind, bytes }))
             .ok_or(ParseError::Overflow(SpanKind::GroupSpan))
     }
 
@@ -991,16 +1012,16 @@ impl GroupFrameCursor {
         }?;
         let enclosure = match code {
             CounterCodeV1::AttachmentGroup | CounterCodeV1::BigAttachmentGroup => {
-                Enclosure::AttachmentEnvelope
+                Some(EnclosureKind::AttachmentEnvelope)
             }
             CounterCodeV1::GenericGroup
             | CounterCodeV1::BigGenericGroup
             | CounterCodeV1::BodyWithAttachmentGroup
-            | CounterCodeV1::BigBodyWithAttachmentGroup => Enclosure::Bodies,
+            | CounterCodeV1::BigBodyWithAttachmentGroup => Some(EnclosureKind::Bodies),
             CounterCodeV1::PathedMaterialCouples | CounterCodeV1::BigPathedMaterialCouples => {
-                Enclosure::PathedMaterial
+                Some(EnclosureKind::PathedMaterial)
             }
-            _ => Enclosure::Opaque,
+            _ => None,
         };
         Ok(Self { enclosure, ..frame })
     }
@@ -1041,16 +1062,16 @@ impl GroupFrameCursor {
         }?;
         let enclosure = match code {
             CounterCodeV2::AttachmentGroup | CounterCodeV2::BigAttachmentGroup => {
-                Enclosure::AttachmentEnvelope
+                Some(EnclosureKind::AttachmentEnvelope)
             }
             CounterCodeV2::GenericGroup
             | CounterCodeV2::BigGenericGroup
             | CounterCodeV2::BodyWithAttachmentGroup
-            | CounterCodeV2::BigBodyWithAttachmentGroup => Enclosure::Bodies,
+            | CounterCodeV2::BigBodyWithAttachmentGroup => Some(EnclosureKind::Bodies),
             CounterCodeV2::PathedMaterialCouples | CounterCodeV2::BigPathedMaterialCouples => {
-                Enclosure::PathedMaterial
+                Some(EnclosureKind::PathedMaterial)
             }
-            _ => Enclosure::Opaque,
+            _ => None,
         };
         Ok(Self { enclosure, ..frame })
     }
