@@ -187,6 +187,10 @@ impl KeyPair<Ed25519> {
 
     /// Signs `data` with an indexed signature at the given key `index` and `mode`.
     ///
+    /// The signature carries no verification key, as one decoded from the
+    /// wire carries none: the key's code is the identifier's choice, which a
+    /// key pair does not hold.
+    ///
     /// # Errors
     ///
     /// Returns an error if the secret key bytes are invalid or building the indexed signature fails.
@@ -222,14 +226,7 @@ impl KeyPair<Ed25519> {
             .with_raw(sig_bytes)
             .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
 
-        let verfer = MatterBuilder::new()
-            .with_code(Ed25519::VERKEY_CODE)
-            .with_raw(self.public.clone())
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
-            .build()
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        Ok(Siger::new(indexer).with_verfer(verfer))
+        Ok(Siger::new(indexer))
     }
 }
 
@@ -308,6 +305,9 @@ impl KeyPair<Secp256k1> {
 
     /// Signs `data` with an indexed secp256k1 signature at the given key `index` and `mode`.
     ///
+    /// The signature carries no verification key, as one decoded from the
+    /// wire carries none.
+    ///
     /// # Errors
     ///
     /// Returns an error if the secret key bytes are invalid or building the indexed signature fails.
@@ -332,14 +332,7 @@ impl KeyPair<Secp256k1> {
             .with_raw(sig_bytes)
             .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
 
-        let verfer = MatterBuilder::new()
-            .with_code(Secp256k1::VERKEY_CODE)
-            .with_raw(self.public.clone())
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
-            .build()
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        Ok(Siger::new(indexer).with_verfer(verfer))
+        Ok(Siger::new(indexer))
     }
 }
 
@@ -418,6 +411,9 @@ impl KeyPair<Secp256r1> {
 
     /// Signs `data` with an indexed secp256r1 signature at the given key `index` and `mode`.
     ///
+    /// The signature carries no verification key, as one decoded from the
+    /// wire carries none.
+    ///
     /// # Errors
     ///
     /// Returns an error if the secret key bytes are invalid or building the indexed signature fails.
@@ -442,14 +438,7 @@ impl KeyPair<Secp256r1> {
             .with_raw(sig_bytes)
             .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
 
-        let verfer = MatterBuilder::new()
-            .with_code(Secp256r1::VERKEY_CODE)
-            .with_raw(self.public.clone())
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
-            .build()
-            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?;
-
-        Ok(Siger::new(indexer).with_verfer(verfer))
+        Ok(Siger::new(indexer))
     }
 }
 
@@ -804,6 +793,8 @@ mod tests {
     // ===== Indexed signature tests =====
 
     use crate::core::indexer::code::{IndexMode, IndexedSigCode};
+    use crate::crypto::algo::SignatureAlgorithm;
+    use crate::crypto::signing_key::SigningKeyMaterial;
 
     // --- Ed25519 indexed sig tests ---
 
@@ -815,7 +806,7 @@ mod tests {
         assert_eq!(siger.index(), 0);
         assert_eq!(siger.ondex(), Some(0));
         assert_eq!(siger.raw().len(), 64);
-        assert!(siger.verfer().is_some());
+        assert!(siger.verfer().is_none());
     }
 
     #[test]
@@ -858,7 +849,7 @@ mod tests {
         let siger = kp.sign_indexed(b"test data", 0, IndexMode::Both).unwrap();
         assert_eq!(siger.code(), IndexedSigCode::ECDSA256k1);
         assert_eq!(siger.raw().len(), 64);
-        assert!(siger.verfer().is_some());
+        assert!(siger.verfer().is_none());
     }
 
     #[test]
@@ -882,7 +873,69 @@ mod tests {
         let siger = kp.sign_indexed(b"test data", 0, IndexMode::Both).unwrap();
         assert_eq!(siger.code(), IndexedSigCode::ECDSA256r1);
         assert_eq!(siger.raw().len(), 64);
-        assert!(siger.verfer().is_some());
+        assert!(siger.verfer().is_none());
+    }
+
+    /// The signature `signed` must be: the value its own qb64 decodes to and
+    /// the value the algorithm-erased key of the same seed signs.
+    fn assert_wire_shape(
+        signed: &Siger<'_>,
+        algorithm: SignatureAlgorithm,
+        index: u32,
+        mode: IndexMode,
+    ) {
+        let qb64 = signed.to_qb64();
+        let (indexer, consumed) = IndexerBuilder::new().from_qb64(qb64.as_bytes()).unwrap();
+        assert_eq!(consumed, qb64.len(), "{algorithm:?}");
+        assert_eq!(signed, &Siger::new(indexer), "{algorithm:?}");
+        let erased = SigningKeyMaterial::from_seed(algorithm, &WIRE_SEED)
+            .unwrap()
+            .sign_indexed(b"event", index, mode)
+            .unwrap();
+        assert_eq!(signed, &erased, "{algorithm:?}");
+        assert!(signed.verfer().is_none(), "{algorithm:?}");
+    }
+
+    const WIRE_SEED: [u8; 32] = [7; 32];
+
+    fn wire_seed(code: SeedCode) -> Signer<'static> {
+        MatterBuilder::new()
+            .with_code(code)
+            .with_raw(WIRE_SEED.to_vec())
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn sign_indexed_is_the_signature_its_wire_form_decodes_to() {
+        let ed25519 = KeyPair::<Ed25519>::from_seed_bytes(&WIRE_SEED);
+        assert_wire_shape(
+            &ed25519.sign_indexed(b"event", 0, IndexMode::Both).unwrap(),
+            SignatureAlgorithm::Ed25519,
+            0,
+            IndexMode::Both,
+        );
+        let koblitz =
+            KeyPair::<Secp256k1>::from_seed(&wire_seed(SeedCode::ECDSA256k1Seed)).unwrap();
+        assert_wire_shape(
+            &koblitz
+                .sign_indexed(b"event", 3, IndexMode::CurrentOnly)
+                .unwrap(),
+            SignatureAlgorithm::Secp256k1,
+            3,
+            IndexMode::CurrentOnly,
+        );
+        let prime256 =
+            KeyPair::<Secp256r1>::from_seed(&wire_seed(SeedCode::ECDSA256r1Seed)).unwrap();
+        assert_wire_shape(
+            &prime256
+                .sign_indexed(b"event", 100, IndexMode::Both)
+                .unwrap(),
+            SignatureAlgorithm::Secp256r1,
+            100,
+            IndexMode::Both,
+        );
     }
 
     // ===== Indexed signature verification (verify_indexed) =====

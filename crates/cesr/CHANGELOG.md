@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `KeyPair::<Ed25519 | Secp256k1 | Secp256r1>::sign_indexed` returns a
+  `Siger` with no attached verification key, as `SigningKeyMaterial::sign_indexed`
+  and wire decoding do. It attached the key under the algorithm's
+  transferable code whatever the identifier's key code was, so a signed
+  `Siger` compared unequal to the same signature decoded from the wire. A
+  caller that wants keripy's `siger.verfer` shape attaches the key it
+  resolved with `Siger::with_verfer`.
+
 ### Added
 
 - `Labeler::from_text` and `Labeler::text`: keripy `Labeler(text=...)` /

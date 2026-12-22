@@ -413,13 +413,15 @@ mod tests {
     }
 
     #[test]
-    fn verify_indexed_using_sigers_own_verfer() {
-        // sign_indexed attaches the signer's verfer; keripy's
-        // `siger.verfer.verify(siger.raw, ser)` shape.
+    fn verify_indexed_with_a_verfer_attached_by_the_caller() {
+        // keripy's `siger.verfer.verify(siger.raw, ser)` shape: the caller
+        // attaches the key it resolved; signing attaches none.
         let kp = KeyPair::<Secp256k1>::generate().unwrap();
-        let siger = kp
+        let signed = kp
             .sign_indexed(b"event", 2, IndexMode::CurrentOnly)
             .unwrap();
+        assert!(signed.verfer().is_none());
+        let siger = signed.with_verfer(kp.verfer(VerKeyCode::ECDSA256k1).unwrap().into_static());
         let verfer = siger.verfer().unwrap();
 
         verify(verfer, b"event", &siger).unwrap();
