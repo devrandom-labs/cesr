@@ -57,6 +57,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported as `UnsupportedProtocolVersion { protocol: Acdc, major: 2,
   minor: 0 }`, naming a version that is supported.
 
+- `ExnDraft` and `Exn::from_draft`: the public write path for an exn
+  envelope of either protocol version — keripy `eventing.exchange`'s
+  argument list, with `ExnRevision::Keri20 { exchange }` writing
+  `v,t,d,i,ri,x,p,dt,r,q,a`. The draft is rendered and read back through
+  `Exn::deserialize`, so it is held to the read path's grammar and the
+  returned envelope carries its computed SAID. Byte-identical to keripy on
+  the KERI 2.00 exchange vectors.
+- `parse_with_genus` on `Message`, `EventMessage`, `ReceiptMessage` and
+  `TelMessage`: the stream scanner frames a KERI 1.0 or KERI 2.00 body with
+  attachment groups counted under either code table, as `ExnMessage` and
+  `RoutedMessage` already did. `Message::parse` remains the genus 1.00
+  framer for KERI 1.0 bodies and refuses a KERI 2.00 body as
+  `ParseError::UnsupportedVersion`; its documentation now says so.
+  `MessageError::Scan` and `MessageError::BinaryAttachments` (breaking: new
+  variants on a public enum).
+- Genus 2.00 pathed material (`-P`) on `ExnMessage`: it was rejected as
+  `InvalidPathedMaterial { reason: "genus 2.00 pathed material is not
+  read" }`. `PathedAttachment::genus`; `controller_signatures` reads `-A`
+  or `-K` by that genus.
+- One `-L` / `-P` group may hold several `(path, attachments)` couples:
+  `ExnMessage::pathed` and `ParsedCesrFrame::sad_paths` return one entry per
+  couple, where a second path was `ParseError::NotACounter`. A couple is a
+  path followed by at least one group; a path followed by another path or
+  ending the group is `InvalidPathedMaterial { reason: "path has no
+  material" }`, and a primitive after a couple's groups that is not a path
+  is `InvalidPathedMaterial { reason: "path must be a CESR label" }`.
+  keripy at the pin writes and reads one couple per group
+  (`peer/exchanging.py`), so single-couple frames read as before.
+- `ParsedFrameError::SadPathWithoutAttachments { path }` (breaking: new
+  variant on a public enum): a SAD path whose groups count no signature,
+  endorsement or first-seen couple — an empty `-V` / `-C` envelope or a
+  zero-count signature group — was accepted with empty
+  `TransposableAttachments`. `TransposableAttachments::is_empty`.
+
 - Transposable and SAD-path attachments on `ParsedCesrFrame`.
   `transposable()` returns `TransposableAttachments`: controller and
   witness signatures, `EndorsementGroup`s (`-F` in genus 1.00, `-X` in

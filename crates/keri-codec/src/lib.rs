@@ -96,7 +96,7 @@ pub use error::{
     FrameSpanError, InternalError, MessageError, OpaqueScanError, ParsedFrameError,
     ReceiptMessageError, SadCodesError, SaidError, VersionGrammarError,
 };
-pub use exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
+pub use exn::{Exn, ExnAttributes, ExnDraft, ExnEmbeds, ExnRevision};
 pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };

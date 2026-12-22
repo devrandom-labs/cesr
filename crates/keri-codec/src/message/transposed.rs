@@ -29,7 +29,7 @@ use cesr_stream::group::{CesrGroup, FirstSeenReplayCouples};
 use smallvec::SmallVec;
 
 use super::frame::FrameSpan;
-use super::{TransferableReceipt, group_name, seqner_number, split_path};
+use super::{COUNTER_LEAD, TransferableReceipt, group_name, seqner_number, split_path};
 use crate::error::{EventMessageError, ParsedFrameError};
 
 /// One `-F` / `-X` transferable indexed-signature group: signatures made
@@ -132,10 +132,26 @@ impl TransposableAttachments {
     pub fn first_seen(&self) -> &[FirstSeenGroup] {
         &self.first_seen
     }
+
+    /// Whether no signature, endorsement or first-seen couple is carried:
+    /// groups that count zero elements carry nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.controller_sigs.is_empty()
+            && self.witness_sigs.is_empty()
+            && self
+                .endorsements
+                .iter()
+                .all(|group| group.endorsements.is_empty())
+            && self.first_seen.iter().all(|group| group.replays.is_empty())
+    }
 }
 
-/// One `-L` / `-P` pathed-material group: a SAD path and the transposed
-/// attachments of the message embedded at that path.
+/// One `(path, attachments)` couple of a `-L` / `-P` pathed-material group.
+///
+/// A SAD path and the transposed attachments of the message embedded at
+/// that path. keripy writes one couple per group; a group holding several
+/// yields one value per couple, each reporting the same group span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SadPathAttachment {
     span: FrameSpan,
@@ -244,6 +260,12 @@ impl Scope {
     const fn admits_paths(self) -> bool {
         matches!(self, Self::TopLevel | Self::Enclosed)
     }
+
+    /// Whether a primitive ends the walk: directly under a SAD path it is
+    /// the next couple's path, anywhere else it is not a group.
+    const fn ends_at_primitive(self) -> bool {
+        matches!(self, Self::Path)
+    }
 }
 
 /// The routed attachments of one frame.
@@ -274,8 +296,9 @@ impl AttachmentWalker<'_> {
         Ok(routed)
     }
 
-    /// Route consecutive groups of `self.text[range]` until it ends or the
-    /// next byte is not a CESR cold start; returns the bytes consumed.
+    /// Route consecutive groups of `self.text[range]` until it ends, the
+    /// next byte is not a CESR cold start, or — under a SAD path — the next
+    /// couple's path begins; returns the bytes consumed.
     fn route(
         &self,
         range: Range<usize>,
@@ -293,7 +316,8 @@ impl AttachmentWalker<'_> {
             if !matches!(
                 ColdCode::detect(first),
                 Ok(ColdCode::CesrBase64 | ColdCode::CesrBinary)
-            ) {
+            ) || (scope.ends_at_primitive() && first != COUNTER_LEAD)
+            {
                 break;
             }
             let (group, remainder) = match self.genus {
@@ -349,9 +373,8 @@ impl AttachmentWalker<'_> {
                 });
             }
             CesrGroup::PathedMaterialCouples(frame) if scope.admits_paths() => {
-                let payload_start = back(span.end, frame.raw_bytes().len())?;
-                into.sad_paths
-                    .push(self.sad_path(span, payload_start, frame.raw_bytes())?);
+                let payload = back(span.end, frame.raw_bytes().len())?..span.end;
+                self.sad_paths(&span, payload, &mut into.sad_paths)?;
             }
             other => {
                 return Err(EventMessageError::UnexpectedGroup {
@@ -363,30 +386,45 @@ impl AttachmentWalker<'_> {
         Ok(())
     }
 
-    fn sad_path(
+    /// Route every `(path, attachments)` couple of one pathed-material
+    /// payload: a path, then the groups up to the next path.
+    fn sad_paths(
         &self,
-        span: Range<usize>,
-        payload_start: usize,
-        raw: &[u8],
-    ) -> Result<SadPathAttachment, ParsedFrameError> {
-        let (path_qb64, material) = split_path(raw)?;
-        let path = payload_start..ahead(payload_start, path_qb64.len())?;
-        let material_range = path.end..ahead(path.end, material.len())?;
-        let mut nested = RoutedAttachments::default();
-        let consumed = self.route(material_range.clone(), Scope::Path, &mut nested)?;
-        if consumed != material_range.len() {
-            return Err(EventMessageError::InvalidPathedMaterial {
-                reason: "material holds bytes that are not attachment groups",
+        span: &Range<usize>,
+        payload: Range<usize>,
+        into: &mut Vec<SadPathAttachment>,
+    ) -> Result<(), ParsedFrameError> {
+        let mut cursor = payload.start;
+        while cursor < payload.end {
+            let couple = self.text.get(cursor..payload.end).ok_or(
+                ParsedFrameError::MisalignedAttachment {
+                    offset: payload.end,
+                },
+            )?;
+            let (path_qb64, _) = split_path(couple)?;
+            let path = cursor..ahead(cursor, path_qb64.len())?;
+            let mut nested = RoutedAttachments::default();
+            let consumed = self.route(path.end..payload.end, Scope::Path, &mut nested)?;
+            if consumed == 0 {
+                return Err(EventMessageError::InvalidPathedMaterial {
+                    reason: "path has no material",
+                }
+                .into());
             }
-            .into());
+            if nested.transposable.is_empty() {
+                return Err(ParsedFrameError::SadPathWithoutAttachments { path: path_qb64 });
+            }
+            let material = path.end..ahead(path.end, consumed)?;
+            cursor = material.end;
+            into.push(SadPathAttachment {
+                span: self.map.span(span.clone())?,
+                path: self.map.span(path)?,
+                path_qb64,
+                material: self.map.span(material)?,
+                attachments: nested.transposable,
+            });
         }
-        Ok(SadPathAttachment {
-            span: self.map.span(span)?,
-            path: self.map.span(path)?,
-            path_qb64,
-            material: self.map.span(material_range)?,
-            attachments: nested.transposable,
-        })
+        Ok(())
     }
 }
 

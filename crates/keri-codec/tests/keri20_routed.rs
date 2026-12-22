@@ -19,15 +19,19 @@
 use std::error::Error;
 use std::sync::LazyLock;
 
+use cesr::core::matter::builder::MatterBuilder;
+use cesr::core::matter::code::DigestCode;
 use cesr::core::primitives::Siger;
 use cesr::core::version::{CesrVersion, VersionField};
 use cesr_stream::scanner::FrameWorkLimits;
 use keri::{DiscoveryError, DiscoveryJudge, DiscoveryVerdict, ExchangeError, KeyStateSnapshot};
 use keri_codec::{
-    CesrFrameLimits, CodecError, Deserialize, DeserializeError, EventMessageError, Exn, ExnEmbeds,
-    ExnMessage, ExnRevision, IpexMessage, JsonLimits, ReceiptMessageError, RoutedBody, RoutedDraft,
-    RoutedMessage, RoutedRevision, SaidError, Serialize, VersionGrammarError,
+    CesrFrameLimits, CodecError, Deserialize, DeserializeError, EventMessageError, Exn, ExnDraft,
+    ExnEmbeds, ExnMessage, ExnRevision, IpexMessage, JsonLimits, ReceiptMessageError, RoutedBody,
+    RoutedDraft, RoutedMessage, RoutedRevision, SaidError, Serialize, VersionGrammarError,
 };
+use keri_events::acdc::SadBlock;
+use keri_events::primitive::Said;
 use keri_events::{Identifier, KeriEvent, MessageType, ProtocolGenusVersion};
 use proptest::prelude::*;
 use serde_json::Value;
@@ -427,5 +431,189 @@ fn exn_revisions_round_trip_through_serialize_and_deserialize() -> Fallible<()> 
     );
     let reparsed = Exn::deserialize(v2.serialize()?.as_bytes(), json())?;
     assert_eq!(reparsed, v2);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Exn write path — `ExnDraft` is keripy `eventing.exchange`'s argument list
+// ---------------------------------------------------------------------------
+
+fn said(qb64: &str) -> Fallible<Said<'static>> {
+    Ok(Said::from_matter(
+        MatterBuilder::new()
+            .from_qualified_base64(qb64.as_bytes())?
+            .narrow::<DigestCode>()?
+            .into_static(),
+    ))
+}
+
+fn self_addressing(qb64: &str) -> Fallible<Identifier<'static>> {
+    said(qb64).map(Identifier::SelfAddressing)
+}
+
+/// The oracle's `exchange(sender, stamp)` call for one corpus row; the
+/// stamps are the literals in `scripts/keripy_keri20_routed_oracle.py`.
+fn oracle_draft(case: &'static str, stamp: &'static str) -> Fallible<ExnDraft<'static>> {
+    let fixture = row(case);
+    Ok(ExnDraft {
+        sender: self_addressing(text(fixture, "sender"))?,
+        receiver: Some(self_addressing(text(fixture, "receiver"))?),
+        prior: Some(said(text(fixture, "prior"))?),
+        datetime: stamp,
+        route: "/ipex/apply",
+        modifiers: "{}",
+        attributes: r#"{"m":"keri20"}"#,
+        revision: ExnRevision::Keri20 {
+            exchange: Some(said(text(fixture, "exchange"))?),
+        },
+    })
+}
+
+#[test]
+fn keripy_keri20_exn_draft_writes_the_oracle_bytes() -> Fallible<()> {
+    for (case, stamp) in [
+        ("exn_apply", "2026-10-01T00:00:03.000000+00:00"),
+        ("exn_sender_mismatch", "2026-10-01T00:00:06.000000+00:00"),
+    ] {
+        let raw = text(row(case), "raw");
+        let built = Exn::from_draft(&oracle_draft(case, stamp)?, json())?;
+        assert_eq!(built.serialize()?.as_bytes(), raw.as_bytes(), "{case}");
+        assert_eq!(built, Exn::deserialize(raw.as_bytes(), json())?, "{case}");
+        assert_eq!(built.protocol(), ProtocolGenusVersion::Keri20, "{case}");
+    }
+    Ok(())
+}
+
+/// The body a draft writes, from its `i` field on: the head before it holds
+/// only the size and the SAID, which the read-back in `from_draft` checks.
+fn fields_from_sender(exn: &Exn<'_>) -> Fallible<String> {
+    let serialized = exn.serialize()?;
+    let body = std::str::from_utf8(serialized.as_bytes())?;
+    let start = body.find(",\"i\":").ok_or("no sender field")?;
+    Ok(body[start..].to_owned())
+}
+
+#[test]
+fn exn_drafts_write_the_empty_string_for_every_absent_field() -> Fallible<()> {
+    let sender = text(row("exn_apply"), "sender");
+    let bare = ExnDraft {
+        receiver: None,
+        prior: None,
+        revision: ExnRevision::Keri20 { exchange: None },
+        ..oracle_draft("exn_apply", "2026-10-01T00:00:03.000000+00:00")?
+    };
+    let v2 = Exn::from_draft(&bare, json())?;
+    assert_eq!(
+        fields_from_sender(&v2)?,
+        format!(
+            ",\"i\":\"{sender}\",\"ri\":\"\",\"x\":\"\",\"p\":\"\",\"dt\":\"2026-10-01T00:00:03.000000+00:00\",\"r\":\"/ipex/apply\",\"q\":{{}},\"a\":{{\"m\":\"keri20\"}}}}"
+        )
+    );
+    assert_eq!(v2.reply_to(), None);
+    assert_eq!(v2.prior(), None);
+    assert_eq!(v2.exchange(), None);
+    assert_eq!(v2, Exn::deserialize(v2.serialize()?.as_bytes(), json())?);
+
+    let v1 = Exn::from_draft(
+        &ExnDraft {
+            revision: ExnRevision::Keri10 {
+                embeds: ExnEmbeds::Empty,
+            },
+            ..bare
+        },
+        json(),
+    )?;
+    assert_eq!(
+        fields_from_sender(&v1)?,
+        format!(
+            ",\"i\":\"{sender}\",\"rp\":\"\",\"p\":\"\",\"dt\":\"2026-10-01T00:00:03.000000+00:00\",\"r\":\"/ipex/apply\",\"q\":{{}},\"a\":{{\"m\":\"keri20\"}},\"e\":{{}}}}"
+        )
+    );
+    assert_eq!(v1.protocol(), ProtocolGenusVersion::Keri10);
+    assert_eq!(v1.embeds(), &ExnEmbeds::Empty);
+    assert_eq!(v1, Exn::deserialize(v1.serialize()?.as_bytes(), json())?);
+    Ok(())
+}
+
+#[test]
+fn exn_drafts_are_held_to_the_read_path_grammar() -> Fallible<()> {
+    let sound = oracle_draft("exn_apply", "2026-10-01T00:00:03.000000+00:00")?;
+    let rejected = |draft: ExnDraft<'static>| match Exn::from_draft(&draft, json()) {
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            expected, found, ..
+        })) => Ok((expected, found)),
+        other => Err(format!("expected a noncanonical draft, got {other:?}")),
+    };
+
+    assert_eq!(
+        rejected(ExnDraft {
+            attributes: "[]",
+            ..sound.clone()
+        })?,
+        ("SAID string or JSON object", Some(b'['))
+    );
+    assert_eq!(
+        rejected(ExnDraft {
+            attributes: r#"{"m": "keri20"}"#,
+            ..sound.clone()
+        })?,
+        ("a canonical JSON value", Some(b' '))
+    );
+    assert_eq!(
+        rejected(ExnDraft {
+            modifiers: r#""{}""#,
+            ..sound.clone()
+        })?,
+        ("JSON object", Some(b'"'))
+    );
+    assert_eq!(
+        rejected(ExnDraft {
+            datetime: "2026-10-01T00:00:03\"",
+            ..sound.clone()
+        })?,
+        (
+            "unescaped string byte (canonical values never require escaping)",
+            Some(b'\\')
+        )
+    );
+    assert_eq!(
+        rejected(ExnDraft {
+            route: "/ipex\\apply",
+            ..sound.clone()
+        })?,
+        (
+            "unescaped string byte (canonical values never require escaping)",
+            Some(b'\\')
+        )
+    );
+
+    let Err(CodecError::Deserialize(DeserializeError::JsonFieldLimit { limit, .. })) =
+        Exn::from_draft(&sound, JsonLimits::new(4, 64))
+    else {
+        return Err("a draft over the field limit must be rejected".into());
+    };
+    assert_eq!(limit, 4);
+    Ok(())
+}
+
+#[test]
+fn exn_drafts_reject_an_embeds_map_under_the_wrong_said() -> Fallible<()> {
+    let embedded = text(row("exn_apply"), "raw");
+    let wrong = said(text(row("exn_apply"), "prior"))?;
+    let draft = ExnDraft {
+        revision: ExnRevision::Keri10 {
+            embeds: ExnEmbeds::Map {
+                said: wrong.clone(),
+                entries: vec![("exn".into(), SadBlock::verbatim(embedded.into()))],
+            },
+        },
+        ..oracle_draft("exn_apply", "2026-10-01T00:00:03.000000+00:00")?
+    };
+    let Err(CodecError::Said(SaidError::SaidMismatch { expected, .. })) =
+        Exn::from_draft(&draft, json())
+    else {
+        return Err("an embeds map under a foreign SAID must be rejected".into());
+    };
+    assert_eq!(expected, wrong.to_qb64());
     Ok(())
 }

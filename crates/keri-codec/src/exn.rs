@@ -34,12 +34,15 @@ use keri_events::acdc::SadBlock;
 use keri_events::primitive::Said;
 use keri_events::{Identifier, ProtocolGenusVersion};
 
+use crate::error::CodecError;
+use crate::traits::{Deserialize, JsonLimits, Serialize};
+
 /// An exn exchange envelope (keripy `SerderKERI`, ilk `exn`).
 ///
-/// Constructed by the [`crate::ipex`] builders or deserialized from wire
-/// bytes ([`crate::Deserialize`]); there is no public field-by-field
-/// constructor — the envelope's invariants (fixed field order, always-present
-/// `rp`/`p`/`dt`/`q`) are established by construction paths that own them.
+/// Constructed by the [`crate::ipex`] builders, from an [`ExnDraft`]
+/// ([`Exn::from_draft`]) or deserialized from wire bytes
+/// ([`crate::Deserialize`]). Every path establishes the envelope's invariants
+/// (fixed field order, always-present receiver/`p`/`dt`/`q`) itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exn<'a> {
     /// Pending builders have only a digest code; deserialized envelopes
@@ -107,6 +110,31 @@ impl ExnRevision<'_> {
             },
         }
     }
+}
+
+/// The field values of a new exn envelope — the arguments of keripy
+/// `eventing.exchange`. The protocol version, and so the receiver label and
+/// the presence of `x` or `e`, follows `revision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExnDraft<'s> {
+    /// Sender identifier (`i`).
+    pub sender: Identifier<'s>,
+    /// Receiver identifier (`rp` in KERI 1.0, `ri` in KERI 2.00); `None`
+    /// writes the wire `""` form.
+    pub receiver: Option<Identifier<'s>>,
+    /// Prior exchange message SAID (`p`); `None` writes the wire `""` form.
+    pub prior: Option<Said<'s>>,
+    /// Timestamp text (`dt`).
+    pub datetime: &'s str,
+    /// Route path (`r`).
+    pub route: &'s str,
+    /// Canonical JSON object of modifiers (`q`).
+    pub modifiers: &'s str,
+    /// Canonical JSON object of attributes (`a`).
+    pub attributes: &'s str,
+    /// The protocol version's own fields: KERI 1.0 embeds or the KERI 2.00
+    /// exchange identifier.
+    pub revision: ExnRevision<'s>,
 }
 
 /// The embeds a KERI 2.00 envelope reports: it has no `e` field.
@@ -249,9 +277,39 @@ impl<'a> Exn<'a> {
         }
     }
 
+    /// Build the envelope a draft describes, with its SAID computed under
+    /// Blake3-256 (keripy `Saider.saidify`'s default).
+    ///
+    /// The draft is rendered and read back through
+    /// [`Deserialize::deserialize`], so the returned envelope is exactly what
+    /// a receiver of its serialization parses.
+    ///
+    /// # Errors
+    ///
+    /// Every rejection of the read path: a `q` or `a` that is not a
+    /// canonical JSON object, a `dt` or `r` that needs JSON escaping, an
+    /// embeds map whose SAIDs do not verify, or a body over `limits`.
+    pub fn from_draft(
+        draft: &ExnDraft<'_>,
+        limits: JsonLimits,
+    ) -> Result<Exn<'static>, CodecError> {
+        let pending = Exn::new(
+            ExnSaid::Pending(DigestCode::Blake3_256),
+            draft.sender.clone(),
+            draft.receiver.clone(),
+            draft.prior.clone(),
+            Cow::Borrowed(draft.datetime),
+            Cow::Borrowed(draft.route),
+            SadBlock::verbatim(Cow::Borrowed(draft.modifiers)),
+            ExnAttributes::Block(SadBlock::verbatim(Cow::Borrowed(draft.attributes))),
+            draft.revision.clone(),
+        );
+        Exn::deserialize(pending.serialize()?.as_bytes(), limits)
+    }
+
     /// Crate-internal constructor — the single establishment point for the
-    /// envelope's invariants. The [`crate::ipex`] builders and the parser's
-    /// typed lift are the only callers.
+    /// envelope's invariants. The [`crate::ipex`] builders, [`Self::from_draft`]
+    /// and the parser's typed lift are the only callers.
     #[must_use]
     #[allow(
         clippy::too_many_arguments,

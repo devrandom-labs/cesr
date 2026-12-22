@@ -23,7 +23,7 @@ use std::slice;
 
 use bytes::Bytes;
 use cesr::b64::Qb64;
-use cesr::core::counter::CounterCodeV1;
+use cesr::core::counter::{CounterCodeV1, CounterCodeV2};
 use cesr::core::primitives::Siger;
 use cesr::core::version::CesrVersion;
 use cesr_stream::encode::EncodeCount;
@@ -399,6 +399,185 @@ fn pathed(path: &[u8], material: &[u8]) -> Fallible<Vec<u8>> {
         .encode_count_auto(u32::try_from(payload.len() / 4)?)?;
     group.extend_from_slice(&payload);
     Ok(group)
+}
+
+/// Counts a `path` and its `material` as one pathed group of some genus.
+type PathedGroup = fn(&[u8], &[u8]) -> Fallible<Vec<u8>>;
+
+/// A V2 `-P` group over `payload`.
+fn pathed_v2(payload: &[u8]) -> Fallible<Vec<u8>> {
+    let mut group = CounterCodeV2::PathedMaterialCouples
+        .encode_count_auto(u32::try_from(payload.len() / 4)?)?;
+    group.extend_from_slice(payload);
+    Ok(group)
+}
+
+/// `path` with its last character changed: another label of the same size.
+fn sibling_path(path: &str) -> String {
+    let (head, last) = path.split_at(path.len() - 1);
+    format!("{head}{}", if last == "A" { "B" } else { "A" })
+}
+
+/// One pathed group holds any number of `(path, attachments)` couples:
+/// each is routed to its own path with exact path and material spans, in
+/// text and in qb2.
+#[test]
+fn keripy_one_pathed_group_routes_every_path_couple_in_both_genera() -> Fallible<()> {
+    let fx = fixture();
+    let other = sibling_path(&fx.path_qb64);
+    let genera: [(&str, PathedGroup); 2] = [
+        ("sad_path_v1", pathed),
+        ("sad_path_v2", |path, material| {
+            pathed_v2(&[path, material].concat())
+        }),
+    ];
+    for (name, counted) in genera {
+        let vector = &fx.frames[name];
+        let single = vector.parse()?;
+        let [reference] = single.sad_paths() else {
+            return Err(format!("{name}: {:?}", single.sad_paths()).into());
+        };
+        let material = reference.material().slice(single.raw());
+        let couples = [material, other.as_bytes(), material].concat();
+        let group = counted(fx.path_qb64.as_bytes(), &couples)?;
+        let parsed = reframe(&single, &group, vector.genus())?;
+
+        let body_len = u32::try_from(single.body().len())?;
+        let group_len = u32::try_from(group.len())?;
+        let path_len = u32::try_from(fx.path_qb64.len())?;
+        let material_len = u32::try_from(material.len())?;
+        let counter_len = group_len - 2 * (path_len + material_len);
+        let first_path = body_len + counter_len;
+        let second_path = first_path + path_len + material_len;
+        let expected = [
+            (fx.path_qb64.as_str(), first_path),
+            (other.as_str(), second_path),
+        ];
+
+        assert_eq!(parsed.sad_paths().len(), 2, "{name}");
+        for (couple, (label, path_offset)) in parsed.sad_paths().iter().zip(expected) {
+            assert_eq!(couple.path_qb64(), label, "{name}");
+            assert_eq!(pair(couple.span()), [body_len, group_len], "{name}");
+            assert_eq!(pair(couple.path()), [path_offset, path_len], "{name}");
+            assert_eq!(
+                pair(couple.material()),
+                [path_offset + path_len, material_len],
+                "{name}"
+            );
+            assert_eq!(couple.material().slice(parsed.raw()), material, "{name}");
+            assert_eq!(
+                values(couple.attachments()),
+                values(reference.attachments()),
+                "{name}"
+            );
+            assert!(!couple.attachments().is_empty(), "{name}");
+        }
+        assert!(parsed.transposable().is_empty(), "{name}");
+
+        let qb2 = binary(&parsed, vector.genus())?;
+        assert_eq!(qb2.sad_paths().len(), 2, "{name}");
+        for (binary_couple, text_couple) in qb2.sad_paths().iter().zip(parsed.sad_paths()) {
+            assert_eq!(binary_couple.path_qb64(), text_couple.path_qb64(), "{name}");
+            assert_eq!(
+                pair(binary_couple.path()),
+                to_qb2(pair(text_couple.path()), body_len),
+                "{name}"
+            );
+            assert_eq!(
+                pair(binary_couple.material()),
+                to_qb2(pair(text_couple.material()), body_len),
+                "{name}"
+            );
+            assert_eq!(
+                values(binary_couple.attachments()),
+                values(text_couple.attachments()),
+                "{name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A path whose groups count no element transposes nothing: an empty
+/// attachment envelope or a zero-count signature group, alone or as a later
+/// couple of the group.
+#[test]
+fn keripy_a_sad_path_without_attachments_is_rejected_in_both_genera() -> Fallible<()> {
+    let fx = fixture();
+    let other = sibling_path(&fx.path_qb64);
+    let rejected_path = |name: &str, payload: &[u8]| -> Fallible<String> {
+        let vector = &fx.frames[name];
+        let single = vector.parse()?;
+        let group = match vector.genus() {
+            CesrVersion::V1 => pathed(&[], payload)?,
+            CesrVersion::V2 => pathed_v2(payload)?,
+        };
+        match reframe(&single, &group, vector.genus()) {
+            Ok(accepted) => Err(format!("{name}: accepted {:?}", accepted.sad_paths()).into()),
+            Err(err) => match *err.downcast::<ParsedFrameError>()? {
+                ParsedFrameError::SadPathWithoutAttachments { path } => Ok(path),
+                unexpected => Err(format!("{name}: {unexpected:?}").into()),
+            },
+        }
+    };
+
+    for (name, empty_groups) in [
+        ("sad_path_v1", [&b"-VAA"[..], b"-AAA", b"-BAA", b"-VAB-AAA"]),
+        ("sad_path_v2", [&b"-CAA"[..], b"-KAA", b"-LAA", b"-CAB-KAA"]),
+    ] {
+        let single = fx.frames[name].parse()?;
+        let material = single.sad_paths()[0].material().slice(single.raw());
+        for empty in empty_groups {
+            assert_eq!(
+                rejected_path(name, &[fx.path_qb64.as_bytes(), empty].concat())?,
+                fx.path_qb64,
+                "{name} {}",
+                String::from_utf8_lossy(empty)
+            );
+            assert_eq!(
+                rejected_path(
+                    name,
+                    &[fx.path_qb64.as_bytes(), material, other.as_bytes(), empty].concat()
+                )?,
+                other,
+                "{name} {}",
+                String::from_utf8_lossy(empty)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What follows a couple's groups must be the next couple's path, and a
+/// path must be followed by groups.
+#[test]
+fn keripy_malformed_path_couples_are_typed_rejections() -> Fallible<()> {
+    let fx = fixture();
+    let parsed = fx.frames["sad_path_v1"].parse()?;
+    let material = parsed.sad_paths()[0].material().slice(parsed.raw());
+    let path = fx.path_qb64.as_bytes();
+    let other = sibling_path(&fx.path_qb64);
+    let reason = |payload: Vec<u8>| -> Fallible<&'static str> {
+        match rejection(&parsed, &pathed(&[], &payload)?)? {
+            ParsedFrameError::Attachments(EventMessageError::InvalidPathedMaterial { reason }) => {
+                Ok(reason)
+            }
+            unexpected => Err(format!("{unexpected:?}").into()),
+        }
+    };
+    assert_eq!(
+        reason([path, other.as_bytes(), material].concat())?,
+        "path has no material"
+    );
+    assert_eq!(
+        reason([path, material, other.as_bytes()].concat())?,
+        "path has no material"
+    );
+    assert_eq!(
+        reason([path, material, fx.icp_said_qb64.as_bytes(), material].concat())?,
+        "path must be a CESR label"
+    );
+    Ok(())
 }
 
 #[test]

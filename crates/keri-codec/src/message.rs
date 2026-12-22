@@ -207,6 +207,17 @@ impl From<ScanFailure> for ReceiptMessageError {
     }
 }
 
+impl From<ScanFailure> for MessageError {
+    fn from(failure: ScanFailure) -> Self {
+        match failure {
+            ScanFailure::Rejected(reason) => Self::Scan(reason),
+            ScanFailure::Exhausted => Self::Frame(ParseError::Truncated { missing: 1 }),
+            ScanFailure::BareAttachment => Self::BareAttachment,
+            ScanFailure::Binary(source) => Self::BinaryAttachments(source),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::redundant_pub_crate,
@@ -291,7 +302,28 @@ impl<'a> EventMessage<'a> {
         let Some(payload) = frame.body else {
             return Err(EventMessageError::BareAttachment);
         };
-        let message = Self::from_parts(payload, frame.attachments, limits.json)?;
+        let message = Self::from_parts(payload, frame.attachments, limits.json, CesrVersion::V1)?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one complete key event message whose attachment groups are
+    /// counted under `genus`'s code table, and return its exact remainder.
+    /// The body may be KERI 1.0 or KERI 2.00 in either genus; [`Self::parse`]
+    /// frames KERI 1.0 bodies only.
+    ///
+    /// # Errors
+    ///
+    /// [`EventMessageError::Scan`] when the stream scanner rejects the
+    /// frame, [`EventMessageError::BareAttachment`] when it has no body,
+    /// [`EventMessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, or the typed body or attachment error.
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), EventMessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, genus)?;
         Ok((message, frame.rest))
     }
 
@@ -299,11 +331,12 @@ impl<'a> EventMessage<'a> {
         payload: &'a [u8],
         attachments: &[u8],
         json: JsonLimits,
+        genus: CesrVersion,
     ) -> Result<Self, EventMessageError> {
         let event = KeriEvent::deserialize(payload, json)?;
         let mut sigs = Vec::new();
         let mut wigs = Vec::new();
-        let rest = consume_attachments(attachments, CesrVersion::V1, &mut sigs, &mut wigs)?;
+        let rest = consume_attachments(attachments, genus, &mut sigs, &mut wigs)?;
         if !rest.is_empty() {
             return Err(EventMessageError::UnexpectedGroup {
                 group: "unparsed attachment bytes",
@@ -364,6 +397,8 @@ pub enum Message<'a> {
     /// variant.
     Exn(Box<ExnMessage<'a>>),
     /// A KERI 1.0 or KERI 2.00 routed query or reply (`qry`/`rpy`).
+    /// [`Message::parse_with_genus`] frames both; [`Message::parse`] frames
+    /// KERI 1.0 bodies only.
     Routed(Box<RoutedMessage<'a>>),
 }
 
@@ -371,6 +406,11 @@ impl<'a> Message<'a> {
     /// Parse one framed message of any supported kind from the head of `input`
     /// under the caller's CESR and JSON work limits,
     /// returning the message and the unconsumed remainder.
+    ///
+    /// This is the genus 1.00 framer: it sizes a body by its KERI 1.0
+    /// version string and refuses a KERI 2.00 body as
+    /// [`ParseError::UnsupportedVersion`]. [`Self::parse_with_genus`] frames
+    /// both.
     ///
     /// The body's `t` field steers dispatch: `rct` parses as a
     /// [`ReceiptMessage`], every key event `message_type` as an
@@ -392,46 +432,77 @@ impl<'a> Message<'a> {
         let Some(payload) = frame.body else {
             return Err(MessageError::BareAttachment);
         };
-        let attachments = frame.attachments;
-        let rest = frame.rest;
-        match ParsedEvent::peek_message_type(payload, limits.json)? {
-            MessageType::Rct => {
-                let message = ReceiptMessage::from_parts(payload, attachments, limits.json)?;
-                Ok((Self::Receipt(Box::new(message)), rest))
-            }
+        let message = Self::from_parts(
+            payload,
+            frame.attachments,
+            limits.json,
+            ExnAttachmentGrammar::Genus1(limits.frame),
+        )?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one framed message of any supported kind whose attachment
+    /// groups are counted under `genus`'s code table, and return its exact
+    /// remainder. A key event, exchange, query or reply body may be KERI 1.0
+    /// or KERI 2.00 in either genus; dispatch on the body's `t` field is
+    /// that of [`Self::parse`].
+    ///
+    /// # Errors
+    ///
+    /// [`MessageError::Scan`] when the stream scanner rejects the frame,
+    /// [`MessageError::BareAttachment`] when it has no body,
+    /// [`MessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, [`MessageError::Body`] when the head fails before the
+    /// message type is known, or the chosen parser's error wrapped as in
+    /// [`Self::parse`].
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), MessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let message = Self::from_parts(
+            frame.body,
+            &frame.attachments,
+            limits.json,
+            ExnAttachmentGrammar::of(genus, limits.work),
+        )?;
+        Ok((message, frame.rest))
+    }
+
+    fn from_parts(
+        payload: &'a [u8],
+        attachments: &[u8],
+        json: JsonLimits,
+        grammar: ExnAttachmentGrammar,
+    ) -> Result<Self, MessageError> {
+        let genus = grammar.genus();
+        match ParsedEvent::peek_message_type(payload, json)? {
+            MessageType::Rct => ReceiptMessage::from_parts(payload, attachments, json, genus)
+                .map(|message| Self::Receipt(Box::new(message)))
+                .map_err(MessageError::Receipt),
             MessageType::Icp
             | MessageType::Rot
             | MessageType::Ixn
             | MessageType::Dip
-            | MessageType::Drt => {
-                let message = EventMessage::from_parts(payload, attachments, limits.json)?;
-                Ok((Self::Event(Box::new(message)), rest))
-            }
+            | MessageType::Drt => EventMessage::from_parts(payload, attachments, json, genus)
+                .map(|message| Self::Event(Box::new(message)))
+                .map_err(MessageError::Event),
             MessageType::Vcp
             | MessageType::Vrt
             | MessageType::Iss
             | MessageType::Rev
             | MessageType::Bis
-            | MessageType::Brv => {
-                let message = TelMessage::from_parts(payload, attachments, limits.json)
-                    .map_err(MessageError::Tel)?;
-                Ok((Self::Tel(Box::new(message)), rest))
-            }
-            MessageType::Exn => {
-                let message = ExnMessage::from_parts(
-                    payload,
-                    attachments,
-                    limits.json,
-                    ExnAttachmentGrammar::Genus1(limits.frame),
-                )
-                .map_err(MessageError::Exn)?;
-                Ok((Self::Exn(Box::new(message)), rest))
-            }
+            | MessageType::Brv => TelMessage::from_parts(payload, attachments, json, genus)
+                .map(|message| Self::Tel(Box::new(message)))
+                .map_err(MessageError::Tel),
+            MessageType::Exn => ExnMessage::from_parts(payload, attachments, json, grammar)
+                .map(|message| Self::Exn(Box::new(message)))
+                .map_err(MessageError::Exn),
             MessageType::Qry | MessageType::Rpy => {
-                let message =
-                    RoutedMessage::from_parts(payload, attachments, limits.json, CesrVersion::V1)
-                        .map_err(MessageError::Routed)?;
-                Ok((Self::Routed(Box::new(message)), rest))
+                RoutedMessage::from_parts(payload, attachments, json, genus)
+                    .map(|message| Self::Routed(Box::new(message)))
+                    .map_err(MessageError::Routed)
             }
         }
     }
@@ -648,7 +719,27 @@ impl<'a> TelMessage<'a> {
         let Some(payload) = frame.body else {
             return Err(EventMessageError::BareAttachment);
         };
-        let message = Self::from_parts(payload, frame.attachments, limits.json)?;
+        let message = Self::from_parts(payload, frame.attachments, limits.json, CesrVersion::V1)?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one complete TEL registry event message whose attachment
+    /// groups are counted under `genus`'s code table, and return its exact
+    /// remainder.
+    ///
+    /// # Errors
+    ///
+    /// [`EventMessageError::Scan`] when the stream scanner rejects the
+    /// frame, [`EventMessageError::BareAttachment`] when it has no body,
+    /// [`EventMessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, or the typed body or attachment error.
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), EventMessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, genus)?;
         Ok((message, frame.rest))
     }
 
@@ -656,12 +747,14 @@ impl<'a> TelMessage<'a> {
         payload: &'a [u8],
         attachments: &[u8],
         json: JsonLimits,
+        genus: CesrVersion,
     ) -> Result<Self, EventMessageError> {
         let event = TelEvent::deserialize(payload, json)?;
         let mut sigs = Vec::new();
         let mut source = None;
         let mut backer_sigs = Vec::new();
-        let rest = consume_tel_attachments(attachments, &mut sigs, &mut source, &mut backer_sigs)?;
+        let rest =
+            consume_tel_attachments(attachments, genus, &mut sigs, &mut source, &mut backer_sigs)?;
         if !rest.is_empty() {
             return Err(EventMessageError::UnexpectedGroup {
                 group: "unparsed attachment bytes",
@@ -712,6 +805,7 @@ impl<'a> TelMessage<'a> {
 /// backer receipts that keripy passes to `Tevery.processEvent`.
 fn consume_tel_attachments<'i>(
     input: &'i [u8],
+    genus: CesrVersion,
     sigs: &mut Vec<Siger<'static>>,
     source: &mut Option<TelSource<'static>>,
     backer_sigs: &mut Vec<Siger<'static>>,
@@ -724,7 +818,10 @@ fn consume_tel_attachments<'i>(
         ) {
             break;
         }
-        let (group, remainder) = CesrGroup::parse(rest)?;
+        let (group, remainder) = match genus {
+            CesrVersion::V1 => CesrGroup::parse(rest)?,
+            CesrVersion::V2 => CesrGroup::parse_v2(rest)?,
+        };
         match group {
             CesrGroup::AttachmentGroup(frame) => {
                 for inner in frame {
@@ -798,12 +895,16 @@ pub struct ExnMessage<'a> {
     pathed: Vec<PathedAttachment>,
 }
 
-/// A structurally parsed EXN `-L` path and its nested CESR material.
-/// Authentication and binding to an embedded SAD are protocol decisions.
+/// One structurally parsed EXN pathed-material couple (`-L`, genus 2.00 `-P`).
+///
+/// A SAD path and the attachment groups that follow it; a group holding
+/// several couples yields one value per couple. Authentication and binding
+/// to an embedded SAD are protocol decisions.
 #[derive(Debug)]
 pub struct PathedAttachment {
     path_qb64: String,
     material: Vec<u8>,
+    genus: CesrVersion,
 }
 
 impl PathedAttachment {
@@ -821,15 +922,24 @@ impl PathedAttachment {
         &self.material
     }
 
-    /// Read one `-A` controller signature group from this path's material.
-    /// The caller still binds those signatures to the intended embedded body
-    /// and historical signer state.
+    /// The counter code table the material's groups are counted under.
+    #[must_use]
+    pub const fn genus(&self) -> CesrVersion {
+        self.genus
+    }
+
+    /// Read one controller signature group (`-A`, genus 2.00 `-K`) from
+    /// this path's material. The caller still binds those signatures to the
+    /// intended embedded body and historical signer state.
     ///
     /// # Errors
     ///
     /// Rejects a different group kind, malformed signatures or extra material.
     pub fn controller_signatures(&self) -> Result<Vec<Siger<'static>>, EventMessageError> {
-        let (group, rest) = CesrGroup::parse(&self.material)?;
+        let (group, rest) = match self.genus {
+            CesrVersion::V1 => CesrGroup::parse(&self.material)?,
+            CesrVersion::V2 => CesrGroup::parse_v2(&self.material)?,
+        };
         let CesrGroup::ControllerIdxSigs(signatures) = group else {
             return Err(EventMessageError::InvalidPathedMaterial {
                 reason: "path does not carry controller signatures",
@@ -895,9 +1005,8 @@ impl<'a> ExnMessage<'a> {
     /// may be KERI 1.0 or KERI 2.00 in either genus.
     ///
     /// The signature budget of `limits.work` is enforced by the stream
-    /// scanner over the whole frame. Pathed material (`-L`) is read in
-    /// genus 1.00 only: a genus 2.00 frame carrying it is
-    /// [`EventMessageError::InvalidPathedMaterial`].
+    /// scanner over the whole frame, pathed material (`-L`, genus 2.00 `-P`)
+    /// included.
     ///
     /// # Errors
     ///
@@ -911,11 +1020,12 @@ impl<'a> ExnMessage<'a> {
         genus: CesrVersion,
     ) -> Result<(Self, &'a [u8]), EventMessageError> {
         let frame = ScannedFrame::scan(input, limits.work, genus)?;
-        let grammar = match genus {
-            CesrVersion::V1 => ExnAttachmentGrammar::Genus1(limits.work.into()),
-            CesrVersion::V2 => ExnAttachmentGrammar::Genus2,
-        };
-        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, grammar)?;
+        let message = Self::from_parts(
+            frame.body,
+            &frame.attachments,
+            limits.json,
+            ExnAttachmentGrammar::of(genus, limits.work),
+        )?;
         Ok((message, frame.rest))
     }
 
@@ -962,8 +1072,10 @@ impl<'a> ExnMessage<'a> {
         &self.sigs
     }
 
-    /// Structurally parsed `-L` pathed material. Callers must bind each path
-    /// and its signatures to the corresponding embedded SAD before trusting it.
+    /// Structurally parsed pathed material (`-L`, genus 2.00 `-P`), one
+    /// entry per `(path, attachments)` couple in wire order. Callers must
+    /// bind each path and its signatures to the corresponding embedded SAD
+    /// before trusting it.
     #[must_use]
     pub fn pathed(&self) -> &[PathedAttachment] {
         &self.pathed
@@ -978,6 +1090,24 @@ enum ExnAttachmentGrammar {
     /// Genus 2.00 groups; the stream scanner already enforced the work
     /// limits over the whole frame.
     Genus2,
+}
+
+impl ExnAttachmentGrammar {
+    /// The grammar of a frame the stream scanner admitted under `genus`.
+    fn of(genus: CesrVersion, work: FrameWorkLimits) -> Self {
+        match genus {
+            CesrVersion::V1 => Self::Genus1(work.into()),
+            CesrVersion::V2 => Self::Genus2,
+        }
+    }
+
+    /// The counter code table the grammar's groups are counted under.
+    const fn genus(self) -> CesrVersion {
+        match self {
+            Self::Genus1(_) => CesrVersion::V1,
+            Self::Genus2 => CesrVersion::V2,
+        }
+    }
 }
 
 fn consume_exn_attachments<'a>(
@@ -1003,7 +1133,7 @@ fn consume_exn_attachments<'a>(
             ExnAttachmentGrammar::Genus1(limits) => {
                 route_exn_group(inner, sigs, pathed, limits, &mut used_signatures)
             }
-            ExnAttachmentGrammar::Genus2 => route_exn_group_v2(inner, sigs),
+            ExnAttachmentGrammar::Genus2 => route_exn_group_v2(inner, sigs, pathed),
         };
         match group {
             CesrGroup::AttachmentGroup(frame) => {
@@ -1018,10 +1148,13 @@ fn consume_exn_attachments<'a>(
     Ok(rest)
 }
 
-/// Route one genus 2.00 exn group: the sender's controller signatures.
+/// Route one genus 2.00 exn group: the sender's controller signatures or
+/// pathed material. The stream scanner already bounded the frame's groups
+/// and signatures, so a couple's groups are only sized here.
 fn route_exn_group_v2(
     group: CesrGroup,
     sigs: &mut Vec<Siger<'static>>,
+    pathed: &mut Vec<PathedAttachment>,
 ) -> Result<(), EventMessageError> {
     match group {
         CesrGroup::ControllerIdxSigs(signature_group) => {
@@ -1032,9 +1165,18 @@ fn route_exn_group_v2(
             );
             Ok(())
         }
-        CesrGroup::PathedMaterialCouples(_) => Err(EventMessageError::InvalidPathedMaterial {
-            reason: "genus 2.00 pathed material is not read",
-        }),
+        CesrGroup::PathedMaterialCouples(frame) => {
+            let mut rest = frame.raw_bytes();
+            while !rest.is_empty() {
+                let couple = PathedCouple::split(rest, |groups| {
+                    let (_, after) = CesrGroup::parse_v2(groups)?;
+                    span_before(groups, after)
+                })?;
+                rest = couple.rest;
+                pathed.push(couple.into_attachment(CesrVersion::V2));
+            }
+            Ok(())
+        }
         other => Err(EventMessageError::UnexpectedGroup {
             group: group_name(&other),
         }),
@@ -1069,17 +1211,8 @@ fn route_exn_group(
             Ok(())
         }
         CesrGroup::PathedMaterialCouples(frame) => {
-            if pathed.len() >= limits.max_attachment_groups {
-                return Err(EventMessageError::InvalidPathedMaterial {
-                    reason: "too many pathed groups",
-                });
-            }
-            let (attachment, nested_signatures) =
-                parse_pathed_material(frame.raw_bytes(), limits, *used_signatures)?;
-            *used_signatures = used_signatures
-                .checked_add(nested_signatures)
-                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
-            pathed.push(attachment);
+            *used_signatures =
+                parse_pathed_material(frame.raw_bytes(), limits, *used_signatures, pathed)?;
             Ok(())
         }
         other => Err(EventMessageError::UnexpectedGroup {
@@ -1127,52 +1260,130 @@ fn split_path(raw: &[u8]) -> Result<(String, &[u8]), EventMessageError> {
     Ok((path_qb64, material))
 }
 
+/// The lead byte of every text-domain counter: a group opens with it, a
+/// primitive never does.
+const COUNTER_LEAD: u8 = b'-';
+
+/// `whole.len() - tail.len()` for a `tail` of `whole`, checked.
+fn span_before(whole: &[u8], tail: &[u8]) -> Result<usize, EventMessageError> {
+    whole
+        .len()
+        .checked_sub(tail.len())
+        .ok_or_else(|| ParseError::Overflow(SpanKind::GroupSpan).into())
+}
+
+/// The `(path, attachments)` couple at the head of a pathed-material
+/// payload. keripy writes one couple per group (`peer/exchanging.py`
+/// `exchange`); the group counts quadlets, so further couples may follow,
+/// each opening where a primitive succeeds the previous couple's groups.
+struct PathedCouple<'p> {
+    path_qb64: String,
+    /// The couple's attachment groups, never empty.
+    material: &'p [u8],
+    /// The payload after the couple.
+    rest: &'p [u8],
+}
+
+impl<'p> PathedCouple<'p> {
+    /// Split the couple at the head of `raw`; `group_len` sizes the group at
+    /// the head of its argument.
+    fn split(
+        raw: &'p [u8],
+        mut group_len: impl FnMut(&'p [u8]) -> Result<usize, EventMessageError>,
+    ) -> Result<Self, EventMessageError> {
+        let (path_qb64, groups) = split_path(raw)?;
+        let mut rest = groups;
+        while rest.first() == Some(&COUNTER_LEAD) {
+            let len = group_len(rest)?;
+            rest = rest
+                .get(len..)
+                .ok_or(ParseError::Truncated { missing: 1 })?;
+        }
+        let material = groups
+            .get(..span_before(groups, rest)?)
+            .ok_or(ParseError::Truncated { missing: 1 })?;
+        if material.is_empty() {
+            return Err(EventMessageError::InvalidPathedMaterial {
+                reason: "path has no material",
+            });
+        }
+        Ok(Self {
+            path_qb64,
+            material,
+            rest,
+        })
+    }
+
+    fn into_attachment(self, genus: CesrVersion) -> PathedAttachment {
+        PathedAttachment {
+            path_qb64: self.path_qb64,
+            material: self.material.to_vec(),
+            genus,
+        }
+    }
+}
+
+/// Read every couple of one genus 1.00 pathed-material payload under the
+/// frame limits, appending to `pathed`; returns the frame's signature count
+/// after the payload, `prior_signatures` included.
 fn parse_pathed_material(
     raw: &[u8],
     limits: FrameLimits,
     prior_signatures: usize,
-) -> Result<(PathedAttachment, usize), EventMessageError> {
-    let (path_qb64, material) = split_path(raw)?;
-    let mut remainder = material;
-    let mut groups = 0;
+    pathed: &mut Vec<PathedAttachment>,
+) -> Result<usize, EventMessageError> {
+    let mut rest = raw;
+    let mut groups = 0_usize;
     let mut signatures = prior_signatures;
-    while !remainder.is_empty() {
-        if groups >= limits.max_nested_groups {
+    while !rest.is_empty() {
+        if pathed.len() >= limits.max_attachment_groups {
             return Err(EventMessageError::InvalidPathedMaterial {
-                reason: "too many material groups",
+                reason: "too many pathed groups",
             });
         }
-        let remaining = FrameLimits {
-            max_signatures: limits.max_signatures.saturating_sub(signatures),
-            ..limits
-        };
-        let (len, counted) = remaining
-            .scan_group_v1(remainder)
-            .map_err(|error| match error {
-                ParseError::LimitExceeded {
-                    kind: LimitKind::Signatures,
-                    actual,
-                    ..
-                } => ParseError::LimitExceeded {
-                    kind: LimitKind::Signatures,
-                    limit: limits.max_signatures,
-                    actual: signatures.saturating_add(actual),
-                },
-                other => other,
-            })?;
-        signatures = signatures.saturating_add(counted);
-        remainder = remainder
-            .get(len..)
-            .ok_or(ParseError::Truncated { missing: 1 })?;
-        groups += 1;
+        let couple = PathedCouple::split(rest, |material| {
+            if groups >= limits.max_nested_groups {
+                return Err(EventMessageError::InvalidPathedMaterial {
+                    reason: "too many material groups",
+                });
+            }
+            let exceeded = |actual| ParseError::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: limits.max_signatures,
+                actual,
+            };
+            let remaining = FrameLimits {
+                max_signatures: limits
+                    .max_signatures
+                    .checked_sub(signatures)
+                    .ok_or_else(|| exceeded(signatures))?,
+                ..limits
+            };
+            let (len, counted) =
+                remaining
+                    .scan_group_v1(material)
+                    .map_err(|error| match error {
+                        ParseError::LimitExceeded {
+                            kind: LimitKind::Signatures,
+                            actual,
+                            ..
+                        } => signatures
+                            .checked_add(actual)
+                            .map_or(ParseError::Overflow(SpanKind::ElementCount), exceeded),
+                        other => other,
+                    })?;
+            signatures = signatures
+                .checked_add(counted)
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+            groups = groups
+                .checked_add(1)
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+            Ok(len)
+        })?;
+        rest = couple.rest;
+        pathed.push(couple.into_attachment(CesrVersion::V1));
     }
-    Ok((
-        PathedAttachment {
-            path_qb64,
-            material: material.to_vec(),
-        },
-        signatures - prior_signatures,
-    ))
+    Ok(signatures)
 }
 
 /// One non-transferable endorsement (a `-C` `NonTransReceiptCouples`
@@ -1320,7 +1531,27 @@ impl<'a> ReceiptMessage<'a> {
         let Some(payload) = frame.body else {
             return Err(ReceiptMessageError::BareAttachment);
         };
-        let message = Self::from_parts(payload, frame.attachments, limits.json)?;
+        let message = Self::from_parts(payload, frame.attachments, limits.json, CesrVersion::V1)?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one complete receipt message whose endorsement groups are
+    /// counted under `genus`'s code table, and return its exact remainder.
+    /// The receipt body is KERI 1.0 in either genus.
+    ///
+    /// # Errors
+    ///
+    /// [`ReceiptMessageError::Scan`] when the stream scanner rejects the
+    /// frame, [`ReceiptMessageError::BareAttachment`] when it has no body,
+    /// [`ReceiptMessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, or the typed body or attachment error of [`Self::parse`].
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), ReceiptMessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, genus)?;
         Ok((message, frame.rest))
     }
 
@@ -1328,6 +1559,7 @@ impl<'a> ReceiptMessage<'a> {
         payload: &'a [u8],
         attachments: &[u8],
         json: JsonLimits,
+        genus: CesrVersion,
     ) -> Result<Self, ReceiptMessageError> {
         let receipt = Receipt::deserialize(payload, json)?;
         let mut couples = Vec::new();
@@ -1335,7 +1567,7 @@ impl<'a> ReceiptMessage<'a> {
         let mut trans_receipts = Vec::new();
         let rest = consume_receipt_attachments(
             attachments,
-            CesrVersion::V1,
+            genus,
             &mut couples,
             &mut wigs,
             &mut trans_receipts,

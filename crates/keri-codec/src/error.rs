@@ -961,6 +961,15 @@ pub enum MessageError {
     #[error("input is a bare attachment group, not a message")]
     BareAttachment,
 
+    /// The genus-aware stream scanner rejected the frame before the message
+    /// type was known.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// The frame's binary attachment groups do not transcode to text.
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+
     /// The body is a key event and its message parse failed.
     #[error(transparent)]
     Event(#[from] EventMessageError),
@@ -1087,6 +1096,14 @@ pub enum ParsedFrameError {
     /// An attachment offset overflowed `usize`.
     #[error("attachment offset overflow")]
     AttachmentOffsetOverflow,
+    /// A SAD path is followed by groups that count no signature,
+    /// endorsement or first-seen couple: nothing is transposed to the
+    /// message embedded at that path.
+    #[error("SAD path {path} carries no attachments")]
+    SadPathWithoutAttachments {
+        /// The path primitive as qb64.
+        path: String,
+    },
     /// A first-seen replay couple's second primitive is not a `1AAG`
     /// datetime.
     #[error("first-seen replay couple carries {found}, not a DateTime")]
