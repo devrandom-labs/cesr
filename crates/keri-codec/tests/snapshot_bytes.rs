@@ -31,10 +31,10 @@ use keri_codec::{
     Serialize,
 };
 use keri_events::{
-    BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InceptionFields, KeriEvent,
-    MemberSetError, MessageType, Said, SigningThreshold, SigningThresholdError,
-    ThresholdBitmaskError, ThresholdForm, Toad, ToadError, VerifyingKey, Weight, WeightError,
-    WeightedThreshold,
+    BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InceptionFields,
+    InteractionEvent, KeriEvent, MemberSetError, MessageType, RotationEvent, RotationFields, Said,
+    SigningThreshold, SigningThresholdError, ThresholdBitmaskError, ThresholdForm, Toad, ToadError,
+    VerifyingKey, Weight, WeightError, WeightedThreshold,
 };
 use proptest::prelude::*;
 
@@ -766,6 +766,82 @@ fn numbers_are_canonical_and_bounded() -> Fallible<()> {
         }
     );
     Ok(())
+}
+
+/// `event` with its sequence number carried in `code`: the same value, a
+/// different `Number`. The wire never yields one; the event constructors do.
+fn recoded(event: &KeriEvent<'static>, code: NumberCode) -> Fallible<KeriEvent<'static>> {
+    let sn = Number::with_code(code, event.sn().value());
+    Ok(match event {
+        KeriEvent::Interaction(ixn) => KeriEvent::Interaction(InteractionEvent::new(
+            ixn.prefix().clone(),
+            sn,
+            ixn.said().clone(),
+            ixn.prior_event_said().clone(),
+            ixn.anchors().to_vec(),
+        )),
+        KeriEvent::Rotation(rot) => KeriEvent::Rotation(RotationEvent::new(RotationFields {
+            prefix: rot.prefix().clone(),
+            sn,
+            said: rot.said().clone(),
+            prior_event_said: rot.prior_event_said().clone(),
+            keys: rot.keys().to_vec(),
+            threshold: rot.threshold().clone(),
+            next_keys: rot.next_keys().to_vec(),
+            next_threshold: rot.next_threshold().clone(),
+            witness_additions: rot.witness_additions().to_vec(),
+            witness_removals: rot.witness_removals().to_vec(),
+            witness_threshold: rot.witness_threshold(),
+            anchors: rot.anchors().to_vec(),
+            threshold_form: rot.threshold_form(),
+        })?),
+        _ => return Err("only interactions and rotations are re-coded".into()),
+    })
+}
+
+/// `event` signed by `key` over `body`'s bytes: the association a host
+/// asserts when it rehydrates an event it has accepted.
+fn asserted<'e>(event: &'e KeriEvent<'e>, body: &'e Event, key: &Key) -> Fallible<Signed<'e>> {
+    let sigs = vec![key.sign(&body.bytes, 0)?];
+    Ok(Signed::from_host_asserted_parts(
+        event,
+        &body.bytes,
+        sigs,
+        vec![],
+    ))
+}
+
+/// A sequence number is one value however an event codes it. Both folds
+/// hold the minimal code, so a KEL whose events carry wider codes folds to
+/// the state of the same KEL off the wire, and its snapshot re-reads.
+#[test]
+fn a_folded_sequence_number_is_held_in_its_minimal_code() -> Fallible<()> {
+    let (k0, k1, k2) = (Key::new()?, Key::new()?, Key::new()?);
+    let icp = common::genesis(&k0, &k1)?;
+    let ixn = common::interaction(&icp, 1)?;
+    let rot = common::plain_rotation(&ixn, 2, &k1, &k2)?;
+    let head = common::interaction(&rot, 3)?;
+    let wire = fold([&icp.parsed, &ixn.parsed, &rot.parsed, &head.parsed])?;
+
+    let wide_ixn = recoded(&ixn.parsed, NumberCode::Long)?;
+    let wide_rot = recoded(&rot.parsed, NumberCode::Big)?;
+    let wide_head = recoded(&head.parsed, NumberCode::Great)?;
+    assert_eq!(wide_rot.sn().value(), 2);
+    assert_ne!(wide_rot.sn(), Number::new(2));
+
+    let trusted = fold([&icp.parsed, &wide_ixn, &wide_rot, &wide_head])?;
+    assert_eq!(trusted.view().sn(), Number::new(3));
+    assert_eq!(trusted.view().last_establishment().sn, Number::new(2));
+    assert_eq!(trusted, wire);
+    round_trips(&trusted)?;
+
+    let state = KeyState::incept(&asserted(&icp.parsed, &icp, &k0)?)?
+        .ingest(&asserted(&wide_ixn, &ixn, &k0)?)?
+        .ingest(&asserted(&wide_rot, &rot, &k1)?)?
+        .ingest(&asserted(&wide_head, &head, &k1)?)?;
+    let validated = KeyStateSnapshot::from(&state);
+    assert_eq!(validated, wire);
+    round_trips(&validated)
 }
 
 #[test]
