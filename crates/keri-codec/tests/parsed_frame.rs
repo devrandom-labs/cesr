@@ -692,10 +692,10 @@ fn post_quantum_signature_pad_and_lead_forgeries_are_rejected() -> Fallible<()> 
     for code in forgeable {
         let layout = code.layout();
         let raw = vec![7u8; layout.raw_bytes()];
-        let builder = IndexerBuilder::new().with_code(*code);
+        let coded = IndexerBuilder::new().with_code(*code);
         let builder = match code.max_ondex() {
-            Some(_) => builder.with_indices(0, 0)?,
-            None => builder.with_index(0)?,
+            Some(_) => coded.with_indices(0, 0)?,
+            None => coded.with_index(0)?,
         };
         let qb2 = builder.with_raw(&raw)?.to_qb2();
         let pad_flips = (0..2 * layout.pad_size()).map(|bit| {
@@ -794,16 +794,16 @@ fn json_limits_reject_the_body() -> Fallible<()> {
     let (event, sigs) = &kel.events[0];
     let wire = Bytes::from(frame(&event.bytes, sigs, &[], Layout::Bare, Domain::Text)?);
     let fields = CesrFrameLimits::new(WORK, JsonLimits::new(3, 64));
-    let err = rejection(wire.clone(), fields)?;
+    let field_err = rejection(wire.clone(), fields)?;
     assert!(
         matches!(
-            err,
+            field_err,
             ParsedFrameError::Body(CodecError::Deserialize(DeserializeError::JsonFieldLimit {
                 limit: 3,
                 ..
             }))
         ),
-        "{err:?}"
+        "{field_err:?}"
     );
     let depth = CesrFrameLimits::new(WORK, JsonLimits::new(4096, 1));
     let err = rejection(wire, depth)?;
@@ -829,8 +829,8 @@ fn attachment_limits_reject_one_below_the_frame() -> Fallible<()> {
     for domain in [Domain::Text, Domain::Binary] {
         let framed = frame(&event.bytes, sigs, &[], Layout::Framed, Domain::Text)?;
         let attachment_text = &framed[event.bytes.len()..];
-        let wire = frame(&event.bytes, sigs, &[], Layout::Framed, domain)?;
-        let attachment_len = wire.len() - event.bytes.len();
+        let framed_wire = frame(&event.bytes, sigs, &[], Layout::Framed, domain)?;
+        let attachment_len = framed_wire.len() - event.bytes.len();
         assert_eq!(
             attachment_len,
             match domain {
@@ -838,7 +838,7 @@ fn attachment_limits_reject_one_below_the_frame() -> Fallible<()> {
                 Domain::Binary => attachment_text.len() / 4 * 3,
             }
         );
-        let wire = Bytes::from(wire);
+        let wire = Bytes::from(framed_wire);
         ParsedCesrFrame::parse(wire.clone(), limits())?;
         let cases = [
             (

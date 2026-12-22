@@ -384,27 +384,17 @@ fn public_ipex_constructors_round_trip_every_route_and_embed_shape() -> Fallible
 fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
     let json = keri_codec::JsonLimits::new(4096, 64);
     let vectors = records(HAPPY)?;
-    let apply_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "apply")
-            .ok_or("missing apply vector")?
-            .clone(),
-    )?;
-    let offer_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "offer")
-            .ok_or("missing offer vector")?
-            .clone(),
-    )?;
-    let grant_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "grant")
-            .ok_or("missing grant vector")?
-            .clone(),
-    )?;
+    let record = |case: &str| -> Fallible<HappyVector> {
+        Ok(serde_json::from_value(
+            vectors
+                .iter()
+                .find(|value| value["case"] == case)
+                .ok_or_else(|| format!("missing {case} vector"))?
+                .clone(),
+        )?)
+    };
+    let (apply_record, offer_record, grant_record) =
+        (record("apply")?, record("offer")?, record("grant")?);
     let apply = Exn::deserialize(apply_record.raw.as_bytes(), json)?;
     let offer = Exn::deserialize(offer_record.raw.as_bytes(), json)?;
     let grant = Exn::deserialize(grant_record.raw.as_bytes(), json)?;
