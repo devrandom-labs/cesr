@@ -245,6 +245,8 @@ pub enum EvidenceKind {
     DiscoverySignerState,
     /// Accepted subject KEL state needed to check a key-state notice.
     DiscoverySubjectState,
+    /// The accepted current KEL state of a KRAM request's sender.
+    KramSenderState,
     /// The registry management state named by a TEL event has not arrived.
     RegistryState,
     /// The issuer's accepted KEL state needed to resolve TEL authority.

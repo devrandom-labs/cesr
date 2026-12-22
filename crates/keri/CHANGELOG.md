@@ -9,12 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- KRAM timeliness and signature judgment, pure and clock-free:
+  `KramRequest { sender, body, datetime, signatures, transaction }::judge(
+  &KramPolicy, now, sender_state, cached) -> KramAcceptance`. It follows
+  keripy `core/kraming.py` (`Kramer.kramit`): `now - drift - lag <= dt <=
+  now + drift`, with the short lag for a single-key sender and the long lag
+  for a multi-key one (`KramAuth`). An exchange request must also fall in
+  `started ..= started + exchange_lag` (`KramTransaction::Exchange`). A
+  request must be strictly newer than the host's cached datetime, and its
+  signatures must satisfy the sender's current threshold. `KramPolicy` is
+  `TryFrom<KramWindows>` (named `Duration` fields `drift`, `short_lag`,
+  `long_lag`, `exchange_lag`) and enforces `0 < short_lag <= long_lag <=
+  exchange_lag` (`KramPolicyError`). Every rejection is a `KramError`
+  variant with a `disposition()`. Seal-reference auth, multi-delivery
+  signature accumulation, denial lists and cache pruning stay with the host.
+- `UtcTimestamp::parse`: strict RFC 3339 `date-time` (upper-case `T`/`Z`,
+  1–9 fraction digits, `Z` or `±HH:MM`, no leap second) to a UTC
+  nanosecond instant, with typed `TimestampError { Grammar { at },
+  FieldRange }`. Discovery replay ordering now uses it.
+- `EvidenceKind::KramSenderState`.
+
 - `wire`: `Signed::from(&keri_codec::ParsedCesrFrame)` borrows an owned
   frame's event, signed body, controller signatures and witness receipts for
   the fold.
 
 ### Changed
 
+- [**breaking**] `DiscoveryError::InvalidTimestamp` carries its
+  `TimestampError` source. `EvidenceKind` gained `KramSenderState`.
 - [**breaking**] `EvidenceError::IncompatibleEventKind` carries
   `state: DelegationKind` (`Direct` | `Delegated`, newly exported) instead of
   `delegated: bool`.

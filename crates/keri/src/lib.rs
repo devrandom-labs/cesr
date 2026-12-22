@@ -101,12 +101,14 @@ pub mod duplicity;
 pub mod error;
 #[cfg(feature = "credential-verification")]
 pub mod ipex;
+mod kram;
 /// Out-of-band receipt validation as pure judgments (K5).
 pub mod receipt;
 /// The registry-state fold: TEL registry and credential lifecycle (P5).
 pub mod registry;
 /// Computed key state for a KERI identifier.
 pub mod state;
+mod timestamp;
 pub(crate) mod verification;
 
 #[cfg(feature = "wire")]
@@ -137,6 +139,10 @@ pub use error::{
 };
 #[cfg(feature = "credential-verification")]
 pub use ipex::{IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits};
+pub use kram::{
+    KramAcceptance, KramAuth, KramError, KramPolicy, KramPolicyError, KramRequest, KramTransaction,
+    KramWindows,
+};
 pub use receipt::{
     ReceiptError, ReceiptedEvent, ReceiptorEstablishment, TransferableEndorsement, WitnessIndex,
 };
@@ -145,6 +151,7 @@ pub use registry::{
     TelAnchorCoordinate, TelEvidence,
 };
 pub use state::{EstablishmentRef, KeyState, KeyStateSnapshot, Signed, Transferability};
+pub use timestamp::{TimestampError, UtcTimestamp};
 
 #[cfg(test)]
 mod tests {

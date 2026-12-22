@@ -173,6 +173,7 @@ const fn evidence_name(kind: EvidenceKind) -> &'static str {
     match kind {
         EvidenceKind::DiscoverySignerState => "discovery_signer_state",
         EvidenceKind::DiscoverySubjectState => "discovery_subject_state",
+        EvidenceKind::KramSenderState => "kram_sender_state",
         EvidenceKind::RegistryState => "registry_state",
         EvidenceKind::IssuerState => "issuer_state",
         EvidenceKind::CredentialSchema => "credential_schema",
