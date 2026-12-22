@@ -1,6 +1,6 @@
 [package]
 name = "keri-events"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,11 +19,11 @@ alloc = ["cesr/alloc"]
 test-utils = []
 
 [dependencies]
-cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = ["core"] }
+cesr = { package = "cesr-rs", path = "../cesr", version = "0.13", default-features = false, features = ["core"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = [
+cesr = { package = "cesr-rs", path = "../cesr", version = "0.13", default-features = false, features = [
     "crypto",
     "std",
 ] }
