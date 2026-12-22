@@ -1,6 +1,6 @@
 [package]
 name = "keri-codec"
-version = "0.10.0"
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -54,14 +54,14 @@ alloc = ["cesr/alloc", "cesr-stream/alloc", "keri-events/alloc"]
 
 [dependencies]
 bytes = { version = "1.10.1", default-features = false }
-cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = [
+cesr = { package = "cesr-rs", path = "../cesr", version = "0.13", default-features = false, features = [
     "core",
     "b64",
     "crypto",
 ] }
-cesr-stream = { path = "../cesr-stream", version = "0.7", default-features = false }
+cesr-stream = { path = "../cesr-stream", version = "0.8", default-features = false }
 jsonschema = { version = "0.67.0", default-features = false, features = ["arbitrary-precision"], optional = true }
-keri-events = { path = "../keri-events", version = "0.6", default-features = false }
+keri-events = { path = "../keri-events", version = "0.7", default-features = false }
 serde_json = { version = "1.0.149", default-features = false, features = [
     "std",
     "float_roundtrip",
@@ -72,10 +72,10 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
-cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = [
+cesr = { package = "cesr-rs", path = "../cesr", version = "0.13", default-features = false, features = [
     "std",
 ] }
-cesr-stream = { path = "../cesr-stream", version = "0.7" }
+cesr-stream = { path = "../cesr-stream", version = "0.8" }
 criterion = { version = "5.0.1", package = "codspeed-criterion-compat", default-features = false, features = [
     "cargo_bench_support",
 ] }
@@ -85,7 +85,7 @@ keri = { package = "keri-rs", path = "../keri", default-features = false, featur
 # Tests forge law-violating events through the unchecked constructors; the
 # library itself compiles without `test-utils` (proved by the isolated
 # consumers in `scripts/check_feature_matrix.py`).
-keri-events = { path = "../keri-events", version = "0.6", default-features = false, features = [
+keri-events = { path = "../keri-events", version = "0.7", default-features = false, features = [
     "test-utils",
 ] }
 proptest = "1.10.0"

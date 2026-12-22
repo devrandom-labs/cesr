@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.10.0...keri-codec-v0.11.0) - 2026-12-22
+
+### Added
+
+- [**breaking**] CESR 2.00, post-quantum signatures, typestate stream scanner, zero-lifetime ParsedCesrFrame, blindable TEL & KRAM ([#313](https://github.com/devrandom-labs/cesr/pull/313))
+
+### Other
+
+- release
+
 ### Added
 
 - Blindable registry codec: `Serialize` / `Deserialize` for
