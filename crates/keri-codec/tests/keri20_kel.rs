@@ -701,11 +701,14 @@ fn a_rotation_carries_c_exactly_in_keri20() -> Fallible<()> {
         &rot_body().replace(r#""c":["EO"],"#, ""),
         v2(Protocol::Keri, 0, 0, SerializationKind::Json),
     )?;
+    let c_expected_at = without_c.len() - br#","a":[]}"#.len();
     assert!(matches!(
         RotationEvent::deserialize(&without_c, json()),
-        Err(CodecError::Deserialize(
-            DeserializeError::NonCanonical { .. }
-        ))
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: r#","c":"#,
+            found: Some(b','),
+        })) if offset == c_expected_at
     ));
 
     let keri10 = RotationEvent::deserialize(rot_body().as_bytes(), json())?
@@ -717,11 +720,14 @@ fn a_rotation_carries_c_exactly_in_keri20() -> Fallible<()> {
     let size = u32::try_from(with_c.len())?;
     let version = VersionString::keri_json_v1().with_size(size)?.to_str();
     with_c.splice(6..23, version.into_bytes());
+    let a_expected_at = with_c.len() - br#","c":[],"a":[]}"#.len();
     assert!(matches!(
         RotationEvent::deserialize(&with_c, json()),
-        Err(CodecError::Deserialize(
-            DeserializeError::NonCanonical { .. }
-        ))
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: r#","a":"#,
+            found: Some(b','),
+        })) if offset == a_expected_at
     ));
     Ok(())
 }
@@ -760,9 +766,8 @@ fn keri20_version_fields_outside_the_supported_profile_are_typed() -> Fallible<(
     )?;
     assert!(matches!(
         KeriEvent::deserialize(&acdc, json()),
-        Err(CodecError::Version(
-            VersionGrammarError::InvalidVersionString(_)
-        ))
+        Err(CodecError::Version(VersionGrammarError::InvalidVersionString(reason)))
+            if reason == "expected KERI protocol, got ACDC"
     ));
 
     let cbor_declared = redeclared(
@@ -771,19 +776,22 @@ fn keri20_version_fields_outside_the_supported_profile_are_typed() -> Fallible<(
     )?;
     assert!(matches!(
         KeriEvent::deserialize(&cbor_declared, json()),
-        Err(CodecError::Version(
-            VersionGrammarError::InvalidVersionString(_)
-        ))
+        Err(CodecError::Version(VersionGrammarError::InvalidVersionString(reason)))
+            if reason == "expected JSON, got CBOR"
     ));
 
     let short = redeclared(icp_body(), |size| {
         Ok(VersionStringV2::new(Protocol::Keri, 0, 0, SerializationKind::Json, size - 1)?.to_str())
     })?;
+    let understated = format!(
+        "version string size {} does not match actual size {}",
+        short.len() - 1,
+        short.len()
+    );
     assert!(matches!(
         KeriEvent::deserialize(&short, json()),
-        Err(CodecError::Version(
-            VersionGrammarError::InvalidVersionString(_)
-        ))
+        Err(CodecError::Version(VersionGrammarError::InvalidVersionString(reason)))
+            if reason == understated
     ));
 
     let mut unterminated = icp_body().as_bytes().to_vec();
@@ -834,11 +842,14 @@ fn keri10_only_grammars_reject_keri20_bodies_with_a_typed_error() -> Fallible<()
             VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2)
         ))
     ));
+    let type_at = br#"{"v":"KERICAACAAJSONAAAA.","t":""#.len();
     assert!(matches!(
         InteractionEvent::deserialize(icp_body().as_bytes(), json()),
-        Err(CodecError::Deserialize(
-            DeserializeError::NonCanonical { .. }
-        ))
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: "ixn",
+            found: Some(b'i'),
+        })) if offset == type_at
     ));
     Ok(())
 }

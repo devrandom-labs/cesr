@@ -23,7 +23,8 @@ use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::DigestCode;
 use cesr::core::primitives::Siger;
 use cesr::core::version::{CesrVersion, VersionField};
-use cesr_stream::scanner::FrameWorkLimits;
+use cesr_stream::error::{LimitKind, ParseError};
+use cesr_stream::scanner::{FrameRejectReason, FrameWorkLimits};
 use keri::{DiscoveryError, DiscoveryJudge, DiscoveryVerdict, ExchangeError, KeyStateSnapshot};
 use keri_codec::{
     CesrFrameLimits, CodecError, Deserialize, DeserializeError, EventMessageError, Exn, ExnDraft,
@@ -334,17 +335,39 @@ fn keri20_exn_is_outside_the_keri10_ipex_grammar() -> Fallible<()> {
     Ok(())
 }
 
+/// The quadlets the genus-2.00 attachment group of `name` counts: its
+/// attachments less the four-character counter itself.
+fn attachment_quadlets(name: &str) -> usize {
+    (text(row(name), "signed").len() - text(row(name), "raw").len() - 4) / 4
+}
+
+/// Under genus 1.00 the genus-2.00 attachment group counter reads as a
+/// count of receipt couples, so its quadlet count is taken for that many
+/// signatures and the scanner refuses the frame at the signature limit.
 #[test]
 fn keri20_frames_read_under_genus_1_are_rejected_by_the_scanner() {
+    assert_eq!(attachment_quadlets("qry_kel"), 47);
+    assert_eq!(attachment_quadlets("exn_apply"), 23);
+
     let signed = text(row("qry_kel"), "signed").as_bytes();
     assert!(matches!(
         RoutedMessage::parse_with_genus(signed, limits(), CesrVersion::V1),
-        Err(ReceiptMessageError::Scan(_))
+        Err(ReceiptMessageError::Scan(
+            FrameRejectReason::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: 8,
+                actual: 47,
+            }
+        ))
     ));
     let exn_signed = text(row("exn_apply"), "signed").as_bytes();
     assert!(matches!(
         ExnMessage::parse_with_genus(exn_signed, limits(), CesrVersion::V1),
-        Err(EventMessageError::Scan(_))
+        Err(EventMessageError::Scan(FrameRejectReason::LimitExceeded {
+            kind: LimitKind::Signatures,
+            limit: 8,
+            actual: 23,
+        }))
     ));
 }
 
@@ -352,7 +375,15 @@ fn keri20_frames_read_under_genus_1_are_rejected_by_the_scanner() {
 fn routed_and_exn_parsers_reject_an_empty_or_bodiless_frame() {
     assert!(matches!(
         RoutedMessage::parse_with_genus(b"", limits(), CesrVersion::V2),
-        Err(ReceiptMessageError::Frame(_))
+        Err(ReceiptMessageError::Frame(ParseError::Truncated {
+            missing: 1
+        }))
+    ));
+    assert!(matches!(
+        ExnMessage::parse_with_genus(b"", limits(), CesrVersion::V2),
+        Err(EventMessageError::Frame(ParseError::Truncated {
+            missing: 1
+        }))
     ));
     let signed = text(row("exn_apply"), "signed");
     let attachments = &signed[text(row("exn_apply"), "raw").len()..];
