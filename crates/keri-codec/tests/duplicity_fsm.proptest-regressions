@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 94bacade2807984785d40fb8747538f137b4acb6d9608e777449e6fdb0aa765c # shrinks to ops = [ContestRotation { at: Index(0), evidence: Absent }]
+cc 7d48919408219eaf60bd41a4ba098271e9b01286bbad8c3f6a079cde64977b83 # shrinks to ops = [ContestRotation { at: Index(0), evidence: Absent }]
+cc bb8991891f71ab66ca3e922903928f516feeae159f0a85e5c2fdf800d17f2cde # shrinks to levels = [DrtOverIxn]
+cc 0690667e6f27df9df6bc34723fceb2844347afeba5ee1423df21927fd201945b # shrinks to levels = [SameEventEarlierSeal]
