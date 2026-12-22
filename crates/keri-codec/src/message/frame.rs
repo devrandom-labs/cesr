@@ -26,9 +26,10 @@ use cesr::core::version::CesrVersion;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::{CesrStreamScanner, FinalStep, FrameDomain, FrameWorkLimits};
 use keri_events::{Identifier, KeriEvent, ProtocolGenusVersion, Said};
-use smallvec::SmallVec;
 
-use super::consume_attachments;
+use super::transposed::{
+    AttachmentMap, AttachmentWalker, SadPathAttachment, TransposableAttachments,
+};
 use crate::error::{FrameSpanError, ParsedFrameError};
 use crate::traits::{Deserialize, JsonLimits};
 
@@ -68,7 +69,7 @@ pub struct FrameSpan {
 }
 
 impl FrameSpan {
-    fn within(range: Range<usize>, raw_len: usize) -> Result<Self, FrameSpanError> {
+    pub(super) fn within(range: Range<usize>, raw_len: usize) -> Result<Self, FrameSpanError> {
         let Range { start, end } = range;
         let len = end
             .checked_sub(start)
@@ -162,45 +163,54 @@ impl AttachmentRegion {
 #[derive(Debug, PartialEq, Eq)]
 struct DecodedEvent {
     event: KeriEvent<'static>,
-    controller_sigs: SmallVec<[Siger<'static>; 3]>,
-    witness_sigs: SmallVec<[Siger<'static>; 3]>,
+    attachments: TransposableAttachments,
+    sad_paths: Vec<SadPathAttachment>,
 }
 
 impl DecodedEvent {
-    /// Route the frame's attachment groups into `event`'s controller and
-    /// witness signatures; binary groups are transcoded to text first.
+    /// Route the frame's attachment groups into `event`'s signatures,
+    /// transposable attachments and SAD paths; binary groups are
+    /// transcoded to text first and their spans mapped back.
     fn attach(
         event: KeriEvent<'static>,
         raw: &Bytes,
         attachments: AttachmentRegion,
         genus: CesrVersion,
     ) -> Result<Self, ParsedFrameError> {
-        let mut decoded = Self {
-            event,
-            controller_sigs: SmallVec::new(),
-            witness_sigs: SmallVec::new(),
+        let (span, domain) = match attachments {
+            AttachmentRegion::Absent => {
+                return Ok(Self {
+                    event,
+                    attachments: TransposableAttachments::default(),
+                    sad_paths: Vec::new(),
+                });
+            }
+            AttachmentRegion::Text { span } => (span, FrameDomain::Text),
+            AttachmentRegion::Binary { span } => (span, FrameDomain::Binary),
         };
-        let text: Cow<'_, [u8]> = match attachments {
-            AttachmentRegion::Absent => return Ok(decoded),
-            AttachmentRegion::Text { span } => Cow::Borrowed(span.slice(raw)),
-            AttachmentRegion::Binary { span } => {
+        let text: Cow<'_, [u8]> = match domain {
+            FrameDomain::Text => Cow::Borrowed(span.slice(raw)),
+            FrameDomain::Binary => {
                 let mut text = Vec::new();
                 Qb2(span.slice(raw)).encode_into(&mut text)?;
                 Cow::Owned(text)
             }
         };
-        let rest = consume_attachments(
-            &text,
+        let routed = AttachmentWalker {
+            text: &text,
+            map: AttachmentMap {
+                offset: FrameSpan::widen(span.offset()),
+                domain,
+                raw_len: raw.len(),
+            },
             genus,
-            &mut decoded.controller_sigs,
-            &mut decoded.witness_sigs,
-        )?;
-        if !rest.is_empty() {
-            return Err(ParsedFrameError::UnroutedAttachmentBytes {
-                unrouted: rest.len(),
-            });
         }
-        Ok(decoded)
+        .route_all()?;
+        Ok(Self {
+            event,
+            attachments: routed.transposable,
+            sad_paths: routed.sad_paths,
+        })
     }
 }
 
@@ -253,9 +263,14 @@ impl ParsedCesrFrame {
     ///   1.0 or KERI 2.00 JSON key event or its SAID does not verify.
     /// - [`ParsedFrameError::BinaryAttachments`] when binary attachments do
     ///   not transcode, [`ParsedFrameError::Attachments`] when a group is not
-    ///   controller or witness indexed signatures.
+    ///   one a key event frame carries (indexed signatures, `-F`/`-X`
+    ///   endorsements, `-E`/`-O` first-seen replays, `-L`/`-P` SAD paths) or
+    ///   sits deeper than one enclosure or SAD path.
+    /// - [`ParsedFrameError::Endorsements`] when an endorsement's prefix or
+    ///   ordinal does not lift, [`ParsedFrameError::FirstSeenWithoutDateTime`]
+    ///   when a first-seen replay's second primitive is not a datetime.
     /// - [`ParsedFrameError::UnroutedAttachmentBytes`] when the framed
-    ///   attachment region holds bytes the signature router does not consume.
+    ///   attachment region holds bytes the router does not consume.
     /// - [`ParsedFrameError::Span`] when the frame exceeds `u32` offsets.
     pub fn parse_with_genus(
         raw: Bytes,
@@ -385,16 +400,31 @@ impl ParsedCesrFrame {
         self.decoded.event.sn()
     }
 
-    /// Controller indexed signatures (`-A`).
+    /// Controller indexed signatures (`-A` / `-K`).
     #[must_use]
     pub fn controller_sigs(&self) -> &[Siger<'static>] {
-        &self.decoded.controller_sigs
+        self.decoded.attachments.controller_sigs()
     }
 
-    /// Witness indexed signatures (`-B`).
+    /// Witness indexed signatures (`-B` / `-L`).
     #[must_use]
     pub fn witness_sigs(&self) -> &[Siger<'static>] {
-        &self.decoded.witness_sigs
+        self.decoded.attachments.witness_sigs()
+    }
+
+    /// Every top-level attachment that keeps its meaning when transposed:
+    /// signatures, transferable signature groups (`-F` / `-X`) and
+    /// first-seen replay groups (`-E` / `-O`), with exact spans.
+    #[must_use]
+    pub fn transposable(&self) -> &TransposableAttachments {
+        &self.decoded.attachments
+    }
+
+    /// The SAD-path groups (`-L` / `-P`): each path and the transposed
+    /// attachments of the message embedded there, with exact spans.
+    #[must_use]
+    pub fn sad_paths(&self) -> &[SadPathAttachment] {
+        &self.decoded.sad_paths
     }
 }
 

@@ -562,14 +562,15 @@ fn a_non_signature_group_is_an_unexpected_attachment() -> Fallible<()> {
     let kel = kel()?;
     let (event, sigs) = &kel.events[0];
     let mut wire = frame(&event.bytes, sigs, &[], Layout::Bare, Domain::Text)?;
-    // `-E` first-seen replay couple: an ordinal (`0A`) and a datetime (`1AAG`).
-    wire.extend_from_slice(b"-EAB0AAAAAAAAAAAAAAAAAAAAAAA1AAG2020-08-22T17c50c09d988921p00c00");
+    // `-G` seal source couple: an ordinal (`0A`) and a digest (`E`).
+    wire.extend_from_slice(b"-GAB0AAAAAAAAAAAAAAAAAAAAAAB");
+    wire.extend_from_slice(KEL_FINAL_SAID.as_bytes());
     let err = rejection(Bytes::from(wire), limits())?;
     assert!(
         matches!(
             err,
             ParsedFrameError::Attachments(EventMessageError::UnexpectedGroup {
-                group: "FirstSeenReplayCouples"
+                group: "SealSourceCouples"
             })
         ),
         "{err:?}"

@@ -939,15 +939,36 @@ pub enum ParsedFrameError {
     /// Binary-domain attachments do not transcode to text.
     #[error(transparent)]
     BinaryAttachments(#[from] Base64Error),
-    /// An attachment group is malformed or is not controller or witness
-    /// indexed signatures.
+    /// An attachment group is malformed or is not one a key event frame
+    /// carries.
     #[error(transparent)]
     Attachments(#[from] EventMessageError),
-    /// The framed attachment region holds bytes that are not signature
+    /// The framed attachment region holds bytes that are not attachment
     /// groups the router consumed: framing and routing disagree.
     #[error("{unrouted} framed attachment bytes were not routed")]
     UnroutedAttachmentBytes {
         /// Bytes left after routing.
         unrouted: usize,
+    },
+    /// A transferable signature group (`-F` / `-X`) or first-seen ordinal
+    /// does not lift to an endorser identifier or 128-bit ordinal.
+    #[error(transparent)]
+    Endorsements(#[from] ReceiptMessageError),
+    /// An attachment offset in binary-domain groups is not quadlet-aligned,
+    /// so it has no exact qb2 span.
+    #[error("attachment offset {offset} is not quadlet-aligned")]
+    MisalignedAttachment {
+        /// The offending offset in the transcoded attachment text.
+        offset: usize,
+    },
+    /// An attachment offset overflowed `usize`.
+    #[error("attachment offset overflow")]
+    AttachmentOffsetOverflow,
+    /// A first-seen replay couple's second primitive is not a `1AAG`
+    /// datetime.
+    #[error("first-seen replay couple carries {found}, not a DateTime")]
+    FirstSeenWithoutDateTime {
+        /// The offending primitive, qb64.
+        found: String,
     },
 }

@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Transposable and SAD-path attachments on `ParsedCesrFrame`.
+  `transposable()` returns `TransposableAttachments`: controller and
+  witness signatures, `EndorsementGroup`s (`-F` in genus 1.00, `-X` in
+  genus 2.00: endorser, establishment coordinate and nested signatures as
+  `TransferableReceipt`s) and `FirstSeenGroup`s (`-E` / `-O`:
+  `FirstSeenReplay { ordinal, datetime }`). `sad_paths()` returns
+  `SadPathAttachment`s (`-L` / `-P`: the path, its qb64, the material, and
+  the transposed attachments the material carries). Every group records its
+  exact `FrameSpan` in the frame's buffer, and qb2 spans map back 4:3. A
+  group is read at the top level, inside one `-V` / `-C` enclosure, or
+  inside one SAD path (plus one enclosure there). keripy vectors
+  (`scripts/keripy_transposable_gen.py`, `tests/fixtures/keripy_transposable.json`:
+  `cloneEvtMsg` replay, `messagize(source=SealEvent)` in both genera,
+  `Hab.exchange(framed=True)` and `cloneMessage`-enclosed SAD paths) match
+  span-for-span and value-for-value.
+- `ParsedFrameError::Endorsements`, `MisalignedAttachment`,
+  `AttachmentOffsetOverflow` and `FirstSeenWithoutDateTime`.
+- `TransferableReceipt` is `Clone + PartialEq + Eq`.
+
 - KERI 2.00 routed messages. `RoutedBody` parses and writes KERI 1.0 and
   KERI 2.00 `qry`/`rpy`. `RoutedRevision {Keri10, Keri20 {sender}}` carries
   the SAID-bound sender `i` that KERI 2.00 inserts after `d`
@@ -62,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BareAttachment`, `UnsupportedBody` and `UnroutedAttachmentBytes`.
 
 ### Changed
+
+- **Breaking:** `ParsedCesrFrame` no longer rejects `-F`/`-X`, `-E`/`-O` or
+  `-L`/`-P` groups as `EventMessageError::UnexpectedGroup`; it routes them
+  (see Added). A SAD path nested in a SAD path, or an enclosure nested twice,
+  is still `UnexpectedGroup`. `ParsedFrameError` gained four variants.
 
 - **Breaking:** `VersionGrammarError::UnsupportedProtocolVersion::minor` is
   now `u16` (a V2 frame's minor is two Base64 characters, 0..=4095).

@@ -49,7 +49,7 @@ use cesr::core::version::CesrVersion;
 use cesr_stream::FrameRejectReason;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::{LimitKind, ParseError, SpanKind};
-use cesr_stream::group::CesrGroup;
+use cesr_stream::group::{CesrGroup, TransIdxSigGroups};
 use cesr_stream::{
     CesrStreamScanner, FinalStep, FrameDomain, FrameLimits, FrameWorkLimits, MessageFramer,
 };
@@ -59,8 +59,12 @@ use crate::Exn;
 use crate::RoutedBody;
 
 mod frame;
+mod transposed;
 
 pub use frame::{AttachmentRegion, CesrFrameLimits, FrameSpan, ParsedCesrFrame};
+pub use transposed::{
+    EndorsementGroup, FirstSeenGroup, FirstSeenReplay, SadPathAttachment, TransposableAttachments,
+};
 
 /// Work policy for one typed message: CESR framing and canonical JSON body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1084,11 +1088,9 @@ fn route_exn_group(
     }
 }
 
-fn parse_pathed_material(
-    raw: &[u8],
-    limits: FrameLimits,
-    prior_signatures: usize,
-) -> Result<(PathedAttachment, usize), EventMessageError> {
+/// Split one pathed-material payload into its SAD path (a CESR base64
+/// string label, keripy `Pather`) and the non-empty material after it.
+fn split_path(raw: &[u8]) -> Result<(String, &[u8]), EventMessageError> {
     let path = MatterBuilder::new()
         .from_qualified_base64(raw)
         .map_err(|_| EventMessageError::InvalidPathedMaterial {
@@ -1122,6 +1124,15 @@ fn parse_pathed_material(
             reason: "path has no material",
         });
     }
+    Ok((path_qb64, material))
+}
+
+fn parse_pathed_material(
+    raw: &[u8],
+    limits: FrameLimits,
+    prior_signatures: usize,
+) -> Result<(PathedAttachment, usize), EventMessageError> {
+    let (path_qb64, material) = split_path(raw)?;
     let mut remainder = material;
     let mut groups = 0;
     let mut signatures = prior_signatures;
@@ -1199,12 +1210,32 @@ impl<'a> ReceiptCouple<'a> {
 ///
 /// Verifying one requires the endorser's establishment event at that
 /// coordinate — host-supplied evidence, the K5 judge's input.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferableReceipt<'a> {
     receiptor: Identifier<'a>,
     sn: Number,
     said: Said<'a>,
     signatures: Vec<Siger<'a>>,
+}
+
+impl TransferableReceipt<'static> {
+    /// Lift every element of one `-F`/`-X` group: the endorser prefix,
+    /// its establishment coordinate and the nested signatures.
+    fn from_group(group: TransIdxSigGroups) -> Result<Vec<Self>, ReceiptMessageError> {
+        group
+            .into_vec()
+            .map_err(ReceiptMessageError::Frame)?
+            .into_iter()
+            .map(|(prefixer, seqner, saider, sigs)| {
+                Ok(Self {
+                    receiptor: endorser_identifier(prefixer)?,
+                    sn: seqner_number(&seqner)?,
+                    said: Said::from_matter(saider),
+                    signatures: sigs.into_vec().map_err(ReceiptMessageError::Frame)?,
+                })
+            })
+            .collect()
+    }
 }
 
 impl<'a> TransferableReceipt<'a> {
@@ -1422,16 +1453,7 @@ fn route_receipt_group(
             Ok(())
         }
         CesrGroup::TransIdxSigGroups(g) => {
-            for (prefixer, seqner, saider, sigs) in
-                g.into_vec().map_err(ReceiptMessageError::Frame)?
-            {
-                trans_receipts.push(TransferableReceipt {
-                    receiptor: endorser_identifier(prefixer)?,
-                    sn: seqner_number(&seqner)?,
-                    said: Said::from_matter(saider),
-                    signatures: sigs.into_vec().map_err(ReceiptMessageError::Frame)?,
-                });
-            }
+            trans_receipts.extend(TransferableReceipt::from_group(g)?);
             Ok(())
         }
         other => Err(ReceiptMessageError::UnexpectedGroup {

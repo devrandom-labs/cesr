@@ -94,9 +94,10 @@ pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };
 pub use message::{
-    AttachmentRegion, CesrFrameLimits, EventMessage, ExnMessage, FrameSpan, Message, MessageLimits,
-    ParsedCesrFrame, PathedAttachment, ReceiptCouple, ReceiptMessage, RoutedMessage, TelMessage,
-    TelSource, TransferableReceipt,
+    AttachmentRegion, CesrFrameLimits, EndorsementGroup, EventMessage, ExnMessage, FirstSeenGroup,
+    FirstSeenReplay, FrameSpan, Message, MessageLimits, ParsedCesrFrame, PathedAttachment,
+    ReceiptCouple, ReceiptMessage, RoutedMessage, SadPathAttachment, TelMessage, TelSource,
+    TransferableReceipt, TransposableAttachments,
 };
 pub use routed::{
     DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody, RoutedDraft, RoutedRevision,
