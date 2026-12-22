@@ -19,12 +19,15 @@ use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::{CesrCode, DigestCode, MatterCode, NumberCode, VerKeyCode};
 use cesr::core::matter::error::{MatterBuildError, ValidationError};
 use cesr::core::primitives::{Number, NumberError};
+use keri_events::member_set::MemberSet;
 use keri_events::{
-    BasicPrefix, ConfigTrait, Digest, Identifier, MessageType, Said, SigningThreshold,
-    SigningThresholdError, Toad, ToadError, VerifyingKey, Weight, WeightError, WeightedThreshold,
+    BasicPrefix, ConfigTrait, Digest, Identifier, MemberSetError, MessageType, Said,
+    SigningThreshold, SigningThresholdError, ThresholdBitmask, ThresholdBitmaskError, Toad,
+    ToadError, VerifyingKey, Weight, WeightError, WeightedThreshold,
 };
 
 use super::{KeyStateSnapshot, Transferability};
+use crate::duplicity::DelegationKind;
 
 /// The only byte format this crate writes and reads.
 const FORMAT: u128 = 1;
@@ -143,6 +146,15 @@ pub enum SnapshotDecodeError {
         #[source]
         source: NumberError,
     },
+    /// A number is not in the smallest code that holds its value, so the
+    /// same snapshot would have more than one byte form.
+    #[error("snapshot {field:?} number {value} is not in its smallest code")]
+    NonMinimalNumber {
+        /// The field.
+        field: SnapshotField,
+        /// The value found.
+        value: u128,
+    },
     /// A tag names no known variant.
     #[error("snapshot {field:?} has unknown tag {found}")]
     Tag {
@@ -188,12 +200,30 @@ pub enum SnapshotDecodeError {
         #[source]
         source: SigningThresholdError,
     },
+    /// A key, digest or witness list is longer than a signer set addresses.
+    #[error("snapshot {field:?} exceeds the signer capacity")]
+    Capacity {
+        /// The list's field.
+        field: SnapshotField,
+        /// The capacity failure.
+        #[source]
+        source: ThresholdBitmaskError,
+    },
+    /// The witness set is not one an establishment event can declare.
+    #[error("snapshot witness set is invalid")]
+    WitnessSet(#[source] MemberSetError),
     /// The witness threshold does not fit the witness set.
     #[error(transparent)]
     WitnessThreshold(#[from] ToadError),
     /// Transferability disagrees with the next-key commitment.
     #[error("snapshot transferability disagrees with its next keys")]
     TransferabilityMismatch,
+    /// The state is transferable under a prefix that can never rotate.
+    #[error("snapshot is transferable under a non-transferable prefix")]
+    NonTransferablePrefix,
+    /// The latest event could not have produced the rest of the state.
+    #[error(transparent)]
+    Inconsistent(#[from] SnapshotConsistencyError),
     /// The last establishment event is after the latest event.
     #[error("snapshot last establishment {last_establishment} is after sn {sn}")]
     EstablishmentAfterLatest {
@@ -208,6 +238,49 @@ pub enum SnapshotDecodeError {
         /// How many.
         count: usize,
     },
+}
+
+/// A snapshot whose latest event could not have produced the rest of it.
+///
+/// Each variant is a state no fold reaches, so a snapshot holding one was
+/// not written from an accepted key state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SnapshotConsistencyError {
+    /// A delegator on a basic prefix: a delegated identifier is
+    /// self-addressing.
+    #[error("a basic prefix cannot have a delegator")]
+    DelegatedBasicPrefix,
+    /// The latest message type belongs to the other kind of KEL: a `dip` or
+    /// `drt` without a delegator, or an `icp` or `rot` with one.
+    #[error("{message_type:?} cannot head a {kel:?} KEL")]
+    MessageTypeOutsideKel {
+        /// The latest message type.
+        message_type: MessageType,
+        /// The kind of KEL the delegator field makes this.
+        kel: DelegationKind,
+    },
+    /// An inception anywhere but sn 0, or any other event at sn 0.
+    #[error("{message_type:?} cannot be at sn {sn}")]
+    MessageTypeAtSn {
+        /// The latest message type.
+        message_type: MessageType,
+        /// The latest sn.
+        sn: u128,
+    },
+    /// The latest event is an establishment event, yet the last
+    /// establishment names another sn or SAID.
+    #[error("the latest establishment event is not the last establishment")]
+    EstablishmentNotLast,
+    /// The latest event is an interaction, yet the last establishment
+    /// names its sn.
+    #[error("an interaction cannot be the last establishment")]
+    InteractionAsEstablishment,
+    /// An interaction heads an establishment-only KEL.
+    #[error("an interaction cannot head an establishment-only KEL")]
+    InteractionOnEstablishmentOnly,
+    /// An interaction heads a KEL that accepts no further events.
+    #[error("an interaction cannot head a non-transferable KEL")]
+    InteractionOnNonTransferable,
 }
 
 const MESSAGE_TYPES: [MessageType; 5] = [
@@ -363,10 +436,12 @@ impl KeyStateSnapshot {
     }
 
     /// Read a format-1 byte form, validating it as the boundary it is:
-    /// every primitive's code family, every tag, the thresholds against
-    /// their key lists, the witness threshold against the witness set,
-    /// transferability against the next-key commitment, and the last
-    /// establishment against the latest sn.
+    /// every primitive's code family, every tag, every number in its
+    /// smallest code, the key, digest and witness lists against the signer
+    /// capacity, the thresholds against their key lists, the witness set and
+    /// its threshold, transferability against the prefix and the next-key
+    /// commitment, and the latest message type against the delegator, the
+    /// sn, the last establishment and the config.
     ///
     /// # Errors
     ///
@@ -425,7 +500,20 @@ impl KeyStateSnapshot {
     }
 
     /// The invariants every accepted key state holds.
+    ///
+    /// Capacity comes first: a threshold's exact weight sum is quadratic in
+    /// its clause length, so no list may reach it unbounded.
     fn validate(&self) -> Result<(), SnapshotDecodeError> {
+        [
+            (SnapshotField::Keys, self.keys.len()),
+            (SnapshotField::NextKeys, self.next_keys.len()),
+            (SnapshotField::Witnesses, self.witnesses.len()),
+        ]
+        .into_iter()
+        .try_for_each(|(field, count)| {
+            ThresholdBitmask::check_capacity(count)
+                .map_err(|source| SnapshotDecodeError::Capacity { field, source })
+        })?;
         self.threshold
             .check_well_formed(self.keys.len())
             .map_err(|source| SnapshotDecodeError::Threshold {
@@ -433,6 +521,9 @@ impl KeyStateSnapshot {
                 source,
             })?;
         let transferable = matches!(self.transferability, Transferability::Transferable);
+        if transferable && !self.prefix.is_transferable() {
+            return Err(SnapshotDecodeError::NonTransferablePrefix);
+        }
         if transferable == self.next_keys.is_empty() {
             return Err(SnapshotDecodeError::TransferabilityMismatch);
         }
@@ -444,12 +535,61 @@ impl KeyStateSnapshot {
                     source,
                 })?;
         }
+        MemberSet::check_witnesses(&self.witnesses, "witnesses")
+            .map_err(SnapshotDecodeError::WitnessSet)?;
         Toad::exact(self.witness_threshold.value(), self.witnesses.len())?;
         if self.last_est_sn.value() > self.sn.value() {
             return Err(SnapshotDecodeError::EstablishmentAfterLatest {
                 last_establishment: self.last_est_sn.value(),
                 sn: self.sn.value(),
             });
+        }
+        self.check_latest()?;
+        Ok(())
+    }
+
+    /// The latest message type agrees with everything it determines: which
+    /// kind of KEL this is, where in it the event sits, and what the last
+    /// establishment and the config allow.
+    fn check_latest(&self) -> Result<(), SnapshotConsistencyError> {
+        let message_type = self.latest_message_type;
+        let sn = self.sn.value();
+        let kel = if self.delegator.is_some() {
+            DelegationKind::Delegated
+        } else {
+            DelegationKind::Direct
+        };
+        if kel == DelegationKind::Delegated && matches!(self.prefix, Identifier::Basic(_)) {
+            return Err(SnapshotConsistencyError::DelegatedBasicPrefix);
+        }
+        let own_kel = match message_type {
+            MessageType::Icp | MessageType::Rot => kel == DelegationKind::Direct,
+            MessageType::Dip | MessageType::Drt => kel == DelegationKind::Delegated,
+            _ => true,
+        };
+        if !own_kel {
+            return Err(SnapshotConsistencyError::MessageTypeOutsideKel { message_type, kel });
+        }
+        let genesis = matches!(message_type, MessageType::Icp | MessageType::Dip);
+        if genesis != (sn == 0) {
+            return Err(SnapshotConsistencyError::MessageTypeAtSn { message_type, sn });
+        }
+        let names_latest = self.last_est_sn.value() == sn;
+        if message_type != MessageType::Ixn {
+            return if names_latest && self.last_est_said == self.latest_said {
+                Ok(())
+            } else {
+                Err(SnapshotConsistencyError::EstablishmentNotLast)
+            };
+        }
+        if names_latest {
+            return Err(SnapshotConsistencyError::InteractionAsEstablishment);
+        }
+        if self.config.contains(&ConfigTrait::EstOnly) {
+            return Err(SnapshotConsistencyError::InteractionOnEstablishmentOnly);
+        }
+        if matches!(self.transferability, Transferability::NonTransferable) {
+            return Err(SnapshotConsistencyError::InteractionOnNonTransferable);
         }
         Ok(())
     }
@@ -497,7 +637,13 @@ impl Reader<'_> {
 
     fn number(&mut self, field: SnapshotField) -> Result<Number, SnapshotDecodeError> {
         let matter: Matter<'static, NumberCode> = self.narrowed(field)?;
-        Number::try_from(&matter).map_err(|source| SnapshotDecodeError::Number { field, source })
+        let number = Number::try_from(&matter)
+            .map_err(|source| SnapshotDecodeError::Number { field, source })?;
+        let value = number.value();
+        if *matter.code() != NumberCode::for_value(value) {
+            return Err(SnapshotDecodeError::NonMinimalNumber { field, value });
+        }
+        Ok(number)
     }
 
     fn value(&mut self, field: SnapshotField) -> Result<u128, SnapshotDecodeError> {

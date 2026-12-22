@@ -155,8 +155,8 @@ pub use registry::{
     TelAnchorCoordinate, TelEvidence,
 };
 pub use state::{
-    EstablishmentRef, KeyState, KeyStateSnapshot, Signed, SnapshotDecodeError, SnapshotEncodeError,
-    SnapshotField, Transferability,
+    EstablishmentRef, KeyState, KeyStateSnapshot, Signed, SnapshotConsistencyError,
+    SnapshotDecodeError, SnapshotEncodeError, SnapshotField, Transferability,
 };
 pub use timestamp::{TimestampError, UtcTimestamp};
 

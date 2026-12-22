@@ -15,7 +15,7 @@ use keri_codec::{
 };
 use keri_events::{
     ConfigTrait, InceptionEvent, KeriEvent, MemberSetError, MessageType, RotationEvent,
-    SigningThreshold, ThresholdForm, Toad, Weight, WeightedThreshold,
+    SigningThreshold, ThresholdBitmaskError, ThresholdForm, Toad, Weight, WeightedThreshold,
 };
 
 use common::{
@@ -448,6 +448,63 @@ fn inception_without_next_keys_is_accepted_like_keripy() -> Fallible<()> {
     )?;
     let state = KeyState::incept(&icp.signed(vec![k0.sign(&icp.bytes, 0)?]))?;
     assert!(!state.is_transferable());
+    Ok(())
+}
+
+/// A next-key commitment larger than a signer set addresses could never be
+/// opened, so the event that makes it is refused where it is made: 128
+/// digests are accepted and 129 are not, at inception and at rotation.
+#[test]
+fn a_next_key_commitment_is_bounded_by_the_signer_capacity() -> Fallible<()> {
+    let (k0, k1) = (Key::new()?, Key::new()?);
+    let pool: Vec<Key> = (0..129).map(|_| Key::new()).collect::<Fallible<_>>()?;
+    let committed: Vec<&Key> = pool.iter().collect();
+    let incepting = |next: &[&Key]| {
+        inception_full(
+            &[&k0],
+            next,
+            SigningThreshold::Simple(1),
+            SigningThreshold::Simple(1),
+            &[],
+            0,
+            vec![],
+        )
+    };
+
+    let at_capacity = incepting(&committed[..128])?;
+    assert_eq!(seed(&at_capacity, &k0)?.next_keys().len(), 128);
+    let over_capacity = incepting(&committed)?;
+    assert!(matches!(
+        KeyState::incept(&over_capacity.signed(vec![k0.sign(&over_capacity.bytes, 0)?])),
+        Err(Rejection::SignerCapacity(
+            ThresholdBitmaskError::CapacityExceeded { count: 129 }
+        ))
+    ));
+
+    let icp = genesis(&k0, &k1)?;
+    let rotating = |next: &[&Key]| {
+        rotation(
+            &icp,
+            1,
+            RotationKeys {
+                reveal: &[&k1],
+                next,
+                threshold: SigningThreshold::Simple(1),
+                next_threshold: SigningThreshold::Simple(1),
+            },
+            WitnessChange::none(),
+        )
+    };
+    let widened = rotating(&committed[..128])?;
+    let state = seed(&icp, &k0)?.ingest(&widened.signed(vec![k1.sign(&widened.bytes, 0)?]))?;
+    assert_eq!(state.next_keys().len(), 128);
+    let overflowing = rotating(&committed)?;
+    assert!(matches!(
+        seed(&icp, &k0)?.ingest(&overflowing.signed(vec![k1.sign(&overflowing.bytes, 0)?])),
+        Err(Rejection::SignerCapacity(
+            ThresholdBitmaskError::CapacityExceeded { count: 129 }
+        ))
+    ));
     Ok(())
 }
 

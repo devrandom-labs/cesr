@@ -24,16 +24,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `KeyStateSnapshot::to_bytes` / `from_bytes`: a versioned (format 1) byte
   form. It is a qb64 stream of CESR primitives (prefix, keys, digests,
   witnesses, SAIDs), with every count, tag and integer a CESR `Number`, so
-  each field frames itself. `from_bytes` validates at the boundary:
+  each field frames itself. `from_bytes` validates at the boundary, and
+  accepts only states the validating fold can reach:
   - primitive code families, tags, and counts against the remaining input
     (no allocation driven by an untrusted count);
+  - every number in the smallest `NumberCode` that holds it
+    (`NonMinimalNumber`), so a state has one byte form;
+  - the key, next-digest and witness lists against the signer capacity of
+    128 (`Capacity`), before any threshold is examined — a weighted
+    clause's exact sum is quadratic in its length;
   - both thresholds against their key lists;
-  - the witness threshold against the witness set (`Toad::exact`);
+  - a transferable state against a prefix that can rotate
+    (`NonTransferablePrefix`);
+  - the witness set: distinct, non-transferable members (`WitnessSet`), and
+    the witness threshold against it (`Toad::exact`);
   - transferability against the next-key commitment;
-  - the last establishment sn against the latest sn.
+  - the last establishment sn against the latest sn;
+  - the latest message type against the rest of the state
+    (`Inconsistent(SnapshotConsistencyError)`): a delegator only on a
+    self-addressing prefix, `icp`/`rot` only without a delegator and
+    `dip`/`drt` only with one, an inception exactly at sn 0, an
+    establishment event that is its own last establishment (sn and SAID),
+    and an interaction that is not, on a state that is neither
+    establishment-only nor non-transferable.
 
   Each violation is a `SnapshotDecodeError` variant naming its
-  `SnapshotField`.
+  `SnapshotField` where one applies. The trusted fold
+  (`KeyStateSnapshot::genesis` / `advance`) stores sequence numbers in
+  their smallest code, so a snapshot it produces from a valid KEL always
+  reloads.
 
 - KRAM timeliness and signature judgment, pure and clock-free:
   `KramRequest { sender, body, datetime, signatures, transaction }::judge(
@@ -81,6 +100,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     declaring `EO` and the interactions after it. This fold rejects that
     rotation. `scripts/keripy_keri20_gen.py` records keripy's outcome and
     `rotation_traits.rs` pins both sides.
+- [**breaking**] A next-key commitment of more than 128 digests is rejected
+  by the event that makes it — `Rejection::SignerCapacity` at `icp`/`dip`
+  and at `rot`/`drt` — instead of being stored and failing only when a
+  later rotation tried to open it. Every accepted `KeyState` now holds at
+  most 128 keys, next digests and witnesses, which is what
+  `KeyStateSnapshot::from_bytes` requires of a stored one.
 - [**breaking**] `DiscoveryError::InvalidTimestamp` carries its
   `TimestampError` source. `EvidenceKind` gained `KramSenderState`.
 - [**breaking**] `EvidenceError::IncompatibleEventKind` carries

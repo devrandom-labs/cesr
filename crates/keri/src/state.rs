@@ -28,10 +28,12 @@ use core::iter::once;
 use cesr::core::primitives::{Number, Siger};
 use keri_events::{
     BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InteractionEvent, KeriEvent,
-    MessageType, RotationEvent, Said, SigningThreshold, Toad, VerifyingKey,
+    MessageType, RotationEvent, Said, SigningThreshold, ThresholdBitmask, Toad, VerifyingKey,
 };
 
-pub use encoding::{SnapshotDecodeError, SnapshotEncodeError, SnapshotField};
+pub use encoding::{
+    SnapshotConsistencyError, SnapshotDecodeError, SnapshotEncodeError, SnapshotField,
+};
 
 use crate::authority::{Authority, Commitment, Establishment, Witnessing};
 use crate::delegation::DelegationEvidence;
@@ -696,7 +698,7 @@ impl KeyStateSnapshot {
         };
         Self {
             prefix: icp.prefix().clone().into_static(),
-            sn: icp.sn(),
+            sn: Number::new(icp.sn().value()),
             latest_said: icp.said().clone().into_static(),
             latest_message_type: MessageType::Icp,
             keys: icp.keys().iter().map(|k| k.clone().into_static()).collect(),
@@ -716,7 +718,7 @@ impl KeyStateSnapshot {
             config: icp.config().to_vec(),
             delegator: None,
             transferability,
-            last_est_sn: icp.sn(),
+            last_est_sn: Number::new(icp.sn().value()),
             last_est_said: icp.said().clone().into_static(),
         }
     }
@@ -752,7 +754,7 @@ impl KeyStateSnapshot {
     /// carry over.
     fn rolled(self, rot: &RotationEvent<'_>, message_type: MessageType) -> Self {
         Self {
-            sn: rot.sn(),
+            sn: Number::new(rot.sn().value()),
             latest_said: rot.said().clone().into_static(),
             latest_message_type: message_type,
             keys: rot.keys().iter().map(|k| k.clone().into_static()).collect(),
@@ -772,7 +774,7 @@ impl KeyStateSnapshot {
             .collect(),
             witness_threshold: rot.witness_threshold(),
             config: config_after(&self.config, rot.config()).unwrap_or(self.config),
-            last_est_sn: rot.sn(),
+            last_est_sn: Number::new(rot.sn().value()),
             last_est_said: rot.said().clone().into_static(),
             transferability: if rot.next_keys().is_empty() {
                 Transferability::NonTransferable
@@ -787,7 +789,7 @@ impl KeyStateSnapshot {
     /// message type move; everything else carries over.
     fn stepped(self, ixn: &InteractionEvent<'_>) -> Self {
         Self {
-            sn: ixn.sn(),
+            sn: Number::new(ixn.sn().value()),
             latest_said: ixn.said().clone().into_static(),
             latest_message_type: MessageType::Ixn,
             ..self
@@ -942,8 +944,11 @@ fn decide_transferability(icp: &InceptionEvent) -> Result<Transferability, Trans
 }
 
 /// An empty next-key set abandons transferability; a nonempty commitment must
-/// carry a satisfiable next threshold before the fold stores it.
+/// fit a signer set and carry a satisfiable next threshold before the fold
+/// stores it. A commitment past the signer capacity could never be opened
+/// ([`Commitment::opened_by`]), so it is refused where it is made.
 fn check_next_threshold(threshold: &SigningThreshold, key_count: usize) -> Result<(), Rejection> {
+    ThresholdBitmask::check_capacity(key_count)?;
     if key_count != 0 {
         threshold.check_well_formed(key_count)?;
     }
