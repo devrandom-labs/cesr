@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `core::version::VersionField` (`V1(VersionString)` | `V2(VersionStringV2)`):
+  the `v` field of a body in either frame, with `parse` (V1 first, reporting
+  the V1 error when neither frame parses), `cesr_version`, `wire_len`,
+  `proto`, `kind`, `size`, `with_size` and `to_str`. Downstream codecs
+  backpatch sizes through it instead of re-deriving size-field offsets.
+- `VersionStringV2::with_size`, the V2 twin of `VersionString::with_size`.
+
 - `core::layout`: `Layout`, the single validator of CESR bit conservation
   (`6·cs + 2·pad + 8·(lead + raw) = 6·qb64`, `pad = cs mod 4`,
   `3·qb64 = 4·qb2`) and the payload codec for 0/1/2-lead-byte primitives
@@ -51,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SaltKeyError { Salt, Key }`.
 
 ### Changed
+
+- `VersionString::to_str` renders into a buffer pre-sized to the 17-byte
+  frame (one allocation instead of `format!`'s growth reallocations); the
+  output bytes are unchanged.
 
 - [**breaking**] ECDSA verification (secp256k1 and secp256r1) is strict low-S:
   a signature with `s > n/2` fails with `SignatureError::HighS`. Signing

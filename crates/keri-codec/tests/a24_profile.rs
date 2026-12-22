@@ -9,8 +9,8 @@ use cesr_stream::cold::ColdCode;
 use cesr_stream::error::ParseError;
 use cesr_stream::{FrameLimits, MessageFramer};
 use keri_codec::{
-    CodecError, Deserialize, EventMessage, EventMessageError, Exn, InceptionBuilder, JsonLimits,
-    MessageLimits, SadCodes, VersionGrammarError,
+    CodecError, Deserialize, DeserializeError, EventMessage, EventMessageError, Exn,
+    InceptionBuilder, JsonLimits, MessageLimits, SadCodes, VersionGrammarError,
 };
 use keri_events::{Acdc, InceptionEvent, KeriEvent, Receipt, TelEvent};
 
@@ -155,9 +155,17 @@ fn v2_json_body_has_a_typed_unsupported_profile_error() -> Fallible<()> {
         }))
     ));
     assert!(matches!(
-        KeriEvent::deserialize(body.as_bytes(), limits.json),
+        Receipt::deserialize(body.as_bytes(), limits.json),
         Err(CodecError::Version(
             VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2)
+        ))
+    ));
+    // KERI 2.00 JSON is in the key event codec's domain: the header-only
+    // body is rejected by the field grammar, not the version profile.
+    assert!(matches!(
+        KeriEvent::deserialize(body.as_bytes(), limits.json),
+        Err(CodecError::Deserialize(
+            DeserializeError::NonCanonical { .. }
         ))
     ));
     for split in 17..25 {

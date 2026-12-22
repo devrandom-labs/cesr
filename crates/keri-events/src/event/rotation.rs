@@ -1,4 +1,6 @@
 use crate::SigningThreshold;
+use crate::config::ConfigTrait;
+use crate::protocol::{ProtocolGenusVersion, RotationRevision};
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -65,6 +67,7 @@ pub struct RotationEvent<'a> {
     witness_threshold: Toad,
     anchors: Vec<Seal<'a>>,
     threshold_form: ThresholdForm,
+    revision: RotationRevision,
 }
 
 impl<'a> RotationEvent<'a> {
@@ -141,6 +144,7 @@ impl<'a> RotationEvent<'a> {
             witness_threshold,
             anchors,
             threshold_form,
+            revision: RotationRevision::Keri10,
         }
     }
 
@@ -160,6 +164,34 @@ impl<'a> RotationEvent<'a> {
             "witness additions",
         )?;
         Ok(())
+    }
+
+    /// The same event serialized under `revision` (KERI 1.0 by default):
+    /// the protocol version and, for KERI 2.00, the configuration traits
+    /// (`c`). Both are part of the bytes the SAID commits to.
+    #[must_use]
+    pub fn with_revision(mut self, revision: RotationRevision) -> Self {
+        self.revision = revision;
+        self
+    }
+
+    /// The protocol version and its version-specific fields.
+    #[must_use]
+    pub const fn revision(&self) -> &RotationRevision {
+        &self.revision
+    }
+
+    /// The protocol version the event serializes in.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        self.revision.protocol()
+    }
+
+    /// Configuration traits (`c`): empty under KERI 1.0, whose rotation
+    /// has no `c` field.
+    #[must_use]
+    pub fn config(&self) -> &[ConfigTrait] {
+        self.revision.config()
     }
 
     /// Autonomic identifier prefix.
@@ -273,6 +305,7 @@ impl<'a> RotationEvent<'a> {
             witness_threshold: self.witness_threshold,
             anchors: self.anchors.into_iter().map(Seal::into_static).collect(),
             threshold_form: self.threshold_form,
+            revision: self.revision,
         }
     }
 }

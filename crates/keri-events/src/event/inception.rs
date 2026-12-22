@@ -1,4 +1,5 @@
 use crate::SigningThreshold;
+use crate::protocol::ProtocolGenusVersion;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -63,6 +64,7 @@ pub struct InceptionEvent<'a> {
     config: Vec<ConfigTrait>,
     anchors: Vec<Seal<'a>>,
     threshold_form: ThresholdForm,
+    protocol: ProtocolGenusVersion,
 }
 
 impl<'a> InceptionEvent<'a> {
@@ -174,6 +176,7 @@ impl<'a> InceptionEvent<'a> {
             config,
             anchors,
             threshold_form,
+            protocol: ProtocolGenusVersion::Keri10,
         }
     }
 
@@ -190,6 +193,21 @@ impl<'a> InceptionEvent<'a> {
         }
         self.check_identity()?;
         Ok(())
+    }
+
+    /// The same event serialized in `protocol` (KERI 1.0 by default). The
+    /// version is part of the bytes the SAID commits to, so this changes
+    /// which `said` is valid for the event.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: ProtocolGenusVersion) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// The protocol version the event serializes in.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        self.protocol
     }
 
     /// Autonomic identifier prefix.
@@ -292,6 +310,7 @@ impl<'a> InceptionEvent<'a> {
             config: self.config,
             anchors: self.anchors.into_iter().map(Seal::into_static).collect(),
             threshold_form: self.threshold_form,
+            protocol: self.protocol,
         }
     }
 }

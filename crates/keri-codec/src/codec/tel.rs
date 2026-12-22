@@ -24,7 +24,7 @@ use crate::serialize::EventRef;
 use crate::traits::JsonLimits;
 use cesr::core::matter::code::DigestCode;
 use cesr::core::primitives::Ordinal;
-use cesr::core::version::SerializationKind;
+use cesr::core::version::{VersionField, VersionString};
 use keri_events::MessageType;
 use keri_events::TelEvent;
 use keri_events::tel::{BackedAnchorError, RegistryInception, RegistryRotation};
@@ -462,8 +462,8 @@ impl TelBodyRef<'_> {
             buf,
             self.message_type(),
             said_placeholder,
-            SerializationKind::Json,
-        )?;
+            VersionField::V1(VersionString::keri_json_v1()),
+        );
 
         match self {
             Self::RegistryInception(e) => Self::render_vcp(e, said_placeholder, buf),

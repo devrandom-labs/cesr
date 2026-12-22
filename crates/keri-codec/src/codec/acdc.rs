@@ -210,7 +210,7 @@ impl<'a> ParsedAcdc<'a> {
             return Err(VersionGrammarError::UnsupportedProtocolVersion {
                 protocol: vs.proto(),
                 major: vs.major(),
-                minor: vs.minor(),
+                minor: u16::from(vs.minor()),
             }
             .into());
         }

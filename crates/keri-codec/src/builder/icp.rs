@@ -11,7 +11,8 @@ use keri_events::SigningThreshold;
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
 use keri_events::threshold_form::ThresholdForm;
 use keri_events::{
-    ConfigTrait, DelegatedInceptionEvent, Identifier, InceptionEvent, InceptionFields, Seal,
+    ConfigTrait, DelegatedInceptionEvent, Identifier, InceptionEvent, InceptionFields,
+    ProtocolGenusVersion, Seal,
 };
 
 use super::establishment::KeyConfiguration;
@@ -36,6 +37,7 @@ pub struct Ready {
     config: Vec<ConfigTrait>,
     anchors: Vec<Seal<'static>>,
     said_code: DigestCode,
+    protocol: ProtocolGenusVersion,
 }
 
 impl Sealed for Ready {}
@@ -159,6 +161,7 @@ impl<K: InceptionKind> InceptionChain<NeedsKeys, K> {
                 config: Vec::new(),
                 anchors: Vec::new(),
                 said_code: DigestCode::Blake3_256,
+                protocol: ProtocolGenusVersion::Keri10,
             },
             kind: self.kind,
         }
@@ -216,6 +219,13 @@ impl<K: InceptionKind> InceptionChain<Ready, K> {
         self
     }
 
+    /// Serialize under `protocol` (default: KERI 1.0). KERI 2.00 renders
+    /// the 19-byte `v` field the SAID then commits to.
+    pub const fn protocol(mut self, protocol: ProtocolGenusVersion) -> Self {
+        self.state.protocol = protocol;
+        self
+    }
+
     /// Render numeric `kt`/`nt`/`bt` as JSON integers (keripy `intive=True`)
     /// instead of hex strings.
     pub const fn threshold_form(mut self, form: ThresholdForm) -> Self {
@@ -245,6 +255,7 @@ impl<K: InceptionKind> InceptionChain<Ready, K> {
             config,
             anchors,
             said_code,
+            protocol,
         } = self.state;
 
         let authority = key_configuration.validate()?;
@@ -264,7 +275,8 @@ impl<K: InceptionKind> InceptionChain<Ready, K> {
             anchors,
             threshold_form: authority.threshold_form,
         })
-        .map_err(BuilderError::from)?;
+        .map_err(BuilderError::from)?
+        .with_protocol(protocol);
 
         self.kind.seal(inception)
     }

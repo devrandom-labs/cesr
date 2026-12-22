@@ -36,11 +36,14 @@ use keri_events::toad::Toad;
 use keri_events::{
     Acdc, ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionError,
     InceptionEvent, InceptionFields, InteractionEvent, KeriEvent, Receipt, RegistryInceptionError,
-    RotationError, RotationEvent, RotationFields, Seal, SigningThreshold, TelEvent,
+    RotationError, RotationEvent, RotationFields, RotationRevision, Seal, SigningThreshold,
+    TelEvent,
 };
 
 use crate::codec::acdc::{AcdcAttributesSpan, AcdcFieldSpan, ParsedAcdc};
-use crate::codec::event::{ParsedDip, ParsedEvent, ParsedIcp, ParsedIxn, ParsedRot};
+use crate::codec::event::{
+    ParsedDip, ParsedEvent, ParsedIcp, ParsedIxn, ParsedRot, ParsedRotRevision,
+};
 use crate::codec::exn::ParsedExn;
 use crate::codec::field::{Field, FromWire};
 use crate::codec::receipt::ParsedRct;
@@ -69,42 +72,42 @@ pub(crate) mod reference;
 
 impl Deserialize for KeriEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_event(raw, limits).map(KeriEvent::into_static)
     }
 }
 
 impl Deserialize for InceptionEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_inception(raw, limits).map(InceptionEvent::into_static)
     }
 }
 
 impl Deserialize for RotationEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_rotation(raw, limits).map(RotationEvent::into_static)
     }
 }
 
 impl Deserialize for InteractionEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_interaction(raw, limits).map(InteractionEvent::into_static)
     }
 }
 
 impl Deserialize for DelegatedInceptionEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_delegated_inception(raw, limits).map(DelegatedInceptionEvent::into_static)
     }
 }
 
 impl Deserialize for DelegatedRotationEvent<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_delegated_rotation(raw, limits).map(DelegatedRotationEvent::into_static)
     }
 }
@@ -552,6 +555,7 @@ fn build_inception<'a>(p: &ParsedIcp<'a>) -> Result<InceptionEvent<'a>, CodecErr
         anchors: Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
         threshold_form: form,
     })
+    .map(|event| event.with_protocol(p.protocol))
     .map_err(|error| match error {
         InceptionError::Witnesses(source) => DeserializeError::MemberSet(source).into(),
         InceptionError::Identity(source) => DeserializeError::InceptionIdentity(source).into(),
@@ -578,6 +582,12 @@ fn build_delegated_rotation<'a>(
 }
 
 fn build_rotation<'a>(p: &ParsedRot<'a>) -> Result<RotationEvent<'a>, CodecError> {
+    let revision = match &p.revision {
+        ParsedRotRevision::Keri10 => RotationRevision::Keri10,
+        ParsedRotRevision::Keri20 { config } => RotationRevision::Keri20 {
+            config: Field::each("c", config).decode::<Vec<ConfigTrait>>()?,
+        },
+    };
     let form = threshold_form_of(&p.witness_threshold);
     check_form_consistency("kt", &p.threshold, form)?;
     check_form_consistency("nt", &p.next_threshold, form)?;
@@ -596,6 +606,7 @@ fn build_rotation<'a>(p: &ParsedRot<'a>) -> Result<RotationEvent<'a>, CodecError
         anchors: Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
         threshold_form: form,
     })
+    .map(|event| event.with_revision(revision))
     .map_err(|error| match error {
         RotationError::WitnessDeltas(source) => DeserializeError::MemberSet(source).into(),
         threshold_law @ (RotationError::SigningThreshold { .. }
@@ -610,7 +621,8 @@ fn build_interaction<'a>(p: &ParsedIxn<'a>) -> Result<InteractionEvent<'a>, Code
         Field::new("d", p.said.value).decode::<Said>()?,
         Field::new("p", p.prior).decode::<Said>()?,
         Field::each("a", &p.anchors).decode::<Vec<Seal>>()?,
-    ))
+    )
+    .with_protocol(p.protocol))
 }
 
 // ---------------------------------------------------------------------------
@@ -2209,7 +2221,33 @@ mod tests {
         use super::super::reference;
         use super::*;
         use crate::event_strategies::{EventSpec, IcpSpec, IdSpec, IxnSpec, RotSpec, TholderSpec};
+        use keri_events::{ProtocolGenusVersion, RotationRevision};
         use proptest::prelude::*;
+
+        fn protocol_strategy() -> impl Strategy<Value = ProtocolGenusVersion> {
+            prop_oneof![
+                Just(ProtocolGenusVersion::Keri10),
+                Just(ProtocolGenusVersion::Keri20)
+            ]
+        }
+
+        fn revision_strategy() -> impl Strategy<Value = RotationRevision> {
+            let traits = proptest::collection::vec(
+                prop_oneof![
+                    Just(ConfigTrait::EstOnly),
+                    Just(ConfigTrait::DoNotDelegate),
+                    Just(ConfigTrait::NoBackers),
+                    Just(ConfigTrait::RegistrarBackers),
+                    Just(ConfigTrait::NoRegistrarBackers),
+                    Just(ConfigTrait::DelegateIsDelegator),
+                ],
+                0..=3,
+            );
+            prop_oneof![
+                Just(RotationRevision::Keri10),
+                traits.prop_map(|config| RotationRevision::Keri20 { config }),
+            ]
+        }
 
         /// `build_inception` now validates `bt` against the wire witness
         /// count via [`Toad::exact`] (icp/dip are read-time-validated;
@@ -2436,6 +2474,58 @@ mod tests {
                 let oracle_bytes = oracle.serialize().unwrap();
                 prop_assert_eq!(strict_bytes.as_bytes(), oracle_bytes.as_bytes());
                 prop_assert_eq!(strict_bytes.as_bytes(), bytes.as_bytes());
+            }
+
+            /// Both protocol versions round-trip: decode(encode(x))
+            /// re-encodes to the same bytes, keeps the protocol version
+            /// (and a KERI 2.00 rotation's `c`), and verifies the SAID the
+            /// writer computed over the version-specific `v` field.
+            #[test]
+            fn icp_round_trips_in_both_protocol_versions(
+                spec in IcpSpec::strategy(),
+                protocol in protocol_strategy(),
+            ) {
+                prop_assume!(has_valid_toad(spec.8, spec.7.len()));
+                let event = repair_icp_thresholds(spec).build().with_protocol(protocol);
+                prop_assume!(keri_events::member_set::MemberSet::check_witnesses(event.witnesses(), "witnesses").is_ok());
+                let bytes = event.serialize().unwrap();
+                let decoded = deserialize_inception(bytes.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
+                prop_assert_eq!(decoded.protocol(), protocol);
+                prop_assert_eq!(decoded.said(), bytes.said());
+                let reencoded = decoded.serialize().unwrap();
+                prop_assert_eq!(reencoded.as_bytes(), bytes.as_bytes());
+            }
+
+            #[test]
+            fn rot_round_trips_in_both_protocol_versions(
+                spec in RotSpec::strategy(),
+                revision in revision_strategy(),
+            ) {
+                let event = repair_rot_thresholds(spec).build().with_revision(revision.clone());
+                prop_assume!(keri_events::member_set::MemberSet::check_witness_deltas(
+                    event.witness_removals(), event.witness_additions(),
+                    "witness removals", "witness additions",
+                ).is_ok());
+                let bytes = event.serialize().unwrap();
+                let decoded = deserialize_rotation(bytes.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
+                prop_assert_eq!(decoded.revision(), &revision);
+                prop_assert_eq!(decoded.said(), bytes.said());
+                let reencoded = decoded.serialize().unwrap();
+                prop_assert_eq!(reencoded.as_bytes(), bytes.as_bytes());
+            }
+
+            #[test]
+            fn ixn_round_trips_in_both_protocol_versions(
+                spec in IxnSpec::strategy(),
+                protocol in protocol_strategy(),
+            ) {
+                let event = spec.build().with_protocol(protocol);
+                let bytes = event.serialize().unwrap();
+                let decoded = deserialize_interaction(bytes.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
+                prop_assert_eq!(decoded.protocol(), protocol);
+                prop_assert_eq!(decoded.said(), bytes.said());
+                let reencoded = decoded.serialize().unwrap();
+                prop_assert_eq!(reencoded.as_bytes(), bytes.as_bytes());
             }
 
             /// Strict acceptance is a subset of tolerant acceptance: any

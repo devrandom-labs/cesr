@@ -9,6 +9,7 @@ use cesr::core::primitives::Number;
 use crate::identifier::Identifier;
 use crate::message_type::MessageType;
 use crate::primitive::Said;
+use crate::protocol::ProtocolGenusVersion;
 use crate::seal::Seal;
 
 /// An interaction event that anchors data without changing keys.
@@ -19,6 +20,7 @@ pub struct InteractionEvent<'a> {
     said: Said<'a>,
     prior_event_said: Said<'a>,
     anchors: Vec<Seal<'a>>,
+    protocol: ProtocolGenusVersion,
 }
 
 impl<'a> InteractionEvent<'a> {
@@ -46,7 +48,23 @@ impl<'a> InteractionEvent<'a> {
             said,
             prior_event_said,
             anchors,
+            protocol: ProtocolGenusVersion::Keri10,
         }
+    }
+
+    /// The same event serialized in `protocol` (KERI 1.0 by default). The
+    /// version is part of the bytes the SAID commits to, so this changes
+    /// which `said` is valid for the event.
+    #[must_use]
+    pub const fn with_protocol(mut self, protocol: ProtocolGenusVersion) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// The protocol version the event serializes in.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        self.protocol
     }
 
     /// Autonomic identifier prefix.
@@ -88,6 +106,7 @@ impl<'a> InteractionEvent<'a> {
             said: self.said.into_static(),
             prior_event_said: self.prior_event_said.into_static(),
             anchors: self.anchors.into_iter().map(Seal::into_static).collect(),
+            protocol: self.protocol,
         }
     }
 }

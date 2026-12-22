@@ -1,6 +1,7 @@
 use crate::identifier::Identifier;
 use crate::message_type::MessageType;
 use crate::primitive::Said;
+use crate::protocol::ProtocolGenusVersion;
 use crate::seal::Seal;
 #[cfg(feature = "alloc")]
 #[allow(
@@ -73,6 +74,18 @@ impl<'a> KeriEvent<'a> {
             Self::Interaction(e) => e.said(),
             Self::DelegatedInception(e) => e.inception().said(),
             Self::DelegatedRotation(e) => e.rotation().said(),
+        }
+    }
+
+    /// Protocol version the event serializes in, uniform across variants.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        match self {
+            Self::Inception(e) => e.protocol(),
+            Self::Rotation(e) => e.protocol(),
+            Self::Interaction(e) => e.protocol(),
+            Self::DelegatedInception(e) => e.inception().protocol(),
+            Self::DelegatedRotation(e) => e.rotation().protocol(),
         }
     }
 

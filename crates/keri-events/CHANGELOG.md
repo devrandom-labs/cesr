@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ProtocolGenusVersion` (`Keri10` default | `Keri20`): the protocol and
+  genus version an event serializes in. `InceptionEvent` and
+  `InteractionEvent` gain `with_protocol` / `protocol`; `KeriEvent::protocol`
+  reports it across variants (delegated variants forward to the inner event).
+- `RotationRevision` (`Keri10` default | `Keri20 { config }`): KERI 2.00
+  rotations carry configuration traits (`c`, keripy
+  `Fields[KERI][Vrsn_2_0][rot]`), which a KERI 1.0 rotation cannot.
+  `RotationEvent` gains `with_revision`, `revision`, `protocol` and `config`.
+  Every constructor still yields KERI 1.0, so existing events are unchanged.
+
 - `ThresholdBitmask`: a zero-allocation, `Copy` set of up to 128 distinct
   signer positions in one `u128` (`insert` is idempotent and rejects
   positions `>= 128` with `ThresholdBitmaskError::IndexOutOfRange`;

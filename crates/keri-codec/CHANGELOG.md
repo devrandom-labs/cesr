@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- KERI 2.00 JSON key events: every KEL reader (`KeriEvent`, `InceptionEvent`,
+  `RotationEvent`, `InteractionEvent`, delegated variants) accepts the
+  19-byte `KERICAACAAJSON<size>.` version string (protocol 2.00, genus 2.00),
+  and the writer emits it for events built with `ProtocolGenusVersion::Keri20`
+  — rot/drt with `c` between `ba` and `a`. The SAID is computed and verified
+  over the V2 `v` field. keripy-generated bodies
+  (`scripts/keripy_keri20_gen.py`, pin `de59bc7d`) decode and re-encode
+  byte-identically, and the builders reproduce them from scratch.
+- `InceptionBuilder`/`DelegatedInceptionBuilder::protocol`,
+  `InteractionBuilder::protocol` and
+  `RotationBuilder`/`DelegatedRotationBuilder::revision` (all default KERI
+  1.0).
+- `ParsedCesrFrame::parse_with_genus(raw, limits, CesrVersion)`: counts the
+  attachment groups under the stream genus's code table (keripy
+  `Parser.msgParsator` switches genus only on genus-version counters, never
+  on a body's version string). `ParsedCesrFrame::parse` is this with
+  `CesrVersion::V1`. New accessors `protocol()` (the body's
+  `ProtocolGenusVersion`) and `genus()`.
+- `VersionGrammarError::UnsupportedGenusVersion { major, minor }` for a V2
+  version string naming a genus minor this codec does not implement.
+
 - `ParsedCesrFrame::parse(Bytes, CesrFrameLimits)`: one complete key event
   message as an owned, lifetime-free, `Send + Sync + 'static` value. It frames
   the buffer with `cesr_stream::CesrStreamScanner` in end-of-input mode,
@@ -24,6 +45,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BareAttachment`, `UnsupportedBody` and `UnroutedAttachmentBytes`.
 
 ### Changed
+
+- **Breaking:** `VersionGrammarError::UnsupportedProtocolVersion::minor` is
+  now `u16` (a V2 frame's minor is two Base64 characters, 0..=4095).
+- **Breaking:** `VersionGrammarError` gained the `UnsupportedGenusVersion`
+  variant.
+- Receipts, TEL events, routed messages and `exn` keep their KERI 1.0 field
+  domains: a KERI 2.00 body is still the typed
+  `VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2)`.
+  `EventMessage::parse` and `MessageFramer` remain V1-only.
+- Serializing a key event allocates 20 times for the A13 fixture, down from 22
+  (the allocation ceiling test is lowered to match).
 
 - [**breaking**] Production event construction goes through the checked
   `keri-events` constructors; this crate no longer depends on any unchecked

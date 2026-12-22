@@ -137,9 +137,11 @@ fn fixture_icp() -> InceptionEvent<'static> {
     })
 }
 
-/// A13's direct qb64 writer reduced this fixture from 38 to 22 allocations.
-/// Remaining work includes output growth, digest ownership and hex fields.
-const SERIALIZE_ALLOC_CEILING: usize = 22;
+/// A13's direct qb64 writer reduced this fixture from 38 to 22 allocations;
+/// rendering the version string into a pre-sized buffer (once in the head,
+/// once in the size backpatch) took it to 20. Remaining work includes output
+/// growth, digest ownership and hex fields.
+const SERIALIZE_ALLOC_CEILING: usize = 20;
 
 #[test]
 fn serialize_allocation_ceiling() {

@@ -369,14 +369,18 @@ impl VersionString {
     /// fixed-width hex slot.
     #[must_use]
     pub fn to_str(&self) -> String {
-        format!(
-            "{}{:x}{:x}{}{:06x}_",
-            self.proto.as_str(),
-            self.major,
-            self.minor,
-            self.kind.as_str(),
-            self.size,
-        )
+        let mut out = String::with_capacity(VERSION_STRING_LEN);
+        out.push_str(self.proto.as_str());
+        push_hex_digit(&mut out, self.major);
+        push_hex_digit(&mut out, self.minor);
+        out.push_str(self.kind.as_str());
+        let [_, high, middle, low] = self.size.to_be_bytes();
+        for byte in [high, middle, low] {
+            push_hex_digit(&mut out, byte >> 4);
+            push_hex_digit(&mut out, byte);
+        }
+        out.push(char::from(V1_TERMINATOR));
+        out
     }
 
     /// Parse a version string from the first 17 bytes of `input`, returning
@@ -551,6 +555,22 @@ impl VersionStringV2 {
         self.size
     }
 
+    /// Return a copy with the size field updated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VersionError::FieldOverflow`] if `size` does not fit the
+    /// four-character Base64 size field.
+    pub fn with_size(self, size: u32) -> Result<Self, VersionError> {
+        Self::new(
+            self.proto,
+            self.proto_minor,
+            self.genus_minor,
+            self.kind,
+            size,
+        )
+    }
+
     /// Render the 19-byte V2 version string.
     ///
     /// Infallible: construction already guaranteed every field fits its
@@ -646,6 +666,103 @@ impl VersionStringV2 {
     }
 }
 
+/// The `v` field of a serialized message body in either version-string
+/// frame: the 17-byte V1 (`_`-terminated, hex) or the 19-byte V2
+/// (`.`-terminated, Base64) grammar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionField {
+    /// A V1 frame.
+    V1(VersionString),
+    /// A V2 frame.
+    V2(VersionStringV2),
+}
+
+impl VersionField {
+    /// Parse whichever frame `input` starts with, returning it and the
+    /// remainder.
+    ///
+    /// # Errors
+    ///
+    /// Returns the V1 frame's [`VersionError`] when neither frame parses:
+    /// the V1 grammar is the default a malformed field is reported against.
+    pub fn parse(input: &[u8]) -> Result<(Self, &[u8]), VersionError> {
+        VersionString::parse(input)
+            .map(|(field, rest)| (Self::V1(field), rest))
+            .or_else(|v1| {
+                VersionStringV2::parse(input)
+                    .map(|(field, rest)| (Self::V2(field), rest))
+                    .map_err(|_| v1)
+            })
+    }
+
+    /// The CESR code-table version of the frame.
+    #[must_use]
+    pub const fn cesr_version(&self) -> CesrVersion {
+        match self {
+            Self::V1(_) => CesrVersion::V1,
+            Self::V2(_) => CesrVersion::V2,
+        }
+    }
+
+    /// Encoded length of the frame in bytes.
+    #[must_use]
+    pub const fn wire_len(&self) -> usize {
+        match self {
+            Self::V1(_) => VERSION_STRING_LEN,
+            Self::V2(_) => VERSION_STRING_V2_LEN,
+        }
+    }
+
+    /// The protocol identifier.
+    #[must_use]
+    pub const fn proto(&self) -> Protocol {
+        match self {
+            Self::V1(field) => field.proto(),
+            Self::V2(field) => field.proto(),
+        }
+    }
+
+    /// Serialization format.
+    #[must_use]
+    pub const fn kind(&self) -> SerializationKind {
+        match self {
+            Self::V1(field) => field.kind(),
+            Self::V2(field) => field.kind(),
+        }
+    }
+
+    /// Declared total message size in bytes.
+    #[must_use]
+    pub const fn size(&self) -> u32 {
+        match self {
+            Self::V1(field) => field.size(),
+            Self::V2(field) => field.size(),
+        }
+    }
+
+    /// Return a copy with the size field updated, in the same frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VersionError::FieldOverflow`] if `size` does not fit the
+    /// frame's size field.
+    pub fn with_size(self, size: u32) -> Result<Self, VersionError> {
+        match self {
+            Self::V1(field) => field.with_size(size).map(Self::V1),
+            Self::V2(field) => field.with_size(size).map(Self::V2),
+        }
+    }
+
+    /// Render the frame.
+    #[must_use]
+    pub fn to_str(&self) -> String {
+        match self {
+            Self::V1(field) => field.to_str(),
+            Self::V2(field) => field.to_str(),
+        }
+    }
+}
+
 /// Split `input` into a fixed-length frame and the remainder.
 fn split_frame(input: &[u8], frame_len: usize) -> Result<(&[u8], &[u8]), VersionError> {
     if let Some(needed) = frame_len.checked_sub(input.len())
@@ -657,6 +774,12 @@ fn split_frame(input: &[u8], frame_len: usize) -> Result<(&[u8], &[u8]), Version
     input
         .split_at_checked(frame_len)
         .ok_or(VersionError::Truncated { needed: frame_len })
+}
+
+/// Append the low nibble of `value` as one lowercase hex digit.
+fn push_hex_digit(out: &mut String, value: u8) {
+    const DIGITS: [u8; 16] = *b"0123456789abcdef";
+    out.push(char::from(DIGITS[usize::from(value & 0xF)]));
 }
 
 /// Decode one ASCII hex digit (either case), or `None`.
@@ -1305,5 +1428,71 @@ mod tests {
             let (parsed, _) = VersionStringV2::parse(original.to_str().as_bytes()).unwrap();
             assert_eq!(original, parsed, "minor {minor} must round-trip");
         }
+    }
+
+    // ── VersionField: either frame ───────────────────────────────────────
+
+    #[test]
+    fn version_field_parses_each_frame_and_reports_its_length() {
+        let v1 = VersionString::keri_json_v1().with_size(0x2a).unwrap();
+        let v2 = make_v2(Protocol::Keri, 0, 0, SerializationKind::Json, 0x2a);
+        for (field, len, version) in [
+            (VersionField::V1(v1), VERSION_STRING_LEN, CesrVersion::V1),
+            (VersionField::V2(v2), VERSION_STRING_V2_LEN, CesrVersion::V2),
+        ] {
+            let mut wire = field.to_str().into_bytes();
+            wire.extend_from_slice(b"\",");
+            let (parsed, rest) = VersionField::parse(&wire).unwrap();
+            assert_eq!(parsed, field);
+            assert_eq!(rest, b"\",");
+            assert_eq!(parsed.wire_len(), len);
+            assert_eq!(parsed.cesr_version(), version);
+            assert_eq!(parsed.size(), 0x2a);
+            assert_eq!(parsed.kind(), SerializationKind::Json);
+            assert_eq!(parsed.proto(), Protocol::Keri);
+        }
+    }
+
+    #[test]
+    fn version_field_resizes_within_its_frame() {
+        let v1 = VersionField::V1(VersionString::keri_json_v1());
+        let v2 = VersionField::V2(make_v2(Protocol::Keri, 0, 0, SerializationKind::Json, 0));
+        assert_eq!(
+            v1.with_size(VERSION_SIZE_MAX).unwrap().to_str(),
+            "KERI10JSONffffff_"
+        );
+        assert_eq!(
+            v2.with_size(VERSION_V2_SIZE_MAX).unwrap().to_str(),
+            "KERICAACAAJSON____."
+        );
+        assert_eq!(
+            v1.with_size(VERSION_SIZE_MAX + 1),
+            Err(VersionError::FieldOverflow {
+                field: "size",
+                max: VERSION_SIZE_MAX
+            })
+        );
+        assert_eq!(
+            v2.with_size(VERSION_V2_SIZE_MAX + 1),
+            Err(VersionError::FieldOverflow {
+                field: "size",
+                max: VERSION_V2_SIZE_MAX
+            })
+        );
+    }
+
+    #[test]
+    fn version_field_reports_the_v1_error_when_neither_frame_parses() {
+        assert_eq!(
+            VersionField::parse(b"KERI10JSON00002a"),
+            Err(VersionError::Truncated { needed: 1 })
+        );
+        assert_eq!(
+            VersionField::parse(b"KERI10JSON00002ax"),
+            Err(VersionError::MissingTerminator {
+                expected: '_',
+                found: b'x'
+            })
+        );
     }
 }

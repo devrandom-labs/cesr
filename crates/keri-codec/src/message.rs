@@ -42,6 +42,7 @@ use cesr::core::matter::Matter;
 use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::{DigestCode, LabelerCode, MatterCode, VerKeyCode};
 use cesr::core::primitives::{Cigar, Number, Siger};
+use cesr::core::version::CesrVersion;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::{LimitKind, ParseError};
 use cesr_stream::group::CesrGroup;
@@ -210,7 +211,7 @@ impl<'a> EventMessage<'a> {
         let event = KeriEvent::deserialize(payload, json)?;
         let mut sigs = Vec::new();
         let mut wigs = Vec::new();
-        let rest = consume_attachments(attachments, &mut sigs, &mut wigs)?;
+        let rest = consume_attachments(attachments, CesrVersion::V1, &mut sigs, &mut wigs)?;
         if !rest.is_empty() {
             return Err(EventMessageError::UnexpectedGroup {
                 group: "unparsed attachment bytes",
@@ -1285,13 +1286,15 @@ fn seqner_number(seqner: &Matter<'_, MatterCode>) -> Result<Number, ReceiptMessa
 /// Route the attachment region following an event body into controller and
 /// witness indexed signatures, returning the unconsumed remainder.
 ///
-/// Consumes consecutive top-level CESR groups until the input ends or the
-/// next byte is not a CESR cold start (i.e. the next message's body begins).
+/// Consumes consecutive top-level CESR groups, counted under `genus`'s code
+/// table, until the input ends or the next byte is not a CESR cold start
+/// (i.e. the next message's body begins).
 /// A top-level `-V` attachment frame delimits its own contents by quadlet
 /// count; its inner groups are routed one level deep, keeping the walk
 /// iterative.
 fn consume_attachments<'i, S: Extend<Siger<'static>>>(
     input: &'i [u8],
+    genus: CesrVersion,
     sigs: &mut S,
     wigs: &mut S,
 ) -> Result<&'i [u8], EventMessageError> {
@@ -1303,7 +1306,10 @@ fn consume_attachments<'i, S: Extend<Siger<'static>>>(
         ) {
             break;
         }
-        let (group, remainder) = CesrGroup::parse(rest)?;
+        let (group, remainder) = match genus {
+            CesrVersion::V1 => CesrGroup::parse(rest)?,
+            CesrVersion::V2 => CesrGroup::parse_v2(rest)?,
+        };
         match group {
             CesrGroup::AttachmentGroup(frame) => {
                 for inner in frame {

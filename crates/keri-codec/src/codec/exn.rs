@@ -11,13 +11,16 @@ use crate::codec::scanner::Scanner;
 use crate::codec::{Encode, JsonWriter};
 use crate::error::{CodecError, InternalError, VersionGrammarError};
 use crate::said::{SadCodes, infer_digest_code};
+use crate::serialize::{EventRef, HeadSlots, VersionSlot};
 use alloc::{
     borrow::{Cow, ToOwned},
     format,
     vec::Vec,
 };
 use cesr::core::matter::code::DigestCode;
-use cesr::core::version::{Protocol, SerializationKind, VERSION_STRING_LEN, VersionString};
+use cesr::core::version::{
+    Protocol, SerializationKind, VERSION_STRING_LEN, VersionField, VersionString,
+};
 use keri_events::MessageType;
 use keri_events::acdc::SadBlock;
 
@@ -207,7 +210,7 @@ impl<'a> ParsedExn<'a> {
             return Err(VersionGrammarError::UnsupportedProtocolVersion {
                 protocol: vs.proto(),
                 major: vs.major(),
-                minor: vs.minor(),
+                minor: u16::from(vs.minor()),
             }
             .into());
         }
@@ -310,26 +313,16 @@ impl ExnBodyRef<'_> {
     /// Render the body into `buf` (appending): the shared
     /// `{"v":"<zero-size>","t":"exn","d":"<placeholder>` head, then the
     /// fixed v1 field order `i,rp,p,dt,r,q,a[,e]`. Returns the byte ranges
-    /// of the backpatchable slots: the version string's size field and the
-    /// outer SAID — both spliced by the [`crate::Serialize`] orchestration
-    /// (size first, then the digest over the size-patched body).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] for version-grammar failures, or
-    /// [`InternalError::EventLayout`] if a `Map` embeds value carries no
-    /// entries (unrepresentable through the builders and parser).
-    pub(crate) fn render(
-        &self,
-        said_placeholder: &str,
-        buf: &mut Vec<u8>,
-    ) -> Result<ExnLayout, CodecError> {
-        let (size, said) = crate::serialize::EventRef::write_head(
+    /// of the backpatchable slots: the version string and the outer SAID —
+    /// both spliced by the [`crate::Serialize`] orchestration (size first,
+    /// then the digest over the size-patched body).
+    pub(crate) fn render(&self, said_placeholder: &str, buf: &mut Vec<u8>) -> ExnLayout {
+        let HeadSlots { version, said } = EventRef::write_head(
             buf,
             MessageType::Exn,
             said_placeholder,
-            SerializationKind::Json,
-        )?;
+            VersionField::V1(VersionString::keri_json_v1()),
+        );
 
         buf.extend_from_slice(b",\"i\":");
         self.0.issuer().encode(buf);
@@ -378,15 +371,15 @@ impl ExnBodyRef<'_> {
             }
         }
         buf.push(b'}');
-        Ok(ExnLayout { size, said })
+        ExnLayout { version, said }
     }
 }
 
 /// The byte ranges of the two backpatchable slots inside a rendered exn
 /// body, as reported by [`ExnBodyRef::render`].
 pub(crate) struct ExnLayout {
-    /// The version string's six-hex size field.
-    pub(crate) size: Range<usize>,
+    /// The version string.
+    pub(crate) version: VersionSlot,
     /// The outer SAID placeholder in the `d` field.
     pub(crate) said: Range<usize>,
 }

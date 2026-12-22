@@ -12,7 +12,9 @@ use cesr::core::primitives::Number;
 use keri_events::SigningThreshold;
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
 use keri_events::threshold_form::ThresholdForm;
-use keri_events::{DelegatedRotationEvent, Identifier, RotationEvent, RotationFields, Seal};
+use keri_events::{
+    DelegatedRotationEvent, Identifier, RotationEvent, RotationFields, RotationRevision, Seal,
+};
 
 use super::establishment::KeyConfiguration;
 use super::sealed::Sealed;
@@ -65,6 +67,7 @@ pub struct Ready {
     sn: u128,
     anchors: Vec<Seal<'static>>,
     said_code: DigestCode,
+    revision: RotationRevision,
 }
 
 impl Sealed for Ready {}
@@ -245,6 +248,7 @@ impl<K: RotationKind> RotationChain<NeedsPriorWitnesses, K> {
                 sn: 1,
                 anchors: Vec::new(),
                 said_code: DigestCode::Blake3_256,
+                revision: RotationRevision::Keri10,
             },
             kind: PhantomData,
         }
@@ -307,6 +311,13 @@ impl<K: RotationKind> RotationChain<Ready, K> {
         self
     }
 
+    /// Serialize under `revision` (default: KERI 1.0): the protocol
+    /// version and, for KERI 2.00, the configuration traits (`c`).
+    pub fn revision(mut self, revision: RotationRevision) -> Self {
+        self.state.revision = revision;
+        self
+    }
+
     /// Render numeric `kt`/`nt`/`bt` as JSON integers (keripy `intive=True`)
     /// instead of hex strings.
     pub const fn threshold_form(mut self, form: ThresholdForm) -> Self {
@@ -344,6 +355,7 @@ impl<K: RotationKind> RotationChain<Ready, K> {
             sn,
             anchors,
             said_code,
+            revision,
         } = self.state;
 
         if sn == 0 {
@@ -368,7 +380,8 @@ impl<K: RotationKind> RotationChain<Ready, K> {
             anchors,
             threshold_form: authority.threshold_form,
         })
-        .map_err(BuilderError::from)?;
+        .map_err(BuilderError::from)?
+        .with_revision(revision);
 
         K::seal(rotation)
     }

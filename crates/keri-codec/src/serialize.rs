@@ -35,7 +35,7 @@ use bytes::BytesMut;
 use cesr::core::counter::CounterCodeV1;
 use cesr::core::matter::code::CesrCode;
 use cesr::core::primitives::Saider;
-use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError};
+use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError, VersionField};
 use cesr_stream::encode::EncodeCount;
 use cesr_stream::error::{ParseError, SpanKind};
 use cesr_stream::group::{
@@ -321,17 +321,10 @@ impl Serialize for Exn<'_> {
             .map_err(|e| InternalError::PlaceholderPrimitive { source: e.into() })?;
 
         let mut buf = Vec::new();
-        let layout = view.render(&placeholder, &mut buf)?;
+        let layout = view.render(&placeholder, &mut buf);
 
         let size = buf.len();
-        let size_u32 = u32::try_from(size)
-            .ok()
-            .filter(|s| *s <= VERSION_SIZE_MAX)
-            .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                field: "size",
-                max: VERSION_SIZE_MAX,
-            }))?;
-        SadCodes::patch_slot(&mut buf, &layout.size, format!("{size_u32:06x}").as_bytes())?;
+        layout.version.backpatch(&mut buf, size)?;
 
         let computed = Saider::digest(code, &buf).map_err(SaidError::from)?;
         let said = Said::from_matter(computed);
@@ -535,12 +528,53 @@ impl<'e> From<&'e KeriEvent<'e>> for EventRef<'e> {
 /// writer's `render` returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EventLayout {
-    /// The six-hex-digit size field inside the version string.
-    pub size: Range<usize>,
+    /// The version string, backpatched with the measured size.
+    pub version: VersionSlot,
     /// The `d` field's qb64 SAID value (placeholder until spliced).
     pub said: Range<usize>,
     /// The `i` field's qb64 value for double-SAID events (`icp`/`dip`).
     pub prefix: Option<Range<usize>>,
+}
+
+/// The rendered version string of a body and the frame it was rendered
+/// in, so the measured size is backpatched through the version owner's own
+/// grammar rather than by re-deriving the size field's offset and width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VersionSlot {
+    /// Byte range of the whole version string.
+    pub span: Range<usize>,
+    /// The zero-size field the span currently holds.
+    pub field: VersionField,
+}
+
+impl VersionSlot {
+    /// Overwrite the version string with one declaring `size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VersionError::FieldOverflow`] (wrapped) if `size` does not
+    /// fit the frame's size field.
+    pub(crate) fn backpatch(&self, buf: &mut [u8], size: usize) -> Result<(), CodecError> {
+        let rendered = u32::try_from(size)
+            .map_err(|_| VersionError::FieldOverflow {
+                field: "size",
+                max: VERSION_SIZE_MAX,
+            })
+            .and_then(|declared| self.field.with_size(declared))
+            .map_err(VersionGrammarError::from)?
+            .to_str();
+        SadCodes::patch_slot(buf, &self.span, rendered.as_bytes())
+    }
+}
+
+/// The two slots every head writer reports: the version string and the
+/// `d` placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeadSlots {
+    /// The version string.
+    pub version: VersionSlot,
+    /// The `d` field's placeholder value.
+    pub said: Range<usize>,
 }
 
 /// Body rendering for a [`SerializationKind`].
@@ -656,14 +690,7 @@ impl<'e> EventRef<'e> {
         )?;
 
         let size = buf.len();
-        let size_u32 = u32::try_from(size)
-            .ok()
-            .filter(|s| *s <= VERSION_SIZE_MAX)
-            .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                field: "size",
-                max: VERSION_SIZE_MAX,
-            }))?;
-        SadCodes::patch_slot(&mut buf, &layout.size, format!("{size_u32:06x}").as_bytes())?;
+        layout.version.backpatch(&mut buf, size)?;
 
         // Both digests are computed over the SAME size-patched,
         // placeholder-filled buffer BEFORE either slot is spliced — keripy's

@@ -59,7 +59,7 @@ pub enum VersionGrammarError {
     #[error("no body codec for serialization kind {}", .0.as_str())]
     UnsupportedSerializationKind(SerializationKind),
 
-    /// The fixed V1 frame is syntactically valid, but this typed codec has
+    /// The version string is syntactically valid, but this typed codec has
     /// no contract for that protocol version's field domain.
     #[error("unsupported {} protocol version {major}.{minor}", protocol.as_str())]
     UnsupportedProtocolVersion {
@@ -67,8 +67,19 @@ pub enum VersionGrammarError {
         protocol: Protocol,
         /// Major version named by the wire version string.
         major: u8,
-        /// Minor version named by the wire version string.
-        minor: u8,
+        /// Minor version named by the wire version string (one hex digit
+        /// in a V1 frame, two Base64 characters in a V2 frame).
+        minor: u16,
+    },
+
+    /// A V2 version string names a CESR genus version whose code tables
+    /// this codec does not implement.
+    #[error("unsupported CESR genus version {major}.{minor}")]
+    UnsupportedGenusVersion {
+        /// Genus major version named by the wire version string.
+        major: u8,
+        /// Genus minor version named by the wire version string.
+        minor: u16,
     },
 
     /// A valid CESR version-string frame has no typed body codec here.
@@ -77,16 +88,23 @@ pub enum VersionGrammarError {
 }
 
 impl VersionGrammarError {
-    pub(crate) fn check_json_body(raw: &[u8]) -> Result<(), Self> {
+    /// Reject a body whose first byte names a non-JSON serialization: the
+    /// gate for readers that accept both KERI 1.0 and KERI 2.00 JSON.
+    pub(crate) fn check_serialization_kind(raw: &[u8]) -> Result<(), Self> {
         let unsupported_kind = match raw.first().and_then(|byte| ColdCode::detect(*byte).ok()) {
             Some(ColdCode::Cbor) => Some(SerializationKind::Cbor),
             Some(ColdCode::MessagePack) => Some(SerializationKind::Mgpk),
             Some(ColdCode::CesrBinary) => Some(SerializationKind::Cesr),
             _ => None,
         };
-        if let Some(kind) = unsupported_kind {
-            return Err(Self::UnsupportedSerializationKind(kind));
-        }
+        unsupported_kind.map_or(Ok(()), |kind| Err(Self::UnsupportedSerializationKind(kind)))
+    }
+
+    /// [`Self::check_serialization_kind`], plus a typed rejection of a
+    /// KERI 2.00 body: the gate for readers with a KERI 1.0 field domain
+    /// only.
+    pub(crate) fn check_json_body(raw: &[u8]) -> Result<(), Self> {
+        Self::check_serialization_kind(raw)?;
         if raw.starts_with(b"{\"v\":\"")
             && raw
                 .get(6..)

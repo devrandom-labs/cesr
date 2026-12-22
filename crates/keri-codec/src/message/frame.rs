@@ -22,9 +22,10 @@ use core::ops::Range;
 use bytes::Bytes;
 use cesr::b64::Qb2;
 use cesr::core::primitives::{Number, Siger};
+use cesr::core::version::CesrVersion;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::{CesrStreamScanner, FinalStep, FrameDomain, FrameWorkLimits};
-use keri_events::{Identifier, KeriEvent, Said};
+use keri_events::{Identifier, KeriEvent, ProtocolGenusVersion, Said};
 use smallvec::SmallVec;
 
 use super::consume_attachments;
@@ -172,6 +173,7 @@ impl DecodedEvent {
         event: KeriEvent<'static>,
         raw: &Bytes,
         attachments: AttachmentRegion,
+        genus: CesrVersion,
     ) -> Result<Self, ParsedFrameError> {
         let mut decoded = Self {
             event,
@@ -189,6 +191,7 @@ impl DecodedEvent {
         };
         let rest = consume_attachments(
             &text,
+            genus,
             &mut decoded.controller_sigs,
             &mut decoded.witness_sigs,
         )?;
@@ -211,11 +214,30 @@ pub struct ParsedCesrFrame {
     raw: Bytes,
     body: FrameSpan,
     attachments: AttachmentRegion,
+    genus: CesrVersion,
     decoded: Arc<DecodedEvent>,
 }
 
 impl ParsedCesrFrame {
-    /// Parse `raw` as exactly one complete key event message.
+    /// Parse `raw` as exactly one complete key event message in a CESR
+    /// genus 1.00 stream — [`Self::parse_with_genus`] with
+    /// [`CesrVersion::V1`].
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::parse_with_genus`].
+    pub fn parse(raw: Bytes, limits: CesrFrameLimits) -> Result<Self, ParsedFrameError> {
+        Self::parse_with_genus(raw, limits, CesrVersion::V1)
+    }
+
+    /// Parse `raw` as exactly one complete key event message whose
+    /// attachment groups are counted under `genus`'s code table.
+    ///
+    /// The genus is the stream's, not the body's: a KERI 1.0 or KERI 2.00
+    /// body may sit in either genus, and only a genus-version counter
+    /// changes which table counts the attachments (keripy
+    /// `Parser.msgParsator` switches `self.version` on those counters
+    /// alone). A body's own protocol version is [`Self::protocol`].
     ///
     /// # Errors
     ///
@@ -228,15 +250,22 @@ impl ParsedCesrFrame {
     /// - [`ParsedFrameError::UnsupportedBody`] for a CBOR or `MessagePack`
     ///   body.
     /// - [`ParsedFrameError::Body`] when the body is not a canonical KERI
-    ///   1.0 JSON key event or its SAID does not verify.
+    ///   1.0 or KERI 2.00 JSON key event or its SAID does not verify.
     /// - [`ParsedFrameError::BinaryAttachments`] when binary attachments do
     ///   not transcode, [`ParsedFrameError::Attachments`] when a group is not
     ///   controller or witness indexed signatures.
     /// - [`ParsedFrameError::UnroutedAttachmentBytes`] when the framed
     ///   attachment region holds bytes the signature router does not consume.
     /// - [`ParsedFrameError::Span`] when the frame exceeds `u32` offsets.
-    pub fn parse(raw: Bytes, limits: CesrFrameLimits) -> Result<Self, ParsedFrameError> {
-        let offsets = match CesrStreamScanner::new(limits.work).into_eof().scan(&raw) {
+    pub fn parse_with_genus(
+        raw: Bytes,
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<Self, ParsedFrameError> {
+        let offsets = match CesrStreamScanner::with_genus(limits.work, genus)
+            .into_eof()
+            .scan(&raw)
+        {
             FinalStep::Complete { frame, consumed } => {
                 let frame_len = consumed.get();
                 let trailing = raw.len().checked_sub(frame_len).ok_or_else(|| {
@@ -277,11 +306,12 @@ impl ParsedCesrFrame {
             return Err(ParsedFrameError::UnsupportedBody { domain });
         }
         let event = KeriEvent::deserialize(body_bytes, limits.json)?.into_static();
-        let decoded = DecodedEvent::attach(event, &raw, attachments)?;
+        let decoded = DecodedEvent::attach(event, &raw, attachments, genus)?;
         Ok(Self {
             raw,
             body,
             attachments,
+            genus,
             decoded: Arc::new(decoded),
         })
     }
@@ -316,6 +346,18 @@ impl ParsedCesrFrame {
         self.attachments
             .span()
             .map_or(&[], |span| span.slice(&self.raw))
+    }
+
+    /// The protocol version the body's `v` field declares.
+    #[must_use]
+    pub fn protocol(&self) -> ProtocolGenusVersion {
+        self.decoded.event.protocol()
+    }
+
+    /// The CESR genus whose code table counted the attachment groups.
+    #[must_use]
+    pub const fn genus(&self) -> CesrVersion {
+        self.genus
     }
 
     /// The decoded key event.

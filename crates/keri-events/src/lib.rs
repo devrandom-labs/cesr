@@ -48,6 +48,8 @@ pub mod member_set;
 pub mod message_type;
 /// Role-distinct KERI primitive newtypes over cesr `Matter`.
 pub mod primitive;
+/// KERI protocol / CESR genus version a message is serialized in.
+pub mod protocol;
 /// Receipt (`rct`) — endorsement of a key event by its KEL coordinate.
 pub mod receipt;
 /// Infrastructure roles.
@@ -76,6 +78,7 @@ pub use identifier::Identifier;
 pub use member_set::MemberSetError;
 pub use message_type::MessageType;
 pub use primitive::{BasicPrefix, Digest, Said, VerifyingKey};
+pub use protocol::{ProtocolGenusVersion, RotationRevision};
 pub use receipt::Receipt;
 pub use role::Role;
 pub use seal::{OpaqueSeal, Seal};
