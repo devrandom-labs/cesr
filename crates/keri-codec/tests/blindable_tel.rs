@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::DigestCode;
 use cesr::core::primitives::{Labeler, Noncer, Number};
-use cesr::core::version::Protocol;
+use cesr::core::version::{Protocol, VersionError};
 use cesr::crypto::salt::Salt;
 use keri_codec::error::{
     BlidError, BlindableCodecError, CodecError, DeserializeError, SaidError, VersionGrammarError,
@@ -271,12 +271,48 @@ fn keripy_blinding_factors_stretch_the_salt_along_hex_sn() {
     let fx = fixture();
     let salt = Salt::from_qb64(&fx.salt).unwrap();
     let blinding = BlindingSalt::new(&salt);
-    for vector in fx.uuids.iter().filter(|vector| matches!(vector.sn, 1 | 16)) {
+    assert_eq!(
+        fx.uuids.iter().map(|vector| vector.sn).collect::<Vec<_>>(),
+        [1, 2, 15, 16, 255]
+    );
+    for vector in &fx.uuids {
         assert_eq!(
             blinding.uuid(Number::new(vector.sn)).unwrap().to_qb64(),
             vector.uuid,
             "sn {}",
             vector.sn
+        );
+    }
+}
+
+/// `BlindingSalt::blind` derives the block keripy's `Blinder.blind` builds
+/// at each sequence number: the same blinding factor, disclosure and
+/// binding, hashing to keripy's BLID.
+#[test]
+fn keripy_blinding_salt_blinds_every_block() {
+    let fx = fixture();
+    let salt = Salt::from_qb64(&fx.salt).unwrap();
+    let blinding = BlindingSalt::new(&salt);
+    assert_eq!(fx.blinders.len(), 9);
+    for vector in &fx.blinders {
+        let blinded = blinding
+            .blind(
+                Number::new(vector.sn),
+                TransactionDisclosure {
+                    acdc: acdc(&vector.acdc),
+                    state: state(&vector.state),
+                },
+                vector.binding.as_ref().map(binding),
+            )
+            .unwrap();
+        assert_eq!(blinded, block(vector), "sn {}", vector.sn);
+        assert_eq!(blinded.uuid.to_qb64(), vector.uuid, "sn {}", vector.sn);
+        assert_eq!(
+            blinded.blid(DigestCode::Blake3_256).unwrap().to_qb64(),
+            vector.blid,
+            "sn {} state {:?}",
+            vector.sn,
+            vector.state
         );
     }
 }
@@ -492,26 +528,88 @@ fn keripy_foreign_versions_are_rejected() {
         "{foreign:?}"
     );
     let minor = fx.events.rip.replacen("ACDCCAACAA", "ACDCCABCAA", 1);
-    let error = BlindableTelEvent::deserialize(minor.as_bytes(), LIMITS).unwrap_err();
+    let unsupported = BlindableTelEvent::deserialize(minor.as_bytes(), LIMITS).unwrap_err();
     assert!(
         matches!(
-            error,
+            unsupported,
             CodecError::Version(VersionGrammarError::UnsupportedProtocolVersion {
                 protocol: Protocol::Acdc,
                 major: 2,
                 minor: 1,
             })
         ),
-        "{error:?}"
+        "{unsupported:?}"
     );
+    let genus = fx.events.rip.replacen("ACDCCAACAA", "ACDCCAACAB", 1);
+    let unknown_genus = BlindableTelEvent::deserialize(genus.as_bytes(), LIMITS).unwrap_err();
+    assert!(
+        matches!(
+            unknown_genus,
+            CodecError::Version(VersionGrammarError::UnsupportedGenusVersion {
+                major: 2,
+                minor: 1
+            })
+        ),
+        "{unknown_genus:?}"
+    );
+    let cbor = fx.events.rip.replacen("CAAJSON", "CAACBOR", 1);
+    let non_json = BlindableTelEvent::deserialize(cbor.as_bytes(), LIMITS).unwrap_err();
+    let CodecError::Version(VersionGrammarError::InvalidVersionString(message)) = &non_json else {
+        panic!("expected InvalidVersionString, got {non_json:?}");
+    };
+    assert_eq!(message, "expected JSON, got CBOR");
 }
 
+/// Every proper prefix of a keripy body is rejected by the one error its
+/// cut position selects: no head, a version string cut short, a cut version
+/// string long enough to read as a V1 frame (the grammar `VersionField`
+/// reports a malformed field against), or a declared size the prefix does
+/// not have.
 #[test]
-fn keripy_every_truncation_is_a_typed_error() {
+fn keripy_every_truncation_is_its_exact_typed_error() {
+    const HEAD: &str = "{\"v\":\"";
+    const V1_FRAME: usize = 17;
+    const V2_FRAME: usize = 19;
     let fx = fixture();
     for raw in [&fx.events.rip, &fx.events.bup, &fx.events.upd] {
         for end in 0..raw.len() {
-            assert!(BlindableTelEvent::deserialize(&raw.as_bytes()[..end], LIMITS).is_err());
+            let prefix = &raw.as_bytes()[..end];
+            let error = BlindableTelEvent::deserialize(prefix, LIMITS).unwrap_err();
+            let version_bytes = end.saturating_sub(HEAD.len());
+            let expected = if end < HEAD.len() {
+                matches!(
+                    &error,
+                    CodecError::Deserialize(DeserializeError::NonCanonical {
+                        offset: 0,
+                        expected: HEAD,
+                        found,
+                    }) if *found == prefix.first().copied()
+                )
+            } else if version_bytes < V1_FRAME {
+                matches!(
+                    &error,
+                    CodecError::Version(VersionGrammarError::Version(VersionError::Truncated {
+                        needed,
+                    })) if *needed == V1_FRAME - version_bytes
+                )
+            } else if version_bytes < V2_FRAME {
+                matches!(
+                    &error,
+                    CodecError::Version(VersionGrammarError::Version(VersionError::UnknownKind {
+                        found,
+                    })) if found == b"ACAA"
+                )
+            } else {
+                matches!(
+                    &error,
+                    CodecError::Version(VersionGrammarError::InvalidVersionString(message))
+                        if *message == format!(
+                            "version string size {} does not match actual size {end}",
+                            raw.len()
+                        )
+                )
+            };
+            assert!(expected, "cut at {end}: {error:?}");
         }
     }
 }

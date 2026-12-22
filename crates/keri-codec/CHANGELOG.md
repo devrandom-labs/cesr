@@ -35,10 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns the compact form. Byte-identical to keripy on nested, deep-edge,
   said-less and preset-code vectors. Stricter than keripy: a filled nested
   `d` must equal its computed SAID. `A` aggregates are unsupported.
+  The walk is iterative: one pass over the validated source with an
+  explicit stack of open maps, rendering into a single buffer in which a
+  closed block is digested and cut back to its SAID. Nothing is rendered or
+  digested twice and nesting never reaches the call stack.
+  `MostCompactForm::MAX_DEPTH` (128) bounds nesting at all three entry
+  points whatever `JsonLimits::max_depth` allows; a deeper body is
+  `DeserializeError::JsonDepthLimit { limit: 128, .. }`.
+  `MostCompactForm::leaves` returns `&[CompactLeaf]` (`path()`, `said()`).
+  An ACDC message's `v` must be its first field
+  (`CompactSaidError::VersionNotLeading`), and object keys may carry the
+  canonical writer's escapes.
 - `CompactSaidError` (`NestedSaidMismatch`, `NonDigestiveSaid`,
   `NonStringSaid`, `UnsupportedAggregate`, `NotCompactable`,
-  `MissingField`) and `CodecError::Compact` (breaking: new variant on a
-  public enum).
+  `MissingField`, `VersionNotLeading`) and `CodecError::Compact` (breaking:
+  new variant on a public enum).
+- An ACDC v2 version string naming an unimplemented genus minor is
+  `VersionGrammarError::UnsupportedGenusVersion`, and a non-JSON kind is
+  `VersionGrammarError::InvalidVersionString("expected JSON, got …")`, in
+  both the blindable registry reader and `MostCompactForm`. Both were
+  reported as `UnsupportedProtocolVersion { protocol: Acdc, major: 2,
+  minor: 0 }`, naming a version that is supported.
 
 - Transposable and SAD-path attachments on `ParsedCesrFrame`.
   `transposable()` returns `TransposableAttachments`: controller and

@@ -90,7 +90,7 @@ pub use builder::{
     RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
 };
 pub use codec::blindable::SerializedBlindableEvent;
-pub use compact::MostCompactForm;
+pub use compact::{CompactLeaf, MostCompactForm};
 pub use error::{
     BuilderError, CodecError, CompactSaidError, DeserializeError, EventMessageError, FrameError,
     FrameSpanError, InternalError, MessageError, OpaqueScanError, ParsedFrameError,

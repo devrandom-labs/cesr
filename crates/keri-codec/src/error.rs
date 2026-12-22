@@ -707,6 +707,14 @@ pub enum CompactSaidError {
         /// The absent label.
         label: &'static str,
     },
+
+    /// The message's first field is not `v`, so it carries no version
+    /// string where a CESR body is framed by one.
+    #[error("the message's first field is `{found}`, not its `v` version string")]
+    VersionNotLeading {
+        /// The label of the first field, as written.
+        found: String,
+    },
 }
 
 /// Rejections from the codec's compact-JSON scan of a non-codex anchor.

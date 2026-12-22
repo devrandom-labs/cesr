@@ -294,27 +294,40 @@ impl AcdcV2Version {
             .map_err(VersionGrammarError::from)
     }
 
+    /// The same classification as the KERI head reader: a protocol version
+    /// this codec has no contract for, then an unimplemented genus, then a
+    /// serialization kind with no body codec.
     pub(crate) fn check(field: &VersionField) -> Result<(), VersionGrammarError> {
-        match field {
-            VersionField::V2(vs)
-                if vs.proto() == Protocol::Acdc
-                    && vs.proto_minor() == 0
-                    && vs.genus_minor() == 0
-                    && vs.kind() == SerializationKind::Json =>
-            {
-                Ok(())
+        let vs = match field {
+            VersionField::V2(vs) if vs.proto() == Protocol::Acdc && vs.proto_minor() == 0 => vs,
+            VersionField::V2(vs) => {
+                return Err(VersionGrammarError::UnsupportedProtocolVersion {
+                    protocol: vs.proto(),
+                    major: vs.proto_major(),
+                    minor: vs.proto_minor(),
+                });
             }
-            VersionField::V2(vs) => Err(VersionGrammarError::UnsupportedProtocolVersion {
-                protocol: vs.proto(),
-                major: vs.proto_major(),
-                minor: vs.proto_minor(),
-            }),
-            VersionField::V1(vs) => Err(VersionGrammarError::UnsupportedProtocolVersion {
-                protocol: vs.proto(),
-                major: vs.major(),
-                minor: u16::from(vs.minor()),
-            }),
+            VersionField::V1(vs) => {
+                return Err(VersionGrammarError::UnsupportedProtocolVersion {
+                    protocol: vs.proto(),
+                    major: vs.major(),
+                    minor: u16::from(vs.minor()),
+                });
+            }
+        };
+        if vs.genus_minor() != 0 {
+            return Err(VersionGrammarError::UnsupportedGenusVersion {
+                major: vs.genus_major(),
+                minor: vs.genus_minor(),
+            });
         }
+        if vs.kind() != SerializationKind::Json {
+            return Err(VersionGrammarError::InvalidVersionString(format!(
+                "expected JSON, got {}",
+                vs.kind().as_str()
+            )));
+        }
+        Ok(())
     }
 }
 
