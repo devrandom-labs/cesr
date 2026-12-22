@@ -61,6 +61,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [**breaking**] The fold validates and applies a KERI 2.00 rotation's
+  configuration traits (`c`); before, `rot`/`drt` traits were parsed and
+  then dropped.
+  - A rotation declaring `EO`, `DND` or `DID` is rejected as
+    `StructuralError::InceptionOnlyTraitInRotation { declared }` (terminal).
+    The KERI specification's configuration-traits table marks those three
+    "Inception Only".
+  - `RB`, `NRB` and `NB` join the config in force, and a declared trait
+    displaces the registrar-backer trait it conflicts with (specification:
+    the one declared last is enforced).
+  - `KeyState::config()` now returns `&[ConfigTrait]` borrowed from the
+    state, not `&'e [ConfigTrait]`: the state lends the inception's slice
+    until a rotation changes what is in force, and owns the config after.
+  - `KeyStateSnapshot::advance` applies the same amendment, and never takes
+    an inception-only trait from a stored rotation.
+  - **Divergence from keripy** (pin `de59bc7d`, unchanged at `9161a705`):
+    `Kever.config` runs at inception only, so keripy accepts a rotation
+    declaring `EO` and the interactions after it. This fold rejects that
+    rotation. `scripts/keripy_keri20_gen.py` records keripy's outcome and
+    `rotation_traits.rs` pins both sides.
 - [**breaking**] `DiscoveryError::InvalidTimestamp` carries its
   `TimestampError` source. `EvidenceKind` gained `KramSenderState`.
 - [**breaking**] `EvidenceError::IncompatibleEventKind` carries

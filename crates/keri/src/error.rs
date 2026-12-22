@@ -1,4 +1,5 @@
 //! Validation verdict types for the key-state fold.
+use keri_events::ConfigTrait;
 use keri_events::MemberSetError;
 use keri_events::ToadError;
 use keri_events::{InceptionIdentityError, SigningThresholdError, ThresholdBitmaskError};
@@ -716,6 +717,13 @@ pub enum StructuralError {
     /// An interaction event under the establishment-only config trait.
     #[error("an interaction is not allowed under the establishment-only config")]
     InteractionOnEstablishmentOnly,
+    /// A rotation declared a trait only an inception may declare (KERI
+    /// specification, configuration-traits table: `EO`, `DND`, `DID`).
+    #[error("a rotation cannot declare the inception-only config trait {}", .declared.code())]
+    InceptionOnlyTraitInRotation {
+        /// The first inception-only trait in the rotation's `c` list.
+        declared: ConfigTrait,
+    },
     /// `prior_sn + 1` overflowed `u128`.
     #[error("sequence number overflowed")]
     SequenceNumberOverflow,

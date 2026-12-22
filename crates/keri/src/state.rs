@@ -4,8 +4,9 @@
 //! derived by folding its verified KEL. It borrows from the parsed events the
 //! caller keeps alive (`'e`): the current keys, next-key commitment, prefix, and
 //! config are slice/reference borrows into those events, never re-materialized.
-//! Only the witness set — which a rotation recomputes from cut/add deltas — is
-//! owned, and even then only when it actually changes.
+//! Only what a rotation recomputes is owned, and only once it actually changes:
+//! the witness set (from cut/add deltas) and the config (when a KERI 2.00
+//! rotation declares a trait not already in force).
 //!
 //! The only way to obtain a first state is [`KeyState::incept`] (the seed); the
 //! only way to advance one is [`KeyState::ingest`] (the step). Verification lives
@@ -22,6 +23,7 @@ mod encoding;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::iter::once;
 
 use cesr::core::primitives::{Number, Siger};
 use keri_events::{
@@ -158,7 +160,7 @@ pub struct KeyState<'e> {
     next_threshold: &'e SigningThreshold,
     witnesses: Cow<'e, [BasicPrefix<'e>]>,
     witness_threshold: Toad,
-    config: &'e [ConfigTrait],
+    config: Cow<'e, [ConfigTrait]>,
     delegator: Option<&'e Identifier<'e>>,
     transferability: Transferability,
     last_est: EstablishmentRef<'e>,
@@ -215,10 +217,11 @@ impl<'e> KeyState<'e> {
     pub const fn witness_threshold(&self) -> Toad {
         self.witness_threshold
     }
-    /// Configuration traits in effect.
+    /// Configuration traits in effect: the inception's, as amended by every
+    /// trait a KERI 2.00 rotation has declared since.
     #[must_use]
-    pub const fn config(&self) -> &'e [ConfigTrait] {
-        self.config
+    pub fn config(&self) -> &[ConfigTrait] {
+        &self.config
     }
     /// Delegator identifier, if this identifier is delegated. Widened from
     /// `BasicPrefix` in K4 — the spec's `di` may be self-addressing.
@@ -408,7 +411,7 @@ impl<'e> KeyState<'e> {
             next_threshold: icp.next_threshold(),
             witnesses: Cow::Borrowed(icp.witnesses()),
             witness_threshold: icp.witness_threshold(),
-            config: icp.config(),
+            config: Cow::Borrowed(icp.config()),
             delegator: None,
             transferability,
             last_est: EstablishmentRef {
@@ -470,8 +473,8 @@ impl<'e> KeyState<'e> {
     /// Transition on a rotation: a rotation is self-certifying against its
     /// revealed authority; once the signatures verify, they must expose a
     /// prior-next-threshold-satisfying subset of the committed next keys.
-    /// Then keys, thresholds, and commitment roll forward while the prefix,
-    /// config, and delegator carry over.
+    /// Then keys, thresholds, commitment, and the rotation's declared config
+    /// traits roll forward while the prefix and delegator carry over.
     fn validate_rotation(
         &self,
         rot: &'e RotationEvent<'e>,
@@ -482,6 +485,7 @@ impl<'e> KeyState<'e> {
         // authenticate: a rotation is self-certifying against its revealed authority
         rot.authority().well_formed()?;
         check_next_threshold(rot.next_threshold(), rot.next_keys().len())?;
+        check_rotation_traits(rot.config())?;
         // The same authority, bytes, and signatures authenticate this rotation
         // and expose its prior next-key commitment (spec partial-rotation form).
         self.commitment()
@@ -508,8 +512,9 @@ impl<'e> KeyState<'e> {
     }
 
     /// Roll the establishment state forward onto a rotation: keys, thresholds, the
-    /// next-key commitment, and the resolved witness set advance while the prefix,
-    /// config, transferability, and delegator carry over via `..self`.
+    /// next-key commitment, the resolved witness set, and the config traits the
+    /// rotation declares advance while the prefix, transferability, and
+    /// delegator carry over.
     fn apply_rotation(
         &mut self,
         rot: &'e RotationEvent<'e>,
@@ -532,6 +537,9 @@ impl<'e> KeyState<'e> {
         };
         if rot.next_keys().is_empty() {
             self.transferability = Transferability::NonTransferable;
+        }
+        if let Some(config) = config_after(&self.config, rot.config()) {
+            self.config = Cow::Owned(config);
         }
     }
 
@@ -664,7 +672,7 @@ impl KeyStateSnapshot {
             next_threshold: &self.next_threshold,
             witnesses: Cow::Borrowed(self.witnesses.as_slice()),
             witness_threshold: self.witness_threshold,
-            config: &self.config,
+            config: Cow::Borrowed(self.config.as_slice()),
             delegator: self.delegator.as_ref(),
             transferability: self.transferability,
             last_est: EstablishmentRef {
@@ -739,8 +747,9 @@ impl KeyStateSnapshot {
     }
 
     /// Roll establishment state onto a rotation, trusted: keys, thresholds,
-    /// commitment, and the cut/add-resolved witness set advance; prefix,
-    /// config, transferability, and delegator carry over.
+    /// commitment, the cut/add-resolved witness set, and the config traits
+    /// the rotation declares advance; prefix, transferability, and delegator
+    /// carry over.
     fn rolled(self, rot: &RotationEvent<'_>, message_type: MessageType) -> Self {
         Self {
             sn: rot.sn(),
@@ -762,6 +771,7 @@ impl KeyStateSnapshot {
             .map(|member| member.clone().into_static())
             .collect(),
             witness_threshold: rot.witness_threshold(),
+            config: config_after(&self.config, rot.config()).unwrap_or(self.config),
             last_est_sn: rot.sn(),
             last_est_said: rot.said().clone().into_static(),
             transferability: if rot.next_keys().is_empty() {
@@ -851,6 +861,53 @@ fn resolve_witnesses<'e>(
             .cloned()
             .collect(),
     )
+}
+
+/// A rotation may declare only the traits the KERI specification opens to
+/// rotations (configuration-traits table, "Inception Only"). keripy reads
+/// traits at inception alone (`Kever.config`), so there a rotation's `EO` or
+/// `DND` is accepted and has no effect; accepting it here would let an
+/// identifier appear to bind itself to a restriction no validator enforces.
+fn check_rotation_traits(rotation: &[ConfigTrait]) -> Result<(), StructuralError> {
+    rotation
+        .iter()
+        .find(|declared| declared.is_inception_only())
+        .map_or(Ok(()), |declared| {
+            Err(StructuralError::InceptionOnlyTraitInRotation {
+                declared: *declared,
+            })
+        })
+}
+
+/// The config in force once a rotation's declared traits apply, or `None`
+/// when they leave `held` as it was.
+///
+/// A declared trait joins the config unless it is already in force, and
+/// displaces every held trait it supersedes (specification: of conflicting
+/// traits the last declared is enforced). Inception-only traits never take
+/// effect: the validating fold rejects a rotation declaring one, and the
+/// trusted fold must not let a stored event grant what an inception did not.
+fn config_after(held: &[ConfigTrait], rotation: &[ConfigTrait]) -> Option<Vec<ConfigTrait>> {
+    rotation
+        .iter()
+        .filter(|declared| !declared.is_inception_only())
+        .fold(None, |amended: Option<Vec<ConfigTrait>>, declared| {
+            let current = amended.as_deref().unwrap_or(held);
+            let in_force = current.contains(declared)
+                && !current.iter().any(|earlier| declared.supersedes(*earlier));
+            if in_force {
+                return amended;
+            }
+            Some(
+                current
+                    .iter()
+                    .copied()
+                    .filter(|earlier| earlier != declared && !declared.supersedes(*earlier))
+                    .chain(once(*declared))
+                    .collect(),
+            )
+        })
+        .filter(|amended| amended.as_slice() != held)
 }
 
 /// A non-genesis event's sequence number must be exactly one past the prior

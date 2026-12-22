@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ConfigTrait::is_inception_only`: whether only an inception may declare
+  the trait (`EO`, `DND`, `DID`, per the KERI specification's
+  configuration-traits table). `ConfigTrait::supersedes`: whether declaring
+  a trait replaces an earlier one (`RB` against `NRB`/`NB`, both ways).
+
 - `blindable`: the ACDC protocol v2 blindable-registry vocabulary (keripy
   `acdc/messaging.py` `regcept`/`blindate`/`update`, `core/structing.py`
   `Blinder`, pin `de59bc7d`). `BlindableTelEvent` (`Inception` /

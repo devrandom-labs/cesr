@@ -18,6 +18,17 @@ between ``ba`` and ``a``.
     (``-X`` enclosing the endorser seal and a nested ``-K``), witness
     indexed sigs (``-L``) and non-transferable receipt couples (``-M``).
     Every V2 group counter there counts quadlets (``Counter.enclose``).
+    ``inception_only_rotation`` records what keripy made of that rot's
+    ``c: ["EO"]``: ``Kever.config`` runs at inception only, so the rotation
+    and the interaction after it are accepted and ``Kever.estOnly`` stays
+    False. The KERI specification marks ``EO`` "Inception Only"; the Rust
+    fold rejects that rotation, and this is the oracle side of the pin.
+    ``delegated`` is a KERI 2.00 delegated KEL through one ``Kevery``: a
+    delegator (icp, then one anchoring ixn per delegated establishment
+    event) and its delegate (dip -> drt ``c: ["RB"]`` -> ixn -> drt
+    ``c: ["NRB"]``). ``RB`` and ``NRB`` are the traits the specification
+    lets a rotation declare. Each delegate establishment message carries
+    its delegating-event source couple.
 
 Deterministic: fixed salt, no wall-clock, no OS randomness.
 
@@ -44,11 +55,12 @@ def main():
         src = (args.keripy / "src").resolve()
         sys.path.insert(0, str(src if src.is_dir() else args.keripy.resolve()))
 
-    from keri.core.coring import Diger, Kinds
+    from keri.core.coring import Diger, Kinds, Number
     from keri.core.counting import Vrsn_2_0
-    from keri.core.eventing import Kever, incept, interact, messagize, rotate
+    from keri.core.eventing import (Kever, Kevery, delcept, deltate, incept,
+                                    interact, messagize, rotate)
     from keri.core.signing import Salter
-    from keri.core.structing import SealEvent
+    from keri.core.structing import SealEvent, SealSource
     from keri.db.basing import openDB
 
     salt = b"keri20-fixture01"
@@ -97,6 +109,96 @@ def main():
             "latest_said_qb64": kever.serder.said,
             "keys_qb64": [v.qb64 for v in kever.verfers],
         }
+        inception_only_rotation = {
+            "declared": rot.ked["c"],
+            "accepted_sn": kever.sner.num,
+            "est_only": kever.estOnly,
+        }
+
+    v2 = dict(pvrsn=Vrsn_2_0, gvrsn=Vrsn_2_0, kind=Kinds.json)
+    bob = Salter(raw=b"keri20-delegator").signers(count=2, transferable=True,
+                                                  temp=True)
+    dels = Salter(raw=b"keri20-delegate1").signers(count=4, transferable=True,
+                                                   temp=True)
+    dnxt = [Diger(ser=signer.verfer.qb64b).qb64 for signer in dels]
+
+    with openDB(name="keri20-delegated") as db:
+        kvy = Kevery(db=db)
+
+        bob_icp = incept(keys=[bob[0].verfer.qb64],
+                         ndigs=[Diger(ser=bob[1].verfer.qb64b).qb64],
+                         code="E", **v2)
+        bob_pre = bob_icp.pre
+        bob_events = [bob_icp]
+        bob_sigs = [[bob[0].sign(bob_icp.raw, index=0)]]
+        kvy.processEvent(serder=bob_icp, sigers=bob_sigs[0])
+
+        def approve(delegated):
+            """bob's next ixn anchors `delegated`; returns its source couple."""
+            seal = SealEvent(i=delegated.pre, s=delegated.snh, d=delegated.said)
+            ixn = interact(pre=bob_pre, dig=bob_events[-1].said,
+                           sn=len(bob_events), data=[seal._asdict()], **v2)
+            sigs = [bob[0].sign(ixn.raw, index=0)]
+            kvy.processEvent(serder=ixn, sigers=sigs)
+            bob_events.append(ixn)
+            bob_sigs.append(sigs)
+            return ixn
+
+        dip = delcept(keys=[dels[0].verfer.qb64], delpre=bob_pre,
+                      ndigs=[dnxt[1]], **v2)
+        del_pre = dip.pre
+        drt_rb = deltate(pre=del_pre, keys=[dels[1].verfer.qb64], dig=dip.said,
+                         sn=1, ndigs=[dnxt[2]], cnfg=["RB"], **v2)
+        del_ixn = interact(pre=del_pre, dig=drt_rb.said, sn=2, **v2)
+        drt_nrb = deltate(pre=del_pre, keys=[dels[2].verfer.qb64],
+                          dig=del_ixn.said, sn=3, ndigs=[dnxt[3]],
+                          cnfg=["NRB"], **v2)
+
+        del_events = [dip, drt_rb, del_ixn, drt_nrb]
+        del_signers = [dels[0], dels[1], dels[1], dels[2]]
+        del_sigs, del_msgs, anchors = [], [], []
+        for serder, signer in zip(del_events, del_signers):
+            sigs = [signer.sign(serder.raw, index=0)]
+            if serder.estive:
+                anchor = approve(serder)
+                kvy.processEvent(serder=serder, sigers=sigs,
+                                 delsner=Number(num=anchor.sn),
+                                 delsger=Diger(qb64=anchor.said))
+                bonds = [SealSource(s=anchor.snh, d=anchor.said)]
+                anchors.append(anchor.sn)
+            else:
+                kvy.processEvent(serder=serder, sigers=sigs)
+                bonds = None
+                anchors.append(None)
+            if kvy.kevers[del_pre].serder.said != serder.said:
+                raise SystemExit(f"keripy did not accept {serder.ilk} sn={serder.sn}")
+            del_sigs.append(sigs)
+            del_msgs.append(bytes(messagize(serder, sigers=sigs, bonds=bonds,
+                                            gvrsn=Vrsn_2_0)))
+
+        def folded(kever):
+            return {
+                "prefix_qb64": kever.prefixer.qb64,
+                "sn": kever.sner.num,
+                "latest_said_qb64": kever.serder.said,
+                "keys_qb64": [v.qb64 for v in kever.verfers],
+                "delegator_qb64": kever.delpre,
+            }
+
+        delegated = {
+            "delegator": {
+                "bodies": [serder.raw.decode() for serder in bob_events],
+                "signatures": [[sig.qb64 for sig in sigs] for sigs in bob_sigs],
+                "final_state": folded(kvy.kevers[bob_pre]),
+            },
+            "delegate": {
+                "bodies": [serder.raw.decode() for serder in del_events],
+                "signatures": [[sig.qb64 for sig in sigs] for sigs in del_sigs],
+                "messages": [msg.decode() for msg in del_msgs],
+                "anchor_sns": anchors,
+                "final_state": folded(kvy.kevers[del_pre]),
+            },
+        }
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "keripy_keri20_kel_signed.cesr").write_bytes(
@@ -110,6 +212,8 @@ def main():
         "messages": [msg.decode() for msg in (icp_msg, rot_msg, ixn_msg)],
         "final_state": final_state,
         "nested": nested,
+        "inception_only_rotation": inception_only_rotation,
+        "delegated": delegated,
     }
     with (args.out_dir / "keripy_keri20_kel.json").open("w") as out:
         json.dump(summary, out, indent=2)
