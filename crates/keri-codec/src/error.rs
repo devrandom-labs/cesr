@@ -24,10 +24,11 @@ use alloc::string::String;
 
 use cesr::b64::error::Error as Base64Error;
 use cesr::core::matter::error::{MatterBuildError, ParsingError, ValidationError};
+use cesr::core::primitives::{LabelerTextError, NumberError};
 use cesr::core::version::{
     CesrVersion, Protocol, SerializationKind, VersionError, VersionStringV2,
 };
-use cesr::crypto::error::DigestError;
+use cesr::crypto::error::{DigestError, SaltError};
 use cesr_stream::FrameRejectReason;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::ParseError;
@@ -37,6 +38,7 @@ use keri_events::{
     BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
     MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError, WeightError,
 };
+use keri_events::{EmptyTransactionState, InceptionSequenceError};
 
 /// Version-string grammar failures: parsing or constructing the CESR version
 /// string, or a version string that parsed but violates a codec-level rule.
@@ -505,6 +507,56 @@ pub enum InternalError {
         #[source]
         source: MatterBuildError,
     },
+
+    /// A static digestive-label configuration was rejected.
+    #[error("static SAID configuration rejected")]
+    SadConfiguration(#[from] SadCodesError),
+}
+
+/// A blindable registry body violates a keri-events constructor law.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum BlindableCodecError {
+    /// A `bup` or `upd` at sequence number 0.
+    #[error(transparent)]
+    InceptionSequence(#[from] InceptionSequenceError),
+    /// A non-empty state text was rejected as empty.
+    #[error(transparent)]
+    EmptyState(#[from] EmptyTransactionState),
+}
+
+/// A BLID could not be computed, or a blinded attribute block does not
+/// commit to the claimed BLID.
+#[derive(Debug, thiserror::Error)]
+pub enum BlidError {
+    /// The block's recomputed BLID differs from the claimed one.
+    #[error("blinded attribute block hashes to {computed}, not the claimed BLID {claimed}")]
+    Mismatch {
+        /// The claimed BLID.
+        claimed: String,
+        /// The BLID the block hashes to.
+        computed: String,
+    },
+    /// No candidate disclosure hashes to the BLID.
+    #[error("no candidate disclosure hashes to BLID {blid}")]
+    NoCandidate {
+        /// The BLID searched for.
+        blid: String,
+    },
+    /// The state text has no labeler encoding.
+    #[error(transparent)]
+    State(#[from] LabelerTextError),
+    /// The binding's sequence number has no number encoding.
+    #[error(transparent)]
+    BindingSequence(#[from] NumberError),
+    /// The dummy placeholder of the digest code did not build.
+    #[error(transparent)]
+    Placeholder(#[from] MatterBuildError),
+    /// The digest did not compute.
+    #[error(transparent)]
+    Digest(#[from] DigestError),
+    /// The salt did not stretch into a blinding factor.
+    #[error(transparent)]
+    Salt(#[from] SaltError),
 }
 
 // ---------------------------------------------------------------------------
@@ -592,6 +644,10 @@ pub enum CodecError {
     /// A broken codec invariant (never input-dependent).
     #[error(transparent)]
     Internal(#[from] InternalError),
+
+    /// A blindable registry body violates a constructor law.
+    #[error(transparent)]
+    Blindable(#[from] BlindableCodecError),
 }
 
 /// Rejections from the codec's compact-JSON scan of a non-codex anchor.

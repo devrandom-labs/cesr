@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Blindable registry codec: `Serialize` / `Deserialize` for
+  `BlindableTelEvent` over keripy's ACDC protocol 2.00 bodies (`rip`
+  `v,t,d,u,i,n,dt`; `bup` `v,t,d,rd,n,p,dt,b`; `upd` `v,t,d,rd,n,p,dt,td,ts`;
+  `acdc/messaging.py`, pin `de59bc7d`), byte-identical to keripy in both
+  directions. `n` must be lowercase hex without leading zeros; a `rip` off
+  sequence 0 is `TelSequenceDomain { ilk: "rip" }`; an update at 0 is
+  `CodecError::Blindable(InceptionSequence)`. `SerializedBlindableEvent`.
+- BLID commitments (keripy `Blinder`): `BlidCommitment::{blid, verify_blid}`
+  for `BlidAttributeBlock`, `BlindingSalt::{uuid, blind}` (keripy
+  `makeUUID`: tier-low stretch along the hex sequence number, `Salt_256`)
+  and `RevealCandidates::unblind` (keripy `unblind`'s search order,
+  placeholders included). `BlidError` (`Mismatch`, `NoCandidate`, `State`,
+  `BindingSequence`, `Placeholder`, `Digest`, `Salt`).
+- `CodecError::Blindable(BlindableCodecError)` and
+  `InternalError::SadConfiguration` (breaking: new variants on public
+  enums).
+
 - Transposable and SAD-path attachments on `ParsedCesrFrame`.
   `transposable()` returns `TransposableAttachments`: controller and
   witness signatures, `EndorsementGroup`s (`-F` in genus 1.00, `-X` in

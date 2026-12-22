@@ -27,6 +27,12 @@ use keri_events::{BasicPrefix, ConfigTrait, Digest, Identifier, Said, VerifyingK
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) mod acdc;
+/// The blindable-registry (`rip`/`bup`/`upd`) wire grammar.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
+)]
+pub(crate) mod blindable;
 #[allow(
     clippy::redundant_pub_crate,
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"

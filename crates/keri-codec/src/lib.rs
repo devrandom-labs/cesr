@@ -24,6 +24,8 @@ extern crate std;
 )]
 use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec, vec::Vec};
 
+/// BLID commitments over blinded attribute blocks.
+mod blid;
 /// Type-state builders for KERI events.
 #[allow(
     clippy::redundant_pub_crate,
@@ -79,11 +81,13 @@ mod keripy_parity;
 // are the sole (de)serialization entry points.
 pub use traits::{Deserialize, JsonLimits, Serialize};
 
+pub use blid::{BlidCommitment, BlindingSalt, RevealCandidates};
 pub use builder::{
     BackedIssueBuilder, BackedRevokeBuilder, DelegatedInceptionBuilder, DelegatedRotationBuilder,
     InceptionBuilder, InteractionBuilder, IssueBuilder, RegistryInceptionBuilder,
     RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
 };
+pub use codec::blindable::SerializedBlindableEvent;
 pub use error::{
     BuilderError, CodecError, DeserializeError, EventMessageError, FrameError, FrameSpanError,
     InternalError, MessageError, OpaqueScanError, ParsedFrameError, ReceiptMessageError,
