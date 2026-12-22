@@ -399,6 +399,35 @@ impl SignatureAlgorithm {
         }
     }
 
+    /// The non-transferable verification-key code for this algorithm.
+    #[must_use]
+    pub const fn nontransferable_verkey_code(self) -> VerKeyCode {
+        match self {
+            Self::Ed25519 => VerKeyCode::Ed25519N,
+            Self::Secp256k1 => VerKeyCode::ECDSA256k1N,
+            Self::Secp256r1 => VerKeyCode::ECDSA256r1N,
+            Self::MlDsa(MlDsaParameterSet::MlDsa65) => VerKeyCode::MlDsa65N,
+            Self::MlDsa(MlDsaParameterSet::MlDsa87) => VerKeyCode::MlDsa87N,
+            Self::SlhDsa(SlhDsaParameterSet::Shake128s) => VerKeyCode::SlhDsaShake128sN,
+            Self::SlhDsa(SlhDsaParameterSet::Shake192s) => VerKeyCode::SlhDsaShake192sN,
+            Self::SlhDsa(SlhDsaParameterSet::Shake256s) => VerKeyCode::SlhDsaShake256sN,
+        }
+    }
+
+    /// Byte length of the key-generation seed: the raw size of the
+    /// algorithm's CESR seed code (32 for Ed25519, ECDSA and ML-DSA `ξ`;
+    /// `3n` for SLH-DSA).
+    #[must_use]
+    pub const fn seed_len(self) -> usize {
+        match self {
+            Self::Ed25519 => Ed25519::SEED_SIZE,
+            Self::Secp256k1 => Secp256k1::SEED_SIZE,
+            Self::Secp256r1 => Secp256r1::SEED_SIZE,
+            Self::MlDsa(_) => MlDsaParameterSet::SEED_LEN,
+            Self::SlhDsa(set) => set.seed_len(),
+        }
+    }
+
     /// The non-indexed signature code for this algorithm.
     #[must_use]
     pub const fn signature_code(self) -> SignatureCode {

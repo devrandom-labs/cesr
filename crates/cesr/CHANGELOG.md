@@ -36,6 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ResponseNormExceeded`, `ContextTooLong`, `RejectionSamplingExhausted`,
   `SlhDsaSigningFailed`, `Randomness`; new error types `ByteLengthError`,
   `DigestLengthError`, `MaterialLengthError`, `MaterialVerifyError`.
+- `SigningKeyMaterial`: a signing key whose algorithm is chosen at run
+  time (Ed25519, secp256k1, secp256r1, ML-DSA, SLH-DSA). It is built from
+  the algorithm's seed by `from_seed`, exposes its verification key with
+  `verfer`, and signs indexed with `sign_indexed`. Its `Debug` is redacted.
+- `Salt::signing_key(path, tier, algorithm)` stretches `path` to the
+  algorithm's seed length (keripy `Salter.signer` sizes its stretch to the
+  seed code's raw size) and zeroizes the seed. `Salt::stretch_into` stretches
+  into a caller-sized buffer of `SEED_LEN..=MAX_SEED_LEN` (32..=96) bytes.
+  Each length is a distinct Argon2id output, byte-identical to libsodium.
+- `SignatureAlgorithm::seed_len` and `nontransferable_verkey_code`.
+- [**breaking**] `SaltError::SeedLength { actual }`,
+  `KeyError::VerKeyCodeMismatch { algorithm, code }`, and the union
+  `SaltKeyError { Salt, Key }`.
 
 ### Changed
 

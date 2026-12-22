@@ -21,13 +21,14 @@ use cesr::core::layout::{
     SlhDsaShake256sKeySpec, SlhDsaShake256sSigSpec,
 };
 use cesr::core::matter::builder::MatterBuilder;
-use cesr::core::matter::code::{DigestCode, SignatureCode, VerKeyCode};
+use cesr::core::matter::code::{CesrCode, DigestCode, SeedCode, SignatureCode, VerKeyCode};
 use cesr::core::primitives::{Cigar, Siger, Verfer};
 use cesr::crypto::{
-    ByteLengthError, CompactVerifyingKey, DigestLengthError, DigestPrimitive, FixedBytes, KeyPair,
-    MaterialLengthError, MaterialVerifyError, MlDsaParameterSet, MlDsaSigningKey, Secp256k1,
-    Secp256r1, SignatureAlgorithm, SignatureError, SignaturePrimitive, SlhDsaParameterSet,
-    SlhDsaSigningKey, VerificationError, VerifyingKeyMaterial, verify,
+    ByteLengthError, CompactVerifyingKey, DigestLengthError, DigestPrimitive, FixedBytes, KeyError,
+    KeyPair, MaterialLengthError, MaterialVerifyError, MlDsaParameterSet, MlDsaSigningKey,
+    Secp256k1, Secp256r1, SignatureAlgorithm, SignatureError, SignaturePrimitive,
+    SigningKeyMaterial, SlhDsaParameterSet, SlhDsaSigningKey, VerificationError,
+    VerifyingKeyMaterial, verify,
 };
 use k256::ecdsa::Signature as K256Signature;
 use p256::ecdsa::signature::Verifier as _;
@@ -660,6 +661,51 @@ fn algorithm_codes_and_lengths_round_trip() {
 }
 
 #[test]
+fn seed_lengths_and_non_transferable_codes_match_the_code_tables() {
+    for (algorithm, seed_code) in [
+        (SignatureAlgorithm::Ed25519, SeedCode::Ed25519Seed),
+        (SignatureAlgorithm::Secp256k1, SeedCode::ECDSA256k1Seed),
+        (SignatureAlgorithm::Secp256r1, SeedCode::ECDSA256r1Seed),
+        (
+            SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa65),
+            SeedCode::MlDsa65Seed,
+        ),
+        (
+            SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa87),
+            SeedCode::MlDsa87Seed,
+        ),
+        (
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake128s),
+            SeedCode::SlhDsaShake128sSeed,
+        ),
+        (
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake192s),
+            SeedCode::SlhDsaShake192sSeed,
+        ),
+        (
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake256s),
+            SeedCode::SlhDsaShake256sSeed,
+        ),
+    ] {
+        assert_eq!(
+            algorithm.seed_len(),
+            seed_code.raw_size().unwrap(),
+            "{algorithm:?}"
+        );
+        let nontransferable = algorithm.nontransferable_verkey_code();
+        assert!(nontransferable.is_non_transferable(), "{algorithm:?}");
+        assert!(
+            !algorithm.verkey_code().is_non_transferable(),
+            "{algorithm:?}"
+        );
+        assert_eq!(
+            SignatureAlgorithm::from_verkey(nontransferable),
+            Some(algorithm)
+        );
+    }
+}
+
+#[test]
 fn material_construction_validates_length_and_adopts_buffers() {
     for algorithm in all_algorithms() {
         let key_len = algorithm.public_key_len();
@@ -759,4 +805,78 @@ fn slh_dsa_seed_length_is_validated() {
     else {
         panic!("short SLH-DSA seed accepted");
     };
+}
+
+// ── Runtime-selected signing keys ──────────────────────────────────────
+
+/// Every algorithm's key derives deterministically from its seed, and its
+/// indexed signatures verify under both of its verification-key codes.
+#[test]
+fn signing_key_material_signs_for_every_algorithm_from_its_seed() {
+    let message = b"key event";
+    for algorithm in all_algorithms() {
+        let seed: Vec<u8> = (1..=algorithm.seed_len())
+            .map(|i| u8::try_from(i).unwrap())
+            .collect();
+        let key = SigningKeyMaterial::from_seed(algorithm, &seed).unwrap();
+        assert_eq!(key.algorithm(), algorithm);
+        let again = SigningKeyMaterial::from_seed(algorithm, &seed).unwrap();
+        for code in [
+            algorithm.verkey_code(),
+            algorithm.nontransferable_verkey_code(),
+        ] {
+            let verfer = key.verfer(code).unwrap();
+            assert_eq!(verfer.to_qb64(), again.verfer(code).unwrap().to_qb64());
+            assert_eq!(verfer.raw().len(), algorithm.public_key_len());
+            for mode in [IndexMode::Both, IndexMode::CurrentOnly] {
+                let siger = key.sign_indexed(message, 3, mode).unwrap();
+                assert_eq!(siger.code(), algorithm.indexed_code(mode));
+                assert_eq!(siger.index(), 3);
+                verify(&verfer, message, &siger).unwrap();
+                let Err(VerificationError::Signature(SignatureError::Invalid)) =
+                    verify(&verfer, b"another event", &siger)
+                else {
+                    panic!("{algorithm:?}: a signature verified another message");
+                };
+            }
+        }
+    }
+}
+
+#[test]
+fn signing_key_material_rejects_bad_seeds_and_foreign_codes() {
+    for algorithm in all_algorithms() {
+        let expected = algorithm.seed_len();
+        for actual in [0, expected - 1, expected + 1] {
+            assert!(
+                matches!(
+                    SigningKeyMaterial::from_seed(algorithm, &vec![7; actual]),
+                    Err(KeyError::InvalidSeedLength { expected: e, actual: a })
+                        if (e, a) == (expected, actual)
+                ),
+                "{algorithm:?} seed of {actual} bytes"
+            );
+        }
+        let key = SigningKeyMaterial::from_seed(algorithm, &vec![7; expected]).unwrap();
+        let foreign = if algorithm == SignatureAlgorithm::Ed25519 {
+            VerKeyCode::ECDSA256k1
+        } else {
+            VerKeyCode::Ed25519
+        };
+        assert!(matches!(
+            key.verfer(foreign),
+            Err(KeyError::VerKeyCodeMismatch { algorithm: a, code }) if a == algorithm && code == foreign
+        ));
+    }
+    for algorithm in [SignatureAlgorithm::Secp256k1, SignatureAlgorithm::Secp256r1] {
+        for scalar in [[0u8; 32], [0xff; 32]] {
+            assert!(
+                matches!(
+                    SigningKeyMaterial::from_seed(algorithm, &scalar),
+                    Err(KeyError::InvalidSeedBytes(_))
+                ),
+                "{algorithm:?} {scalar:?}"
+            );
+        }
+    }
 }

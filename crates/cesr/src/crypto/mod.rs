@@ -24,6 +24,8 @@ pub mod salt;
 /// The `Signature` trait unifying non-indexed (`Cigar`) and indexed (`Siger`)
 /// signatures for a single generic `verify`.
 pub mod signature;
+/// A signing key of any supported algorithm, built from its raw seed.
+pub mod signing_key;
 /// FIPS 205 SLH-DSA signing keys.
 pub mod slh_dsa;
 /// Standalone signature verification dispatching on `VerKeyCode` at runtime.
@@ -37,13 +39,14 @@ pub use algo::{
 pub use digest::{DigestPrimitive, digest};
 pub use error::{
     ByteLengthError, CodeMismatchError, DigestError, DigestLengthError, IndexedVerifyError,
-    KeyError, MaterialLengthError, MaterialVerifyError, MnemonicError, SaltError, SignatureError,
-    VerificationError,
+    KeyError, MaterialLengthError, MaterialVerifyError, MnemonicError, SaltError, SaltKeyError,
+    SignatureError, VerificationError,
 };
 pub use keypair::KeyPair;
 pub use material::{CompactVerifyingKey, FixedBytes, SignaturePrimitive, VerifyingKeyMaterial};
 pub use ml_dsa::MlDsaSigningKey;
-pub use salt::{SALT_LEN, SEED_LEN, Salt, Tier};
+pub use salt::{MAX_SEED_LEN, SALT_LEN, SEED_LEN, Salt, Tier};
 pub use signature::Signature;
+pub use signing_key::SigningKeyMaterial;
 pub use slh_dsa::SlhDsaSigningKey;
 pub use verify::{verify, verify_indexed};

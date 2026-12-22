@@ -111,6 +111,14 @@ pub enum KeyError {
     /// Building a CESR primitive from key material failed.
     #[error("key build failed: {0}")]
     BuildFailed(String),
+    /// A verification-key code belongs to another algorithm than the key.
+    #[error("verification-key code {code:?} does not belong to {algorithm:?}")]
+    VerKeyCodeMismatch {
+        /// The key's algorithm.
+        algorithm: SignatureAlgorithm,
+        /// The rejected code.
+        code: VerKeyCode,
+    },
 }
 
 /// Errors arising from digest computation.
@@ -255,6 +263,26 @@ pub enum SaltError {
     /// OS randomness was unavailable while generating a salt.
     #[error("salt generation failed: {0}")]
     Rng(String),
+    /// The requested stretch output is shorter than
+    /// [`SEED_LEN`](crate::crypto::salt::SEED_LEN) or longer than
+    /// [`MAX_SEED_LEN`](crate::crypto::salt::MAX_SEED_LEN).
+    #[error("stretched seed must be 32..=96 bytes, got {actual}")]
+    SeedLength {
+        /// The requested seed length.
+        actual: usize,
+    },
+}
+
+/// Errors from [`Salt::signing_key`](crate::crypto::salt::Salt::signing_key):
+/// the stretch, then the key built from the stretched seed.
+#[derive(Debug, thiserror::Error)]
+pub enum SaltKeyError {
+    /// The Argon2id stretch failed.
+    #[error(transparent)]
+    Salt(#[from] SaltError),
+    /// The stretched seed is not a valid key for the algorithm.
+    #[error(transparent)]
+    Key(#[from] KeyError),
 }
 
 /// Errors from decoding a 12-word mnemonic back into a
