@@ -150,7 +150,10 @@ pub use registry::{
     AcceptedTelAnchor, CredentialState, CredentialStatus, RegistryState, SignedTel,
     TelAnchorCoordinate, TelEvidence,
 };
-pub use state::{EstablishmentRef, KeyState, KeyStateSnapshot, Signed, Transferability};
+pub use state::{
+    EstablishmentRef, KeyState, KeyStateSnapshot, Signed, SnapshotDecodeError, SnapshotEncodeError,
+    SnapshotField, Transferability,
+};
 pub use timestamp::{TimestampError, UtcTimestamp};
 
 #[cfg(test)]

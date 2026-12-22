@@ -18,6 +18,8 @@
 //! let seed = KeyState::incept(&genesis)?;
 //! let latest = rest.iter().try_fold(seed, |state, ev| state.ingest(ev))?;
 //! ```
+mod encoding;
+
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
@@ -26,6 +28,8 @@ use keri_events::{
     BasicPrefix, ConfigTrait, Digest, Identifier, InceptionEvent, InteractionEvent, KeriEvent,
     MessageType, RotationEvent, Said, SigningThreshold, Toad, VerifyingKey,
 };
+
+pub use encoding::{SnapshotDecodeError, SnapshotEncodeError, SnapshotField};
 
 use crate::authority::{Authority, Commitment, Establishment, Witnessing};
 use crate::delegation::DelegationEvidence;

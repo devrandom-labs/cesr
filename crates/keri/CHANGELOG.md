@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `KeyStateSnapshot::to_bytes` / `from_bytes`: a versioned (format 1) byte
+  form. It is a qb64 stream of CESR primitives (prefix, keys, digests,
+  witnesses, SAIDs), with every count, tag and integer a CESR `Number`, so
+  each field frames itself. `from_bytes` validates at the boundary:
+  - primitive code families, tags, and counts against the remaining input
+    (no allocation driven by an untrusted count);
+  - both thresholds against their key lists;
+  - the witness threshold against the witness set (`Toad::exact`);
+  - transferability against the next-key commitment;
+  - the last establishment sn against the latest sn.
+
+  Each violation is a `SnapshotDecodeError` variant naming its
+  `SnapshotField`.
+
 - KRAM timeliness and signature judgment, pure and clock-free:
   `KramRequest { sender, body, datetime, signatures, transaction }::judge(
   &KramPolicy, now, sender_state, cached) -> KramAcceptance`. It follows
