@@ -1,12 +1,13 @@
 use crate::core::matter::builder::MatterBuilder;
 use crate::core::matter::code::DigestCode;
 use crate::core::primitives::Diger;
+use crate::crypto::error::DigestLengthError;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
     reason = "alloc prelude items; subset used per cfg/feature combination"
 )]
-use alloc::{string::ToString, vec};
+use alloc::string::ToString;
 use blake2::{Blake2b, Blake2b512, Blake2s256, Digest as _};
 use digest::consts::U32;
 use sha2::{Sha256, Sha512};
@@ -27,6 +28,144 @@ pub fn digest(
     Diger::digest(code, data)
 }
 
+/// A computed digest held inline: `Copy`, no heap, its algorithm in the tag.
+///
+/// The value form of a CESR digest. Where [`Diger`] is the encoded primitive
+/// (code plus borrowed or owned raw bytes), `DigestPrimitive` is just the
+/// fixed-width output of one of the nine CESR digest algorithms, so it can be
+/// compared, hashed and moved without allocation. Each variant's array width is
+/// its algorithm's output size, so an ill-sized digest is unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DigestPrimitive {
+    /// `BLAKE3`, 256-bit output.
+    Blake3_256([u8; 32]),
+    /// `BLAKE2b`, 256-bit output.
+    Blake2b256([u8; 32]),
+    /// `BLAKE2s`, 256-bit output.
+    Blake2s256([u8; 32]),
+    /// SHA3-256.
+    Sha3_256([u8; 32]),
+    /// SHA-256.
+    Sha2_256([u8; 32]),
+    /// `BLAKE3`, 512-bit extended output.
+    Blake3_512([u8; 64]),
+    /// `BLAKE2b`, 512-bit output.
+    Blake2b512([u8; 64]),
+    /// SHA3-512.
+    Sha3_512([u8; 64]),
+    /// SHA-512.
+    Sha2_512([u8; 64]),
+}
+
+impl DigestPrimitive {
+    /// Hashes `data` with the algorithm `code` names.
+    #[must_use]
+    pub fn compute(code: DigestCode, data: &[u8]) -> Self {
+        match code {
+            DigestCode::Blake3_256 => Self::Blake3_256(*blake3::hash(data).as_bytes()),
+            DigestCode::Blake3_512 => {
+                let mut output = [0u8; 64];
+                blake3::Hasher::new()
+                    .update(data)
+                    .finalize_xof()
+                    .fill(&mut output);
+                Self::Blake3_512(output)
+            }
+            DigestCode::Blake2b_256 => Self::Blake2b256(Blake2b::<U32>::digest(data).into()),
+            DigestCode::Blake2b_512 => Self::Blake2b512(wide(&Blake2b512::digest(data))),
+            DigestCode::Blake2s_256 => Self::Blake2s256(Blake2s256::digest(data).into()),
+            DigestCode::SHA2_256 => Self::Sha2_256(Sha256::digest(data).into()),
+            DigestCode::SHA2_512 => Self::Sha2_512(wide(&Sha512::digest(data))),
+            DigestCode::SHA3_256 => Self::Sha3_256(Sha3_256::digest(data).into()),
+            DigestCode::SHA3_512 => Self::Sha3_512(wide(&Sha3_512::digest(data))),
+        }
+    }
+
+    /// Adopts already-computed raw digest bytes as a `code` digest.
+    ///
+    /// # Errors
+    ///
+    /// [`DigestLengthError`] when `raw` is not exactly the output size of
+    /// `code`'s algorithm.
+    pub fn from_raw(code: DigestCode, raw: &[u8]) -> Result<Self, DigestLengthError> {
+        let error = || DigestLengthError {
+            code,
+            expected: Self::output_len(code),
+            actual: raw.len(),
+        };
+        let narrow = || <[u8; 32]>::try_from(raw).map_err(|_| error());
+        let broad = || <[u8; 64]>::try_from(raw).map_err(|_| error());
+        Ok(match code {
+            DigestCode::Blake3_256 => Self::Blake3_256(narrow()?),
+            DigestCode::Blake2b_256 => Self::Blake2b256(narrow()?),
+            DigestCode::Blake2s_256 => Self::Blake2s256(narrow()?),
+            DigestCode::SHA3_256 => Self::Sha3_256(narrow()?),
+            DigestCode::SHA2_256 => Self::Sha2_256(narrow()?),
+            DigestCode::Blake3_512 => Self::Blake3_512(broad()?),
+            DigestCode::Blake2b_512 => Self::Blake2b512(broad()?),
+            DigestCode::SHA3_512 => Self::Sha3_512(broad()?),
+            DigestCode::SHA2_512 => Self::Sha2_512(broad()?),
+        })
+    }
+
+    /// Output size in bytes of `code`'s algorithm.
+    #[must_use]
+    pub const fn output_len(code: DigestCode) -> usize {
+        match code {
+            DigestCode::Blake3_256
+            | DigestCode::Blake2b_256
+            | DigestCode::Blake2s_256
+            | DigestCode::SHA3_256
+            | DigestCode::SHA2_256 => 32,
+            DigestCode::Blake3_512
+            | DigestCode::Blake2b_512
+            | DigestCode::SHA3_512
+            | DigestCode::SHA2_512 => 64,
+        }
+    }
+
+    /// The CESR code of this digest's algorithm.
+    #[must_use]
+    pub const fn code(&self) -> DigestCode {
+        match self {
+            Self::Blake3_256(_) => DigestCode::Blake3_256,
+            Self::Blake2b256(_) => DigestCode::Blake2b_256,
+            Self::Blake2s256(_) => DigestCode::Blake2s_256,
+            Self::Sha3_256(_) => DigestCode::SHA3_256,
+            Self::Sha2_256(_) => DigestCode::SHA2_256,
+            Self::Blake3_512(_) => DigestCode::Blake3_512,
+            Self::Blake2b512(_) => DigestCode::Blake2b_512,
+            Self::Sha3_512(_) => DigestCode::SHA3_512,
+            Self::Sha2_512(_) => DigestCode::SHA2_512,
+        }
+    }
+
+    /// The raw digest bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Blake3_256(bytes)
+            | Self::Blake2b256(bytes)
+            | Self::Blake2s256(bytes)
+            | Self::Sha3_256(bytes)
+            | Self::Sha2_256(bytes) => bytes,
+            Self::Blake3_512(bytes)
+            | Self::Blake2b512(bytes)
+            | Self::Sha3_512(bytes)
+            | Self::Sha2_512(bytes) => bytes,
+        }
+    }
+}
+
+/// Copies a 512-bit hash output into an array. `generic-array` 0.14 converts
+/// into `[u8; N]` only up to 32 without its `more_lengths` feature; every
+/// caller passes a `U64` output (pinned by the `pq_signatures` digest test).
+const fn wide(output: &[u8]) -> [u8; 64] {
+    let mut bytes = [0u8; 64];
+    bytes.copy_from_slice(output);
+    bytes
+}
+
 impl Diger<'_> {
     /// Computes a cryptographic digest of `data` under `code`, returning the
     /// resulting [`Diger`]. The write-side companion to [`Diger::verify`].
@@ -38,23 +177,7 @@ impl Diger<'_> {
         code: DigestCode,
         data: &[u8],
     ) -> Result<Diger<'static>, crate::crypto::error::DigestError> {
-        let raw = match code {
-            DigestCode::Blake3_256 => blake3::hash(data).as_bytes().to_vec(),
-            DigestCode::Blake3_512 => {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(data);
-                let mut output = vec![0u8; 64];
-                hasher.finalize_xof().fill(&mut output);
-                output
-            }
-            DigestCode::Blake2b_256 => Blake2b::<U32>::digest(data).to_vec(),
-            DigestCode::Blake2b_512 => Blake2b512::digest(data).to_vec(),
-            DigestCode::Blake2s_256 => Blake2s256::digest(data).to_vec(),
-            DigestCode::SHA2_256 => Sha256::digest(data).to_vec(),
-            DigestCode::SHA2_512 => Sha512::digest(data).to_vec(),
-            DigestCode::SHA3_256 => Sha3_256::digest(data).to_vec(),
-            DigestCode::SHA3_512 => Sha3_512::digest(data).to_vec(),
-        };
+        let raw = DigestPrimitive::compute(code, data).as_bytes().to_vec();
 
         MatterBuilder::new()
             .with_code(code)

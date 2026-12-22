@@ -2,17 +2,32 @@
 
 use std::error::Error;
 
-use cesr::core::matter::code::DigestCode;
+use cesr::core::matter::code::{DigestCode, NumberCode};
+use cesr::core::primitives::Number;
 use cesr_stream::FrameLimits;
-use keri::{DiscoveryError, DiscoveryJudge, DiscoveryVerdict, EvidenceKind, KeyStateSnapshot};
+use keri::{
+    DiscoveryError, DiscoveryJudge, DiscoveryReply, DiscoverySigner, DiscoveryVerdict,
+    EvidenceKind, KeyStateSnapshot,
+};
 use keri_codec::{
-    Deserialize, JsonLimits, Message, MessageLimits, RoutedBody, RoutedMessage, SadCodes,
+    CodecError, Deserialize, DeserializeError, JsonLimits, Message, MessageLimits, RoutedBody,
+    RoutedDraft, RoutedMessage, RoutedRevision, SadCodes, SaidError, VersionGrammarError,
+    VersionString,
 };
 use keri_events::{Identifier, KeriEvent, MessageType};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
 const CORPUS: &str = include_str!("corpus/discovery/v1.jsonl");
+
+const fn v1_draft<'s>(datetime: &'s str, route: &'s str, payload: &'s str) -> RoutedDraft<'s> {
+    RoutedDraft {
+        revision: RoutedRevision::Keri10,
+        datetime,
+        route,
+        payload,
+    }
+}
 
 const fn limits() -> MessageLimits {
     MessageLimits::new(
@@ -58,6 +73,7 @@ fn pinned_v1_query_reply_messages_have_typed_routes() -> Fallible<()> {
         };
         assert_eq!(routed.body(), raw.as_bytes());
         assert_eq!(routed.routed().kind(), tag);
+        assert_eq!(routed.routed().revision(), &RoutedRevision::Keri10);
         assert_eq!(routed.routed().route(), route);
         assert_eq!(routed.routed().datetime(), body["dt"].as_str().unwrap());
         let payload = if ilk == "qry" { &body["q"] } else { &body["a"] };
@@ -68,19 +84,23 @@ fn pinned_v1_query_reply_messages_have_typed_routes() -> Fallible<()> {
         if ilk == "qry" {
             assert_eq!(routed.routed().reply_route(), body["rr"].as_str());
             let rebuilt = RoutedBody::write_query(
-                body["dt"].as_str().unwrap(),
-                route,
+                &v1_draft(
+                    body["dt"].as_str().unwrap(),
+                    route,
+                    routed.routed().payload().payload(),
+                ),
                 body["rr"].as_str().unwrap(),
-                routed.routed().payload().payload(),
                 limits().json,
             )?;
             assert_eq!(rebuilt, raw.as_bytes());
         } else {
             assert_eq!(routed.routed().reply_route(), None);
             let rebuilt = RoutedBody::write_reply(
-                body["dt"].as_str().unwrap(),
-                route,
-                routed.routed().payload().payload(),
+                &v1_draft(
+                    body["dt"].as_str().unwrap(),
+                    route,
+                    routed.routed().payload().payload(),
+                ),
                 limits().json,
             )?;
             assert_eq!(rebuilt, raw.as_bytes());
@@ -125,20 +145,144 @@ fn pinned_v1_query_reply_messages_have_typed_routes() -> Fallible<()> {
     Ok(())
 }
 
-#[test]
-fn v1_routed_reader_rejects_v2_sender_and_corrupt_body() -> Fallible<()> {
+/// `body` with its KERI 1.0 version string restating the body's size.
+fn resized(body: &str) -> Fallible<Vec<u8>> {
+    let mut bytes = body.as_bytes().to_vec();
+    let size = u32::try_from(bytes.len())?;
+    let version = VersionString::keri_json_v1().with_size(size)?.to_str();
+    bytes.splice(6..23, version.into_bytes());
+    Ok(bytes)
+}
+
+/// The pinned `/end/role/add` reply: its row and its body.
+fn add_reply() -> Fallible<(serde_json::Value, String)> {
     let row: serde_json::Value =
         serde_json::from_str(CORPUS.lines().nth(1).ok_or("missing reply")?)?;
-    let raw = row["raw"].as_str().ok_or("missing reply body")?;
+    let raw = row["raw"].as_str().ok_or("missing reply body")?.to_owned();
+    Ok((row, raw))
+}
+
+/// A KERI 1.0 routed body has no sender field, and the reader says where:
+/// at the byte the datetime label is due. A body whose version string
+/// still states the size it had before the field was added is refused for
+/// that first.
+#[test]
+fn v1_routed_reader_rejects_a_v2_sender_field() -> Fallible<()> {
+    let (_, raw) = add_reply()?;
+    let sender_at = raw.find(",\"dt\":").ok_or("missing datetime label")?;
     let injected = raw.replacen(",\"dt\":", ",\"i\":\"Dbad\",\"dt\":", 1);
-    assert!(RoutedBody::parse(injected.as_bytes(), limits().json).is_err());
 
+    let stale_size = format!(
+        "version string size {} does not match actual size {}",
+        raw.len(),
+        injected.len()
+    );
+    assert!(matches!(
+        RoutedBody::parse(injected.as_bytes(), limits().json),
+        Err(CodecError::Version(VersionGrammarError::InvalidVersionString(reason)))
+            if reason == stale_size
+    ));
+    assert!(matches!(
+        RoutedBody::parse(&resized(&injected)?, limits().json),
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: r#","dt":"#,
+            found: Some(b','),
+        })) if offset == sender_at
+    ));
+    Ok(())
+}
+
+/// A route changed under an unchanged SAID is a mismatch naming both.
+#[test]
+fn v1_routed_reader_rejects_a_body_its_said_does_not_commit_to() -> Fallible<()> {
+    let (_, raw) = add_reply()?;
+    let body: serde_json::Value = serde_json::from_str(&raw)?;
     let tampered = raw.replacen("/end/role/add", "/end/role/cut", 1);
-    assert!(RoutedBody::parse(tampered.as_bytes(), limits().json).is_err());
+    assert_eq!(tampered.len(), raw.len());
+    assert!(matches!(
+        RoutedBody::parse(tampered.as_bytes(), limits().json),
+        Err(CodecError::Said(SaidError::SaidMismatch { expected, computed }))
+            if body["d"] == expected.as_str()
+                && computed == "EC8zNDu_semUvvD2elVoE5W5unKa-Fe5sT0PLFAXfqti"
+    ));
+    Ok(())
+}
 
-    assert!(RoutedBody::write_reply("bad\"date", "/route", "{}", limits().json).is_err());
-    assert!(
-        RoutedBody::write_reply("2026-10-01T00:00:00Z", "/route", "[]", limits().json).is_err()
+/// Where the datetime text starts in a KERI 1.0 reply body: after the
+/// version string, the type, the 44-character SAID and the `dt` label.
+const REPLY_DATETIME_AT: usize =
+    r#"{"v":"KERI10JSON000000_","t":"rpy","d":""#.len() + 44 + r#"","dt":""#.len();
+
+/// The reply writer refuses what the canonical reader would: a datetime
+/// that needs escaping, at the escape, and a payload that is not a JSON
+/// object, at its first byte.
+#[test]
+fn the_v1_reply_writer_rejects_a_non_canonical_datetime_and_payload() {
+    assert!(matches!(
+        RoutedBody::write_reply(&v1_draft("bad\"date", "/route", "{}"), limits().json),
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: "unescaped string byte (canonical values never require escaping)",
+            found: Some(b'\\'),
+        })) if offset == REPLY_DATETIME_AT + "bad".len()
+    ));
+
+    let datetime = "2026-10-01T00:00:00Z";
+    let payload_at = REPLY_DATETIME_AT + datetime.len() + r#"","r":"/route","a":"#.len();
+    assert!(matches!(
+        RoutedBody::write_reply(&v1_draft(datetime, "/route", "[]"), limits().json),
+        Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+            offset,
+            expected: "JSON object",
+            found: Some(b'['),
+        })) if offset == payload_at
+    ));
+}
+
+/// The signer's historical coordinate is a sequence number, whatever code
+/// carries it: a wider code than the value needs names the same
+/// establishment event, and another value still names another.
+#[test]
+fn a_signer_coordinate_is_compared_by_value_not_by_code() -> Fallible<()> {
+    let (row, _) = add_reply()?;
+    let signed = row["signed"].as_str().ok_or("missing framed message")?;
+    let (msg, _) = RoutedMessage::parse(signed.as_bytes(), limits())?;
+    let establishment_raw = row["signer_est_raw"]
+        .as_str()
+        .ok_or("missing KEL evidence")?;
+    let event = KeriEvent::deserialize(establishment_raw.as_bytes(), limits().json)?;
+    let KeriEvent::Inception(icp) = &event else {
+        return Err("expected signer inception".into());
+    };
+    let snapshot = KeyStateSnapshot::genesis(icp);
+    let historical = snapshot.view();
+    let [group] = msg.transferable_signers() else {
+        return Err("expected one transferable signer".into());
+    };
+    let judged = |sn: Number| {
+        DiscoveryReply {
+            owner: historical.prefix(),
+            sender: None,
+            body: msg.body(),
+            datetime: msg.routed().datetime(),
+            signer: DiscoverySigner::Transferable {
+                identifier: group.receiptor(),
+                sn,
+                said: group.said(),
+                signatures: group.signatures(),
+            },
+        }
+        .judge(Some(&historical), None)
+    };
+
+    let smallest = judged(Number::new(0))?;
+    assert_eq!(smallest.establishment_sn, 0);
+    assert_eq!(judged(Number::with_code(NumberCode::Long, 0)), Ok(smallest));
+    assert_eq!(judged(Number::with_code(NumberCode::Vast, 0)), Ok(smallest));
+    assert_eq!(
+        judged(Number::new(1)),
+        Err(DiscoveryError::SignerStateMismatch)
     );
     Ok(())
 }
@@ -266,9 +410,7 @@ fn route_owner_and_signature_must_match_pinned_reply() -> Fallible<()> {
         row["authorizer"].as_str().ok_or("missing owner")?
     );
     let wrong_owner = RoutedBody::write_reply(
-        timestamp,
-        "/end/role/add",
-        &wrong_owner_payload,
+        &v1_draft(timestamp, "/end/role/add", &wrong_owner_payload),
         limits().json,
     )?;
     let wrong_owner_framed = format!("{}{suffix}", std::str::from_utf8(&wrong_owner)?);
@@ -280,9 +422,11 @@ fn route_owner_and_signature_must_match_pinned_reply() -> Fallible<()> {
 
     let same_owner_payload = original_payload["a"].to_string();
     let changed_body = RoutedBody::write_reply(
-        "2026-10-01T00:00:06.000000+00:00",
-        "/end/role/add",
-        &same_owner_payload,
+        &v1_draft(
+            "2026-10-01T00:00:06.000000+00:00",
+            "/end/role/add",
+            &same_owner_payload,
+        ),
         limits().json,
     )?;
     let changed_framed = format!("{}{suffix}", std::str::from_utf8(&changed_body)?);

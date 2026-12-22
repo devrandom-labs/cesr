@@ -21,6 +21,18 @@ pub enum SeedCode {
     Ed448Seed,
     /// secp256r1 / P-256 (ECDSA) 32-byte private key seed.
     ECDSA256r1Seed,
+    /// ML-DSA-44 32-byte key-generation seed `ξ` (FIPS 204 Algorithm 1).
+    MlDsa44Seed,
+    /// ML-DSA-65 32-byte key-generation seed `ξ` (FIPS 204 Algorithm 1).
+    MlDsa65Seed,
+    /// ML-DSA-87 32-byte key-generation seed `ξ` (FIPS 204 Algorithm 1).
+    MlDsa87Seed,
+    /// SLH-DSA-SHAKE-128s 48-byte seed `SK.seed‖SK.prf‖PK.seed` (FIPS 205 key generation inputs).
+    SlhDsaShake128sSeed,
+    /// SLH-DSA-SHAKE-192s 72-byte seed `SK.seed‖SK.prf‖PK.seed` (FIPS 205 key generation inputs).
+    SlhDsaShake192sSeed,
+    /// SLH-DSA-SHAKE-256s 96-byte seed `SK.seed‖SK.prf‖PK.seed` (FIPS 205 key generation inputs).
+    SlhDsaShake256sSeed,
 }
 
 impl SeedCode {
@@ -32,6 +44,12 @@ impl SeedCode {
             Self::ECDSA256k1Seed => VerKeyCode::ECDSA256k1,
             Self::Ed448Seed => VerKeyCode::Ed448,
             Self::ECDSA256r1Seed => VerKeyCode::ECDSA256r1,
+            Self::MlDsa44Seed => VerKeyCode::MlDsa44,
+            Self::MlDsa65Seed => VerKeyCode::MlDsa65,
+            Self::MlDsa87Seed => VerKeyCode::MlDsa87,
+            Self::SlhDsaShake128sSeed => VerKeyCode::SlhDsaShake128s,
+            Self::SlhDsaShake192sSeed => VerKeyCode::SlhDsaShake192s,
+            Self::SlhDsaShake256sSeed => VerKeyCode::SlhDsaShake256s,
         }
     }
 }
@@ -45,6 +63,12 @@ impl CesrCode for SeedCode {
             Self::ECDSA256k1Seed => MatterCode::ECDSA256k1Seed,
             Self::Ed448Seed => MatterCode::Ed448Seed,
             Self::ECDSA256r1Seed => MatterCode::ECDSA256r1Seed,
+            Self::MlDsa44Seed => MatterCode::MlDsa44Seed,
+            Self::MlDsa65Seed => MatterCode::MlDsa65Seed,
+            Self::MlDsa87Seed => MatterCode::MlDsa87Seed,
+            Self::SlhDsaShake128sSeed => MatterCode::SlhDsaShake128sSeed,
+            Self::SlhDsaShake192sSeed => MatterCode::SlhDsaShake192sSeed,
+            Self::SlhDsaShake256sSeed => MatterCode::SlhDsaShake256sSeed,
         }
     }
 
@@ -54,6 +78,12 @@ impl CesrCode for SeedCode {
             Self::ECDSA256k1Seed => "J",
             Self::Ed448Seed => "K",
             Self::ECDSA256r1Seed => "Q",
+            Self::MlDsa44Seed => "2AAA",
+            Self::MlDsa65Seed => "2AAC",
+            Self::MlDsa87Seed => "2AAF",
+            Self::SlhDsaShake128sSeed => "1AAZ",
+            Self::SlhDsaShake192sSeed => "1AAd",
+            Self::SlhDsaShake256sSeed => "1AAh",
         }
     }
 }
@@ -67,6 +97,12 @@ impl TryFrom<MatterCode> for SeedCode {
             MatterCode::ECDSA256k1Seed => Ok(Self::ECDSA256k1Seed),
             MatterCode::Ed448Seed => Ok(Self::Ed448Seed),
             MatterCode::ECDSA256r1Seed => Ok(Self::ECDSA256r1Seed),
+            MatterCode::MlDsa44Seed => Ok(Self::MlDsa44Seed),
+            MatterCode::MlDsa65Seed => Ok(Self::MlDsa65Seed),
+            MatterCode::MlDsa87Seed => Ok(Self::MlDsa87Seed),
+            MatterCode::SlhDsaShake128sSeed => Ok(Self::SlhDsaShake128sSeed),
+            MatterCode::SlhDsaShake192sSeed => Ok(Self::SlhDsaShake192sSeed),
+            MatterCode::SlhDsaShake256sSeed => Ok(Self::SlhDsaShake256sSeed),
             _ => Err(ValidationError::UnknownMatterCode(code.to_string())),
         }
     }
@@ -91,6 +127,21 @@ mod tests {
             (SeedCode::ECDSA256k1Seed, MatterCode::ECDSA256k1Seed),
             (SeedCode::Ed448Seed, MatterCode::Ed448Seed),
             (SeedCode::ECDSA256r1Seed, MatterCode::ECDSA256r1Seed),
+            (SeedCode::MlDsa44Seed, MatterCode::MlDsa44Seed),
+            (SeedCode::MlDsa65Seed, MatterCode::MlDsa65Seed),
+            (SeedCode::MlDsa87Seed, MatterCode::MlDsa87Seed),
+            (
+                SeedCode::SlhDsaShake128sSeed,
+                MatterCode::SlhDsaShake128sSeed,
+            ),
+            (
+                SeedCode::SlhDsaShake192sSeed,
+                MatterCode::SlhDsaShake192sSeed,
+            ),
+            (
+                SeedCode::SlhDsaShake256sSeed,
+                MatterCode::SlhDsaShake256sSeed,
+            ),
         ];
         for (sc, mc) in codes {
             assert_eq!(sc.to_matter_code(), mc);
@@ -125,6 +176,21 @@ mod tests {
         assert_eq!(
             SeedCode::ECDSA256r1Seed.verkey_code(),
             VerKeyCode::ECDSA256r1
+        );
+        assert_eq!(SeedCode::MlDsa44Seed.verkey_code(), VerKeyCode::MlDsa44);
+        assert_eq!(SeedCode::MlDsa65Seed.verkey_code(), VerKeyCode::MlDsa65);
+        assert_eq!(SeedCode::MlDsa87Seed.verkey_code(), VerKeyCode::MlDsa87);
+        assert_eq!(
+            SeedCode::SlhDsaShake128sSeed.verkey_code(),
+            VerKeyCode::SlhDsaShake128s
+        );
+        assert_eq!(
+            SeedCode::SlhDsaShake192sSeed.verkey_code(),
+            VerKeyCode::SlhDsaShake192s
+        );
+        assert_eq!(
+            SeedCode::SlhDsaShake256sSeed.verkey_code(),
+            VerKeyCode::SlhDsaShake256s
         );
     }
 }

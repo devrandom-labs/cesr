@@ -92,7 +92,15 @@ jobs:
           KERIPY_CHECKOUT=/tmp/keripy PYTHONPATH=/tmp/keripy python scripts/keripy_ipex_oracle.py
           KERIPY_CHECKOUT=/tmp/keripy PYTHONPATH=/tmp/keripy python scripts/keripy_credential_oracle.py
           KERIPY_CHECKOUT=/tmp/keripy PYTHONPATH=/tmp/keripy python scripts/keripy_ipex_flow_oracle.py
-          git --no-pager diff --stat -- crates/cesr-stream/tests/corpus crates/keri-codec/tests/corpus || true
+          # KERI 2.00 key events and routed messages, transposable and SAD-path
+          # attachments, blindable registry events with their BLIDs, and ACDC
+          # most-compact SAIDs, each produced by the imported pinned keripy.
+          python scripts/keripy_keri20_gen.py --keripy /tmp/keripy --out-dir crates/keri-codec/tests/fixtures
+          KERIPY_CHECKOUT=/tmp/keripy PYTHONPATH=/tmp/keripy python scripts/keripy_keri20_routed_oracle.py --write
+          python scripts/keripy_transposable_gen.py --keripy /tmp/keripy --out-dir crates/keri-codec/tests/fixtures
+          python scripts/keripy_blindable_tel_gen.py --keripy /tmp/keripy --out-dir crates/keri-codec/tests/fixtures
+          python scripts/keripy_compact_said_gen.py --keripy /tmp/keripy --out-dir crates/keri-codec/tests/fixtures
+          git --no-pager diff --stat -- crates/cesr-stream/tests/corpus crates/keri-codec/tests/corpus crates/keri-codec/tests/fixtures || true
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
@@ -104,10 +112,12 @@ jobs:
           # Cargo filters test names, not integration-test filenames. Pin the
           # complete binary selection so a missing suite cannot pass as zero tests.
           for suite in \
-            keripy_tel:5 keripy_acdc:5 keripy_ipex:7 \
+            keripy_tel:5 keripy_acdc:6 keripy_ipex:7 \
             keripy_receipts:2 keripy_json_payload:6 \
             keripy_custody:1 keripy_duplicity:1 keripy_delegation:1 \
-            keripy_semantics:3 a27_credential:3 a28_ipex:2; do
+            keripy_semantics:3 a27_credential:3 a28_ipex:2 \
+            keri20_kel:15 keri20_routed:16 genus_messages:11 rotation_traits:9 \
+            transposed_attachments:15 blindable_tel:20 compact_said:28; do
             binary="${suite%%:*}"
             expected="${suite##*:}"
             selected="$(cargo test -p keri-codec --all-features --test "$binary" -- --list 2>&1 | awk '/: test$/ { n++ } END { print n+0 }')"
@@ -144,7 +154,9 @@ jobs:
             Covers the primitive differential corpus AND the parity families
             (`parity/codex.jsonl`, `parity/formulas.jsonl`,
             `parity/validation.jsonl`, `parity/events.jsonl`), plus the TEL,
-            ACDC and IPEX corpora. Imported pinned-keripy oracles verify
+            ACDC and IPEX corpora and the KERI 2.00, transposable-attachment,
+            blindable-registry and compact-SAID fixtures under
+            `crates/keri-codec/tests/fixtures`. Imported pinned-keripy oracles verify
             factory bytes, signatures, readers and selected state verdicts;
             explicit Rust test-binary counts guard against empty selection.
             A changed reference byte or verdict fails the job.

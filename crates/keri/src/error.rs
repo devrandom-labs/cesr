@@ -1,7 +1,8 @@
 //! Validation verdict types for the key-state fold.
+use keri_events::ConfigTrait;
 use keri_events::MemberSetError;
 use keri_events::ToadError;
-use keri_events::{InceptionIdentityError, SigningThresholdError};
+use keri_events::{InceptionIdentityError, SigningThresholdError, ThresholdBitmaskError};
 
 /// Why an event was not accepted by the fold.
 ///
@@ -74,6 +75,17 @@ pub enum Rejection {
     /// bare `ValidationError` (drop) for an invalid sith.
     #[error(transparent)]
     MalformedThreshold(#[from] SigningThresholdError),
+
+    /// A governing signer list — controller keys, prior-next digests, or
+    /// witnesses — is longer than the 128 positions a
+    /// [`ThresholdBitmask`](keri_events::ThresholdBitmask) judges.
+    ///
+    /// Disposition: [`Terminal`](Disposition::Terminal) — the list length
+    /// is fixed by the event and accepted state, so no further evidence can
+    /// change it. keripy has no such bound; this is a recorded divergence
+    /// (`docs/keripy-parity/ledger.md`).
+    #[error(transparent)]
+    SignerCapacity(#[from] ThresholdBitmaskError),
 
     /// The verified signatures do not expose enough prior next keys to
     /// satisfy the prior next threshold.
@@ -234,6 +246,8 @@ pub enum EvidenceKind {
     DiscoverySignerState,
     /// Accepted subject KEL state needed to check a key-state notice.
     DiscoverySubjectState,
+    /// The accepted current KEL state of a KRAM request's sender.
+    KramSenderState,
     /// The registry management state named by a TEL event has not arrived.
     RegistryState,
     /// The issuer's accepted KEL state needed to resolve TEL authority.
@@ -314,6 +328,7 @@ impl Rejection {
             Self::PriorDigestMismatch
             | Self::InceptionIdentity(_)
             | Self::MalformedThreshold(_)
+            | Self::SignerCapacity(_)
             | Self::WitnessSet(_)
             | Self::WitnessThresholdExceeded { .. }
             | Self::WitnessThresholdZeroWithWitnesses { .. }
@@ -702,6 +717,13 @@ pub enum StructuralError {
     /// An interaction event under the establishment-only config trait.
     #[error("an interaction is not allowed under the establishment-only config")]
     InteractionOnEstablishmentOnly,
+    /// A rotation declared a trait only an inception may declare (KERI
+    /// specification, configuration-traits table: `EO`, `DND`, `DID`).
+    #[error("a rotation cannot declare the inception-only config trait {}", .declared.code())]
+    InceptionOnlyTraitInRotation {
+        /// The first inception-only trait in the rotation's `c` list.
+        declared: ConfigTrait,
+    },
     /// `prior_sn + 1` overflowed `u128`.
     #[error("sequence number overflowed")]
     SequenceNumberOverflow,

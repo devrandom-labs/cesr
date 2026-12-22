@@ -62,3 +62,16 @@ allow_attributes_without_reason = "deny"
 lto = true
 opt-level = 3
 codegen-units = 1
+
+# SLH-DSA (FIPS 205) signing is hundreds of thousands of SHAKE calls; built
+# unoptimized, one SLH-DSA-SHAKE-256s signature takes minutes. Only the
+# hash-bound dependencies are optimized in dev/test builds — workspace crates
+# keep their debug assertions and overflow checks.
+[profile.dev.package.fips205]
+opt-level = 3
+
+[profile.dev.package.sha3]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3

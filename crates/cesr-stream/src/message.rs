@@ -44,18 +44,24 @@ fn binary_map_start(input: &[u8], cold: ColdCode) -> Result<usize, ParseError> {
 
 fn binary_version_offset(input: &[u8], cold: ColdCode) -> Result<usize, ParseError> {
     let start = binary_map_start(input, cold)?;
-    let key_start = binary_text_start(input, start, cold, 1)?;
+    let key_start = binary_text_start(input, start, cold, &[1])?;
     let value_start = first_field_prefix(input, key_start, b"v")?;
-    binary_text_start(input, value_start, cold, VERSION_STRING_LEN)
+    binary_text_start(
+        input,
+        value_start,
+        cold,
+        &[VERSION_STRING_LEN, VERSION_STRING_V2_LEN],
+    )
 }
 
 /// Size a CBOR or `MessagePack` text header without decoding the field value.
-/// Both formats allow compact and extended length spellings for the same text.
+/// Both formats allow compact and extended length spellings for the same text,
+/// whose length must be one of `expected`.
 fn binary_text_start(
     input: &[u8],
     start: usize,
     cold: ColdCode,
-    expected: usize,
+    expected: &[usize],
 ) -> Result<usize, ParseError> {
     let first = *input.get(start).ok_or(ParseError::NeedBytes(1))?;
     let (short_len, width) = match (cold, first) {
@@ -80,10 +86,81 @@ fn binary_text_start(
             .iter()
             .fold(0_u64, |length, byte| (length << 8) | u64::from(*byte))
     };
-    if length != u64::try_from(expected).unwrap_or(u64::MAX) {
+    if !usize::try_from(length).is_ok_and(|declared| expected.contains(&declared)) {
         return Err(ParseError::MissingVersionString);
     }
     Ok(end)
+}
+
+/// The size and CESR version a body's version string declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeclaredBody {
+    pub(crate) size: usize,
+    pub(crate) version: CesrVersion,
+}
+
+impl DeclaredBody {
+    /// The body size, refusing any version but V1 — the V1 message framer's
+    /// contract.
+    pub(crate) const fn v1_size(self) -> Result<usize, ParseError> {
+        match self.version {
+            CesrVersion::V1 => Ok(self.size),
+            CesrVersion::V2 => Err(ParseError::UnsupportedVersion {
+                version: CesrVersion::V2,
+            }),
+        }
+    }
+}
+
+/// The version string at the head of `tail`: its kind, size, CESR version
+/// and frame length. A V2 string that is still arriving is a need for bytes,
+/// not a malformed V1 string.
+struct VersionHead {
+    kind: SerializationKind,
+    size: u32,
+    version: CesrVersion,
+    len: usize,
+}
+
+impl VersionHead {
+    fn parse(tail: &[u8]) -> Result<Self, ParseError> {
+        let v1_error = match VersionString::parse(tail) {
+            Ok((vs, _)) => {
+                return Ok(Self {
+                    kind: vs.kind(),
+                    size: vs.size(),
+                    version: CesrVersion::V1,
+                    len: VERSION_STRING_LEN,
+                });
+            }
+            Err(error) => error,
+        };
+        if let Ok((vs, _)) = VersionStringV2::parse(tail) {
+            return Ok(Self {
+                kind: vs.kind(),
+                size: vs.size(),
+                version: CesrVersion::V2,
+                len: VERSION_STRING_V2_LEN,
+            });
+        }
+        if tail.len() < VERSION_STRING_V2_LEN
+            && tail.get(4) == Some(&b'C')
+            && tail.get(7) == Some(&b'C')
+            && tail.get(10..14).is_some_and(|kind| {
+                [
+                    SerializationKind::Json,
+                    SerializationKind::Cbor,
+                    SerializationKind::Mgpk,
+                    SerializationKind::Cesr,
+                ]
+                .iter()
+                .any(|candidate| kind == candidate.as_str().as_bytes())
+            })
+        {
+            return Err(ParseError::NeedBytes(VERSION_STRING_V2_LEN - tail.len()));
+        }
+        Err(v1_error.into())
+    }
 }
 
 /// Cursor over the first JSON field name and separator. Only `v` is valid.
@@ -148,7 +225,7 @@ impl JsonVersionHead {
 
     /// Read only the first-field length declaration; the body may still be
     /// incomplete. The framer uses this for JSON, CBOR and `MessagePack`.
-    pub(crate) fn event_size(input: &[u8], cold: ColdCode) -> Result<usize, ParseError> {
+    pub(crate) fn event_size(input: &[u8], cold: ColdCode) -> Result<DeclaredBody, ParseError> {
         let vs_offset = if matches!(cold, ColdCode::Json) {
             Self::new().advance(input)?
         } else {
@@ -162,57 +239,28 @@ impl JsonVersionHead {
         input: &[u8],
         vs_offset: usize,
         cold: ColdCode,
-    ) -> Result<usize, ParseError> {
+    ) -> Result<DeclaredBody, ParseError> {
         let tail = input
             .get(vs_offset..)
             .ok_or_else(|| ParseError::Truncated {
                 missing: vs_offset.saturating_sub(input.len()),
             })?;
-        let (vs, _) = match VersionString::parse(tail) {
-            Ok(parsed) => parsed,
-            Err(v1_error) => {
-                if VersionStringV2::parse(tail).is_ok() {
-                    return Err(ParseError::UnsupportedVersion {
-                        version: CesrVersion::V2,
-                    });
-                }
-                // A valid V2 header is still incomplete until its full
-                // 19-byte version string arrives. Do not turn an incremental
-                // read into a malformed V1 error at byte 17 or 18.
-                if tail.len() < VERSION_STRING_V2_LEN
-                    && tail.get(4) == Some(&b'C')
-                    && tail.get(7) == Some(&b'C')
-                    && tail.get(10..14).is_some_and(|kind| {
-                        [
-                            SerializationKind::Json,
-                            SerializationKind::Cbor,
-                            SerializationKind::Mgpk,
-                            SerializationKind::Cesr,
-                        ]
-                        .iter()
-                        .any(|candidate| kind == candidate.as_str().as_bytes())
-                    })
-                {
-                    return Err(ParseError::NeedBytes(VERSION_STRING_V2_LEN - tail.len()));
-                }
-                return Err(v1_error.into());
-            }
-        };
+        let head = VersionHead::parse(tail)?;
         if !matches!(
-            (cold, vs.kind()),
+            (cold, head.kind),
             (ColdCode::Json, SerializationKind::Json)
                 | (ColdCode::Cbor, SerializationKind::Cbor)
                 | (ColdCode::MessagePack, SerializationKind::Mgpk)
         ) {
             return Err(ParseError::VersionKindMismatch {
                 cold,
-                kind: vs.kind(),
+                kind: head.kind,
             });
         }
         let size =
-            usize::try_from(vs.size()).map_err(|_| ParseError::Overflow(SpanKind::EventSize))?;
+            usize::try_from(head.size).map_err(|_| ParseError::Overflow(SpanKind::EventSize))?;
         let minimum = vs_offset
-            .checked_add(VERSION_STRING_LEN)
+            .checked_add(head.len)
             .ok_or(ParseError::Overflow(SpanKind::EventSize))?;
         if size < minimum {
             return Err(ParseError::InvalidEventSize {
@@ -220,6 +268,9 @@ impl JsonVersionHead {
                 minimum,
             });
         }
-        Ok(size)
+        Ok(DeclaredBody {
+            size,
+            version: head.version,
+        })
     }
 }

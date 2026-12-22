@@ -114,7 +114,7 @@ fn apply_accepts_ordinary_json_attributes_and_rejects_invalid_or_duplicate_value
     else {
         return Err("seed did not parse as apply".into());
     };
-    let attrs = SadBlock::new_unchecked(Cow::Borrowed(
+    let attrs = SadBlock::verbatim(Cow::Borrowed(
         r#"{"note":"A \"quote\" and 🎵","neg":-7,"decimal":1.25,"exp":1e-07,"nested":{"x":[true,null]}}"#,
     ));
     let built = Exn::ipex_apply(
@@ -150,7 +150,7 @@ fn apply_accepts_ordinary_json_attributes_and_rejects_invalid_or_duplicate_value
         r#"{"x":1,"x":2}"#,
         r#"{"child":{"x":1,"x":2}}"#,
     ] {
-        let bad_attrs = SadBlock::new_unchecked(Cow::Borrowed(bad));
+        let bad_attrs = SadBlock::verbatim(Cow::Borrowed(bad));
         let result = Exn::ipex_apply(
             seed.issuer(),
             seed.datetime(),

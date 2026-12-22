@@ -17,11 +17,11 @@ use alloc::{format, string::ToString, vec, vec::Vec};
 use crate::codec::event::ParsedEvent;
 use crate::codec::scanner::Scanner;
 use crate::codec::{Encode as _, JsonWriter};
-use crate::error::{CodecError, InternalError, VersionGrammarError};
+use crate::error::CodecError;
 use crate::serialize::{EventRef, SerializedReceipt};
 use crate::traits::JsonLimits;
 use cesr::core::primitives::Ordinal;
-use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError};
+use cesr::core::version::{VersionField, VersionString};
 use keri_events::{MessageType, Receipt};
 
 /// A parsed receipt (`rct`) body: borrowed field views.
@@ -84,12 +84,12 @@ impl SerializedReceipt {
     pub(crate) fn build(receipt: &Receipt<'_>) -> Result<Self, CodecError> {
         let mut buf = Vec::new();
         let said_qb64 = receipt.said().to_qb64();
-        let (size_slot, _) = EventRef::write_head(
+        let head = EventRef::write_head(
             &mut buf,
             MessageType::Rct,
             &said_qb64,
-            SerializationKind::Json,
-        )?;
+            VersionField::V1(VersionString::keri_json_v1()),
+        );
         buf.extend_from_slice(b",\"i\":");
         receipt.prefix().encode(&mut buf);
         buf.extend_from_slice(b",\"s\":");
@@ -97,21 +97,7 @@ impl SerializedReceipt {
         buf.push(b'}');
 
         let size = buf.len();
-        let size_u32 = u32::try_from(size)
-            .ok()
-            .filter(|s| *s <= VERSION_SIZE_MAX)
-            .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                field: "size",
-                max: VERSION_SIZE_MAX,
-            }))?;
-        let hex = format!("{size_u32:06x}");
-        let dst = buf
-            .get_mut(size_slot)
-            .ok_or(InternalError::EventLayout("size slot out of bounds"))?;
-        if dst.len() != hex.len() {
-            return Err(InternalError::EventLayout("size slot width does not match").into());
-        }
-        dst.copy_from_slice(hex.as_bytes());
+        head.version.backpatch(&mut buf, size)?;
         Ok(Self { raw: buf, size })
     }
 }

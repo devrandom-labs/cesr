@@ -1,5 +1,6 @@
 use super::MatterPart;
 use crate::b64::error::Error as CesrUtilError;
+use crate::core::layout::LayoutError;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -176,6 +177,10 @@ pub enum ValidationError {
         "Declared variable size is too large: computing the primitive's full size overflowed the address space."
     )]
     SizeOverflow,
+
+    /// The code's sizage table row does not describe a bit-conserving layout.
+    #[error("Inconsistent code table layout")]
+    InconsistentLayout(#[from] LayoutError),
 }
 
 /// Error returned by [`MatterBuilder`](super::builder::MatterBuilder) parse and

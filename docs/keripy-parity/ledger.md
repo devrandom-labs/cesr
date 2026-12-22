@@ -116,6 +116,42 @@ anti-rot guard
 ever silently starts agreeing — the marker can only be removed
 deliberately.
 
+## Tholder.satisfy: signer capacity and exact-arithmetic bounds
+
+cesr judges thresholds over a `ThresholdBitmask` (one `u128`,
+`keri-events/src/threshold/bitmask.rs`), so a signer list — controller
+keys, prior-next digests, or witnesses — of more than 128 positions is
+rejected by the `keri-rs` fold as `Rejection::SignerCapacity` /
+`ReceiptError::WitnessCapacity` (terminal). keripy has no such bound:
+`_satisfy_numeric` / `_satisfy_weighted` (`src/keri/core/coring.py`,
+`Tholder`, origin/main 81712fba) index Python lists of any length. No
+keripy corpus row exceeds the bound: the largest key list in
+`events.jsonl` has 12 keys and the largest witness list has 8.
+
+Weighted sums are exact and unbounded in cesr, as keripy's `Fraction`
+sums are: a `u128` fast path falls back to arbitrary-precision limbs
+(`keri-events/src/threshold/sum.rs`), so `judge` is total and monotone in
+the signer set. The former `WeightSumOverflow` divergence is closed.
+Weights are validated as keripy's `Tholder.weight` does (`0 <= w <= 1`,
+`coring.py`), and a clause whose full weight sum is below one is rejected
+by `check_well_formed` as `_processWeighted` rejects it.
+
+Two older corners keep cesr's own semantics and also differ from keripy.
+These choices predate the bitmask:
+
+- A weighted threshold with fewer weights than keys: keripy's
+  `sats[idx] = True` raises `IndexError` for a verified index `>= size`, and
+  the `except Exception` turns that into `False`. cesr ignores the index, so
+  the in-clause signatures still decide. In keripy, an extra valid signature
+  can therefore make an otherwise satisfied threshold unsatisfied.
+- A numeric threshold of `0`: keripy's `_satisfy_numeric` requires
+  `thold > 0` and returns `False`. cesr's `Simple(0)` is vacuously
+  satisfied. The fold cannot reach this case. `check_well_formed` rejects a
+  `kt` of 0. A nonempty next-key set must carry a well-formed `nt`
+  (`state.rs::check_next_threshold`). An empty next set abandons the
+  identifier, and the fold rejects later events with
+  `Rejection::NonTransferableState`.
+
 ## Strong-majority ample
 
 keripy `ample(n, weak=False)` maximizes `m`; cesr implements only the weak

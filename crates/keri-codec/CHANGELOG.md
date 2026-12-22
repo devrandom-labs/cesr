@@ -7,6 +7,227 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Blindable registry codec: `Serialize` / `Deserialize` for
+  `BlindableTelEvent` over keripy's ACDC protocol 2.00 bodies (`rip`
+  `v,t,d,u,i,n,dt`; `bup` `v,t,d,rd,n,p,dt,b`; `upd` `v,t,d,rd,n,p,dt,td,ts`;
+  `acdc/messaging.py`, pin `de59bc7d`), byte-identical to keripy in both
+  directions. `n` must be lowercase hex without leading zeros; a `rip` off
+  sequence 0 is `TelSequenceDomain { ilk: "rip" }`; an update at 0 is
+  `CodecError::Blindable(InceptionSequence)`. `SerializedBlindableEvent`.
+- BLID commitments (keripy `Blinder`): `BlidCommitment::{blid, verify_blid}`
+  for `BlidAttributeBlock`, `BlindingSalt::{uuid, blind}` (keripy
+  `makeUUID`: tier-low stretch along the hex sequence number, `Salt_256`)
+  and `RevealCandidates::unblind` (keripy `unblind`'s search order,
+  placeholders included). `BlidError` (`Mismatch`, `NoCandidate`, `State`,
+  `BindingSequence`, `Placeholder`, `Digest`, `Salt`).
+- `CodecError::Blindable(BlindableCodecError)` and
+  `InternalError::SadConfiguration` (breaking: new variants on public
+  enums).
+- ACDC most-compact SAID (keripy `Compactor.compact` and
+  `SerderACDC._compute`, pin `de59bc7d`): `MostCompactForm::of_map`
+  compacts a field map leaf-first, reporting every nested block SAID by
+  keripy path; `MostCompactForm::saidify_acdc` fills an expanded ACDC v2
+  message's `d` with the SAID of its most compact form (schema `$id`, nested
+  `a`/`e`/`r` blocks replaced by their SAIDs, compact size in `v`);
+  `MostCompactForm::verify_acdc` verifies expanded or compact messages and
+  returns the compact form. Byte-identical to keripy on nested, deep-edge,
+  said-less and preset-code vectors. Stricter than keripy: a filled nested
+  `d` must equal its computed SAID. `A` aggregates are unsupported.
+  The walk is iterative: one pass over the validated source with an
+  explicit stack of open maps, rendering into a single buffer in which a
+  closed block is digested and cut back to its SAID. Nothing is rendered or
+  digested twice and nesting never reaches the call stack.
+  `MostCompactForm::MAX_DEPTH` (128) bounds nesting at all three entry
+  points whatever `JsonLimits::max_depth` allows; a deeper body is
+  `DeserializeError::JsonDepthLimit { limit: 128, .. }`.
+  `MostCompactForm::leaves` returns `&[CompactLeaf]` (`path()`, `said()`).
+  An ACDC message's `v` must be its first field
+  (`CompactSaidError::VersionNotLeading`), and object keys may carry the
+  canonical writer's escapes.
+- `CompactSaidError` (`NestedSaidMismatch`, `NonDigestiveSaid`,
+  `NonStringSaid`, `UnsupportedAggregate`, `NotCompactable`,
+  `MissingField`, `VersionNotLeading`) and `CodecError::Compact` (breaking:
+  new variant on a public enum).
+- An ACDC v2 version string naming an unimplemented genus minor is
+  `VersionGrammarError::UnsupportedGenusVersion`, and a non-JSON kind is
+  `VersionGrammarError::InvalidVersionString("expected JSON, got …")`, in
+  both the blindable registry reader and `MostCompactForm`. Both were
+  reported as `UnsupportedProtocolVersion { protocol: Acdc, major: 2,
+  minor: 0 }`, naming a version that is supported.
+
+- `ExnDraft` and `Exn::from_draft`: the public write path for an exn
+  envelope of either protocol version — keripy `eventing.exchange`'s
+  argument list, with `ExnRevision::Keri20 { exchange }` writing
+  `v,t,d,i,ri,x,p,dt,r,q,a`. The draft is rendered and read back through
+  `Exn::deserialize`, so it is held to the read path's grammar and the
+  returned envelope carries its computed SAID. Byte-identical to keripy on
+  the KERI 2.00 exchange vectors.
+- `parse_with_genus` on `Message`, `EventMessage`, `ReceiptMessage` and
+  `TelMessage`: the stream scanner frames a KERI 1.0 or KERI 2.00 body with
+  attachment groups counted under either code table, as `ExnMessage` and
+  `RoutedMessage` already did. `Message::parse` remains the genus 1.00
+  framer for KERI 1.0 bodies and refuses a KERI 2.00 body as
+  `ParseError::UnsupportedVersion`; its documentation now says so.
+  `MessageError::Scan` and `MessageError::BinaryAttachments` (breaking: new
+  variants on a public enum).
+- Genus 2.00 pathed material (`-P`) on `ExnMessage`: it was rejected as
+  `InvalidPathedMaterial { reason: "genus 2.00 pathed material is not
+  read" }`. `PathedAttachment::genus`; `controller_signatures` reads `-A`
+  or `-K` by that genus.
+- One `-L` / `-P` group may hold several `(path, attachments)` couples:
+  `ExnMessage::pathed` and `ParsedCesrFrame::sad_paths` return one entry per
+  couple, where a second path was `ParseError::NotACounter`. A couple is a
+  path followed by at least one group; a path followed by another path or
+  ending the group is `InvalidPathedMaterial { reason: "path has no
+  material" }`, and a primitive after a couple's groups that is not a path
+  is `InvalidPathedMaterial { reason: "path must be a CESR label" }`.
+  keripy at the pin writes and reads one couple per group
+  (`peer/exchanging.py`), so single-couple frames read as before.
+- `ParsedFrameError::SadPathWithoutAttachments { path }` (breaking: new
+  variant on a public enum): a SAD path whose groups count no signature,
+  endorsement or first-seen couple — an empty `-V` / `-C` envelope or a
+  zero-count signature group — was accepted with empty
+  `TransposableAttachments`. `TransposableAttachments::is_empty`.
+
+- Transposable and SAD-path attachments on `ParsedCesrFrame`.
+  `transposable()` returns `TransposableAttachments`: controller and
+  witness signatures, `EndorsementGroup`s (`-F` in genus 1.00, `-X` in
+  genus 2.00: endorser, establishment coordinate and nested signatures as
+  `TransferableReceipt`s) and `FirstSeenGroup`s (`-E` / `-O`:
+  `FirstSeenReplay { ordinal, datetime }`). `sad_paths()` returns
+  `SadPathAttachment`s (`-L` / `-P`: the path, its qb64, the material, and
+  the transposed attachments the material carries). Every group records its
+  exact `FrameSpan` in the frame's buffer, and qb2 spans map back 4:3. A
+  group is read at the top level, inside one `-V` / `-C` enclosure, or
+  inside one SAD path (plus one enclosure there). keripy vectors
+  (`scripts/keripy_transposable_gen.py`, `tests/fixtures/keripy_transposable.json`:
+  `cloneEvtMsg` replay, `messagize(source=SealEvent)` in both genera,
+  `Hab.exchange(framed=True)` and `cloneMessage`-enclosed SAD paths) match
+  span-for-span and value-for-value.
+- `ParsedFrameError::Endorsements`, `MisalignedAttachment`,
+  `AttachmentOffsetOverflow` and `FirstSeenWithoutDateTime`.
+- `TransferableReceipt` is `Clone + PartialEq + Eq`.
+
+- KERI 2.00 routed messages. `RoutedBody` parses and writes KERI 1.0 and
+  KERI 2.00 `qry`/`rpy`. `RoutedRevision {Keri10, Keri20 {sender}}` carries
+  the SAID-bound sender `i` that KERI 2.00 inserts after `d`
+  (`RoutedBody::revision`). `Exn` reads and writes the KERI 2.00 order
+  `v,t,d,i,ri,x,p,dt,r,q,a` through `ExnRevision {Keri10 {embeds},
+  Keri20 {exchange}}` (`Exn::revision`/`protocol`/`exchange`), so a
+  KERI 2.00 envelope cannot carry `e`. keripy's KERI 2.00 corpus
+  (`scripts/keripy_keri20_routed_oracle.py`, `tests/corpus/discovery/v2.jsonl`)
+  decodes and re-encodes byte-identically.
+- `RoutedMessage::parse_with_genus` and `ExnMessage::parse_with_genus`
+  frame one message with `CesrStreamScanner` under a chosen stream genus
+  (`CesrFrameLimits`), so genus-2.00 `-X`/`-M`/`-K` attachments route to
+  signers. A genus-2.00 exn frame carrying `-L` pathed material is
+  `EventMessageError::InvalidPathedMaterial`.
+- `SadCodes::saidify`/`verify` accept a 19-byte KERI 2.00 version field
+  and backpatch its size through the version owner.
+
+- KERI 2.00 JSON key events: every KEL reader (`KeriEvent`, `InceptionEvent`,
+  `RotationEvent`, `InteractionEvent`, delegated variants) accepts the
+  19-byte `KERICAACAAJSON<size>.` version string (protocol 2.00, genus 2.00),
+  and the writer emits it for events built with `ProtocolGenusVersion::Keri20`
+  — rot/drt with `c` between `ba` and `a`. The SAID is computed and verified
+  over the V2 `v` field. keripy-generated bodies
+  (`scripts/keripy_keri20_gen.py`, pin `de59bc7d`) decode and re-encode
+  byte-identically, and the builders reproduce them from scratch.
+- `InceptionBuilder`/`DelegatedInceptionBuilder::protocol`,
+  `InteractionBuilder::protocol` and
+  `RotationBuilder`/`DelegatedRotationBuilder::revision` (all default KERI
+  1.0).
+- `ParsedCesrFrame::parse_with_genus(raw, limits, CesrVersion)`: counts the
+  attachment groups under the stream genus's code table (keripy
+  `Parser.msgParsator` switches genus only on genus-version counters, never
+  on a body's version string). `ParsedCesrFrame::parse` is this with
+  `CesrVersion::V1`. New accessors `protocol()` (the body's
+  `ProtocolGenusVersion`) and `genus()`.
+- `VersionGrammarError::UnsupportedGenusVersion { major, minor }` for a V2
+  version string naming a genus minor this codec does not implement.
+
+- `ParsedCesrFrame::parse(Bytes, CesrFrameLimits)`: one complete key event
+  message as an owned, lifetime-free, `Send + Sync + 'static` value. It frames
+  the buffer with `cesr_stream::CesrStreamScanner` in end-of-input mode,
+  decodes the body as canonical KERI 1.0 JSON with SAID verification, and
+  routes text- or binary-domain attachments into controller and witness
+  `Siger`s (`SmallVec<[_; 3]>`). Regions are validated `FrameSpan { offset:
+  u32, len: u32 }`s into the shared buffer (`FrameSpan::slice` never
+  panics); `AttachmentRegion` (`Absent` | `Text` | `Binary`) records the
+  domain. Clones share the buffer and the decoded event (two reference-count
+  increments). `sequence_no()` is the event's full 128-bit `Number` ordinal
+  (keripy's `MaxON`), matching `EventMessage::parse`. Rejections are typed
+  `ParsedFrameError` / `FrameSpanError` variants, including `TrailingBytes`,
+  `BareAttachment`, `UnsupportedBody` and `UnroutedAttachmentBytes`.
+
+### Changed
+
+- **Breaking:** `ParsedCesrFrame` no longer rejects `-F`/`-X`, `-E`/`-O` or
+  `-L`/`-P` groups as `EventMessageError::UnexpectedGroup`; it routes them
+  (see Added). A SAD path nested in a SAD path, or an enclosure nested twice,
+  is still `UnexpectedGroup`. `ParsedFrameError` gained four variants.
+
+- **Breaking:** `VersionGrammarError::UnsupportedProtocolVersion::minor` is
+  now `u16` (a V2 frame's minor is two Base64 characters, 0..=4095).
+- **Breaking:** `VersionGrammarError` gained the `UnsupportedGenusVersion`
+  variant.
+- Receipts, TEL events, routed messages and `exn` keep their KERI 1.0 field
+  domains: a KERI 2.00 body is still the typed
+  `VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2)`.
+  `EventMessage::parse` and `MessageFramer` remain V1-only.
+- Serializing a key event allocates 20 times for the A13 fixture, down from 22
+  (the allocation ceiling test is lowered to match).
+
+- [**breaking**] Production event construction goes through the checked
+  `keri-events` constructors; this crate no longer depends on any unchecked
+  constructor outside its tests.
+- [**breaking**] `DeserializeError::DelegatedPrefixNotDigestive` becomes
+  `DeserializeError::DelegatedPrefix(DelegatedPrefixError)`;
+  `BuilderError::NonEventBackerAnchor` becomes
+  `BuilderError::BackedAnchor(BackedAnchorError)`; `BuilderError` gains
+  `DelegatedPrefix(DelegatedPrefixError)`.
+- [**breaking**] `BuilderError::AcdcAlternateAttributes` is removed: an ACDC
+  holding both `a` and `A` is unrepresentable in `keri-events`, and the parser
+  still rejects such bodies.
+- `ParsedCesrFrame` implements `PartialEq`/`Eq`.
+- `FrameSpan` requires the region's end, not only its offset and length, to
+  fit in `u32`, so `offset + len` never exceeds `u32::MAX`.
+- [**breaking**] `DeserializeError::UnknownEmbed` has named fields
+  `{ route, embed }`.
+- [**breaking**] New `DeserializeError::InvalidWeight { field, source:
+  WeightError }`: a `kt`/`nt` weight with a zero denominator or a value above
+  one (`"3/2"`) is rejected on read, as keripy `Tholder.weight` rejects it.
+
+### Fixed
+
+- A weighted `kt`/`nt` clause summing below one is rejected on read
+  (`ThresholdOutOfRange` / `UnsatisfiableClause`), so the codec accepts
+  exactly the thresholds keripy accepts and `decode(encode(x))` holds for
+  every accepted threshold.
+
+- Serialization validates opaque seal payloads and ACDC block payloads before
+  splicing them: a non-canonical, truncated, non-object or duplicate-key
+  payload is rejected with `BuilderError::InvalidOpaqueAnchor { index, source }`
+  (events) or `DeserializeError::NonCanonical` (ACDC blocks) instead of
+  emitting bytes the read path would refuse.
+
+### Changed (breaking)
+
+- `RoutedBody::write_query(draft, reply_route, limits)` and
+  `RoutedBody::write_reply(draft, limits)` take a `RoutedDraft
+  {revision, datetime, route, payload}` instead of positional strings.
+  Text fields are written with the canonical JSON escaper, and the strict
+  self-check reader still rejects any value that needs escaping.
+- `EventMessageError` and `ReceiptMessageError` gain `Scan(FrameRejectReason)`
+  and `BinaryAttachments(Base64Error)` for the genus-aware parsers.
+- `IpexMessage::parse` rejects a KERI 2.00 envelope with
+  `VersionGrammarError::UnsupportedCesrVersion(V2)`: the six IPEX shapes are
+  pinned to KERI 1.0.
+- An exn signature tally that overflows `usize` is now
+  `ParseError::Overflow` instead of being capped.
+
 ## [0.10.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.9.0...keri-codec-v0.10.0) - 2026-10-02
 
 ### Added

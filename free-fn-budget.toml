@@ -24,7 +24,7 @@
 [budget]
 b64 = 6
 core = 0
-crypto = 6
+crypto = 3
 keri-events = 0
 keri-rs = 0
 keri-codec = 32

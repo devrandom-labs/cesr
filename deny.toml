@@ -1,6 +1,10 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; cesr never enables the AVX-512 backend (stable 1.95 / serial / fiat / AVX2 are unaffected). Remove once ed25519-dalek updates curve25519-dalek." },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via RustCrypto p256 0.13 / k256 0.13; remove once RustCrypto releases p256/k256 on patched crypto-bigint." },
+]
 
 [licenses]
 allow = [
@@ -23,3 +27,77 @@ private = { ignore = true }
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[bans]
+# Version floors for post-quantum crates with published soundness advisories:
+# RUSTSEC-2026-0077 (libcrux-ml-dsa < 0.0.13 accepted signatures whose
+# response z exceeded the γ1 − β norm bound), RUSTSEC-2026-0207
+# (libcrux-sha3 < 0.0.13), CVE-2026-22705 (RustCrypto ml-dsa < 0.1.0-rc.3).
+# cargo-deny 0.19 matches a `name@version` spec at that exact version only
+# (`name@<x` bans x itself, not the range below it), so each floor is the
+# explicit list of every published version below it (crates.io index,
+# 2026-12-21). Regenerate with:
+#   xh -b https://crates.io/api/v1/crates/<crate>/versions | jq -r ".versions[].num"
+deny = [
+    { crate = "libcrux-ml-dsa@0.0.13-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.12", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.12-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.11", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.11-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.10", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.10-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.9", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.9-rc.2", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.9-rc.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.8", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.8-rc.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.7", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.7-pre.2", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.7-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.6", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.6-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.5", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.5-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.4", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.4-pre.1", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-ml-dsa@0.0.3", reason = "RUSTSEC-2026-0077" },
+    { crate = "libcrux-sha3@0.0.13-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.12", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.12-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.11", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.11-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.10", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.10-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.9", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.9-rc.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.8", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.8-rc.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.7", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.7-pre.2", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.7-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.6", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.6-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.5", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.5-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.4", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.4-pre.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.3", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.3-alpha.3", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.3-alpha.2", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2-beta.3", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2-beta.2", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2-alpha.3", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2-alpha.2", reason = "RUSTSEC-2026-0207" },
+    { crate = "libcrux-sha3@0.0.2-alpha.1", reason = "RUSTSEC-2026-0207" },
+    { crate = "ml-dsa@0.1.0-rc.2", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.1.0-rc.1", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.1.0-rc.0", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.1.0-pre.2", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.1.0-pre.1", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.1.0-pre.0", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.0.4", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.0.3", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.0.2", reason = "CVE-2026-22705" },
+    { crate = "ml-dsa@0.0.1", reason = "CVE-2026-22705" },
+]

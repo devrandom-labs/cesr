@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8f341b98ca70c14a3d1cb95d69530cbefebd213ae60715e46f9f97d13ea8dfb7 # shrinks to spec = ((false, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0, [0, 0, 0, 0, 33, 115, 29, 255, 58, 82, 111, 3, 103, 147, 14, 20, 87, 103, 82, 45, 127, 58, 48, 203, 233, 155, 220, 18, 69, 56, 188, 131], [153, 92, 102, 226, 86, 42, 30, 241, 230, 223, 202, 217, 79, 191, 200, 102, 98, 33, 41, 59, 84, 151, 192, 126, 208, 85, 118, 112, 15, 235, 158, 76], [[165, 103, 176, 234, 66, 90, 157, 249, 51, 191, 244, 158, 208, 87, 148, 131, 33, 217, 170, 149, 219, 88, 161, 232, 204, 226, 139, 244, 117, 41, 192, 207], [22, 44, 23, 79, 183, 145, 26, 209, 84, 125, 243, 43, 33, 57, 89, 246, 113, 68, 179, 48, 231, 19, 249, 30, 252, 13, 18, 177, 115, 101, 197, 21]], (true, 1, [[(0, 2)], []]), [], (true, 18446744073709551615, [[]]), [], 1, []), revision = Keri20 { config: [RegistrarBackers, DelegateIsDelegator] }

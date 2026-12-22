@@ -13,7 +13,7 @@ use cesr::core::primitives::Siger;
 use cesr::crypto::verify;
 use keri_events::{
     BasicPrefix, Digest, InceptionEvent, RotationEvent, SigningThreshold, SigningThresholdError,
-    Toad, VerifyingKey,
+    ThresholdBitmask, ThresholdVerdict, Toad, VerifyingKey,
 };
 
 use crate::error::Rejection;
@@ -65,7 +65,8 @@ impl<'e> Authority<'e> {
     ///
     /// Returns [`Rejection::MissingSignatures`] if the valid subset does not
     /// satisfy the threshold; the carried `verified` counts distinct valid
-    /// signature indices.
+    /// signature indices. Returns [`Rejection::SignerCapacity`] if the key
+    /// list exceeds [`ThresholdBitmask::CAPACITY`].
     pub fn verify<'s>(
         &self,
         bytes: &[u8],
@@ -188,29 +189,26 @@ impl<'e> Commitment<'e> {
     /// # Errors
     ///
     /// Returns [`Rejection::PriorNextThresholdUnsatisfied`] if the exposed
-    /// prior-next keys do not satisfy the prior next threshold.
+    /// prior-next keys do not satisfy the prior next threshold,
+    /// [`Rejection::SignerCapacity`] if the committed digest list exceeds
+    /// [`ThresholdBitmask::CAPACITY`].
     pub(crate) fn opened_by(
         &self,
         revealed: &Authority<'_>,
         verified: &Verified<'_>,
     ) -> Result<(), Rejection> {
-        let mut exposed: Vec<u32> = verified
-            .sigs()
-            .iter()
-            .filter_map(|sig| {
-                let ondex = sig.ondex()?;
-                let digest = self.next_digests.get(usize::try_from(ondex).ok()?)?;
-                let key = revealed.keys.get(usize::try_from(sig.index()).ok()?)?;
-                digest.verify(&key.to_qb64b()).then_some(ondex)
-            })
-            .collect();
-        exposed.sort_unstable();
-        exposed.dedup();
-        let count = exposed.len();
-        if self.next_threshold.satisfied_by_sorted_unique(&exposed) {
-            Ok(())
-        } else {
-            Err(Rejection::PriorNextThresholdUnsatisfied { exposed: count })
+        ThresholdBitmask::check_capacity(self.next_digests.len())?;
+        let exposed = ThresholdBitmask::from_indices(verified.sigs().iter().filter_map(|sig| {
+            let ondex = sig.ondex()?;
+            let digest = self.next_digests.get(usize::try_from(ondex).ok()?)?;
+            let key = revealed.keys.get(usize::try_from(sig.index()).ok()?)?;
+            digest.verify(&key.to_qb64b()).then_some(ondex)
+        }))?;
+        match self.next_threshold.judge(exposed) {
+            ThresholdVerdict::Satisfied => Ok(()),
+            ThresholdVerdict::Unsatisfied => Err(Rejection::PriorNextThresholdUnsatisfied {
+                exposed: exposed.positions().len(),
+            }),
         }
     }
 }
@@ -277,14 +275,17 @@ impl<'e> Witnessing<'e> {
     /// # Errors
     ///
     /// Returns [`Rejection::InsufficientWitnessReceipts`] if fewer than TOAD
-    /// distinct witnesses have a valid receipt.
+    /// distinct witnesses have a valid receipt, or
+    /// [`Rejection::SignerCapacity`] if the witness set exceeds
+    /// [`ThresholdBitmask::CAPACITY`].
     pub fn receipted_by(&self, bytes: &[u8], wigs: &[Siger<'_>]) -> Result<(), Rejection> {
         let required = self.toad.value();
         if required == 0 {
             return Ok(());
         }
+        ThresholdBitmask::check_capacity(self.witnesses.len())?;
         let mut seen = SeenWireSignatures::default();
-        let mut receipted = Vec::new();
+        let mut receipted = ThresholdBitmask::new();
         for sig in wigs {
             if !seen.insert(sig) {
                 continue;
@@ -296,12 +297,10 @@ impl<'e> Witnessing<'e> {
                 continue;
             };
             if verify(witness.as_matter(), bytes, sig).is_ok() {
-                receipted.push(sig.index());
+                receipted.insert(sig.index())?;
             }
         }
-        receipted.sort_unstable();
-        receipted.dedup();
-        let valid = receipted.len();
+        let valid = receipted.positions().len();
         if usize::try_from(required).is_ok_and(|r| valid >= r) {
             Ok(())
         } else {
@@ -339,11 +338,14 @@ impl Establishment for RotationEvent<'_> {
 )]
 mod tests {
     use super::*;
+    use crate::error::Disposition;
+    use alloc::vec;
     use alloc::vec::Vec;
     use cesr::core::indexer::IndexerBuilder;
     use cesr::core::indexer::code::{IndexMode, IndexedSigCode};
     use cesr::core::matter::code::{DigestCode, VerKeyCode};
     use cesr::crypto::{Ed25519, KeyPair, digest};
+    use keri_events::{ThresholdBitmaskError, Weight, WeightedThreshold};
 
     /// `n` distinct keys, each signing `msg` at its own index.
     fn keyed(msg: &[u8], n: u32) -> (Vec<VerifyingKey<'static>>, Vec<Siger<'static>>) {
@@ -542,6 +544,126 @@ mod tests {
         assert!(matches!(
             commitment.verify_opening(&authority, msg, &substituted),
             Err(Rejection::PriorNextThresholdUnsatisfied { exposed: 1 })
+        ));
+    }
+
+    #[test]
+    fn verify_counts_a_signer_at_the_last_bitmask_position() {
+        let msg = b"event bytes";
+        let (keys, sigs) = keyed(msg, 128);
+        let th = SigningThreshold::Simple(2);
+        let edge = [sigs[0].clone(), sigs[127].clone()];
+        let verified = Authority::new(&keys, &th).verify(msg, &edge).unwrap();
+        assert_eq!(
+            verified
+                .sigs()
+                .iter()
+                .map(|sig| sig.index())
+                .collect::<Vec<_>>(),
+            [0, 127]
+        );
+        let all = SigningThreshold::Simple(128);
+        assert!(Authority::new(&keys, &all).verify(msg, &sigs).is_ok());
+    }
+
+    #[test]
+    fn verify_rejects_a_key_list_beyond_bitmask_capacity() {
+        let msg = b"event bytes";
+        let (keys, sigs) = keyed(msg, 129);
+        let th = SigningThreshold::Simple(1);
+        let err = Authority::new(&keys, &th).verify(msg, &sigs).unwrap_err();
+        assert!(matches!(
+            err,
+            Rejection::SignerCapacity(ThresholdBitmaskError::CapacityExceeded { count: 129 })
+        ));
+        assert_eq!(err.disposition(), Disposition::Terminal);
+    }
+
+    #[test]
+    fn weighted_sum_beyond_u128_is_judged_exactly() {
+        // Regression: once a partial sum's common denominator exceeded u128
+        // the verdict was a terminal `ThresholdEvaluation` rejection; keripy
+        // sums unbounded `Fraction`s. With M = u64::MAX the pairwise-coprime
+        // denominators M, M-1, M-2 overflow u128 only at the third term, and
+        // 1/M + 1/(M-1) + (M-3)/(M-2) exceeds one only with that term.
+        let msg = b"event bytes";
+        let (keys, sigs) = keyed(msg, 3);
+        let weights = [
+            (1, u64::MAX),
+            (1, u64::MAX - 1),
+            (u64::MAX - 3, u64::MAX - 2),
+        ]
+        .map(|(num, den)| Weight::new(num, den).unwrap());
+        let th = SigningThreshold::Weighted(
+            WeightedThreshold::from_nested(vec![weights.to_vec()]).unwrap(),
+        );
+        assert_eq!(
+            Authority::new(&keys, &th)
+                .verify(msg, &sigs)
+                .unwrap()
+                .sigs()
+                .len(),
+            3
+        );
+        assert!(matches!(
+            Authority::new(&keys, &th).verify(msg, &sigs[..2]),
+            Err(Rejection::MissingSignatures { verified: 2 })
+        ));
+        assert!(matches!(
+            Authority::new(&keys, &th).verify(msg, &sigs[2..]),
+            Err(Rejection::MissingSignatures { verified: 1 })
+        ));
+    }
+
+    #[test]
+    fn opening_rejects_a_digest_list_beyond_bitmask_capacity() {
+        let msg = b"rotation bytes";
+        let (keys, sigs) = keyed(msg, 1);
+        let committed =
+            Digest::from_matter(digest(DigestCode::Blake3_256, &keys[0].to_qb64b()).unwrap());
+        let next_digests = vec![committed; 129];
+        let th = SigningThreshold::Simple(1);
+        let commitment = Commitment::new(&next_digests, &th);
+        let revealed = Authority::new(&keys, &th);
+        assert!(matches!(
+            commitment.verify_opening(&revealed, msg, &sigs),
+            Err(Rejection::SignerCapacity(
+                ThresholdBitmaskError::CapacityExceeded { count: 129 }
+            ))
+        ));
+        assert!(
+            Commitment::new(&next_digests[..128], &th)
+                .verify_opening(&revealed, msg, &sigs)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn receipts_reject_a_witness_set_beyond_bitmask_capacity() {
+        let msg = b"event bytes";
+        let (keys, sigs) = keyed(msg, 129);
+        let witnesses: Vec<BasicPrefix<'static>> = keys
+            .iter()
+            .map(|key| BasicPrefix::from_matter(key.as_matter().clone()))
+            .collect();
+        assert!(matches!(
+            Witnessing::new(&witnesses, Toad::from_wire(1)).receipted_by(msg, &sigs),
+            Err(Rejection::SignerCapacity(
+                ThresholdBitmaskError::CapacityExceeded { count: 129 }
+            ))
+        ));
+        assert!(
+            Witnessing::new(&witnesses[..128], Toad::from_wire(128))
+                .receipted_by(msg, &sigs[..128])
+                .is_ok()
+        );
+        assert!(matches!(
+            Witnessing::new(&witnesses[..128], Toad::from_wire(128))
+                .receipted_by(msg, &sigs[1..128]),
+            Err(Rejection::InsufficientWitnessReceipts {
+                valid: 127,
+                required: 128
+            })
         ));
     }
 

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use cesr::core::matter::code::DigestCode;
 use cesr::core::primitives::Number;
 use keri_events::primitive::Said;
-use keri_events::{Identifier, InteractionEvent, Seal};
+use keri_events::{Identifier, InteractionEvent, ProtocolGenusVersion, Seal};
 
 use super::sealed::Sealed;
 use super::{EventBuilderState, dummy_saider};
@@ -38,6 +38,7 @@ pub struct Ready {
     sn: u128,
     anchors: Vec<Seal<'static>>,
     said_code: DigestCode,
+    protocol: ProtocolGenusVersion,
 }
 
 impl Sealed for Ready {}
@@ -99,6 +100,7 @@ impl InteractionBuilder<NeedsPriorSaid> {
                 sn: 1,
                 anchors: Vec::new(),
                 said_code: DigestCode::Blake3_256,
+                protocol: ProtocolGenusVersion::Keri10,
             },
         }
     }
@@ -124,6 +126,13 @@ impl InteractionBuilder<Ready> {
         self
     }
 
+    /// Serialize under `protocol` (default: KERI 1.0). KERI 2.00 renders
+    /// the 19-byte `v` field the SAID then commits to.
+    pub const fn protocol(mut self, protocol: ProtocolGenusVersion) -> Self {
+        self.state.protocol = protocol;
+        self
+    }
+
     /// Build the interaction event, applying smart defaults and validating fields.
     ///
     /// # Errors
@@ -136,19 +145,21 @@ impl InteractionBuilder<Ready> {
             sn,
             anchors,
             said_code,
+            protocol,
         } = self.state;
 
         if sn == 0 {
             return Err(BuilderError::SnBelowMinimum("interaction").into());
         }
 
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             prefix,
             Number::new(sn),
             Said::from_matter(dummy_saider(said_code)?),
             prior_event_said,
             anchors,
-        );
+        )
+        .with_protocol(protocol);
 
         event.serialize()
     }

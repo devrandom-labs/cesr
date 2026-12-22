@@ -28,17 +28,19 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cesr::core::matter::code::{CesrCode, DigestCode};
+use cesr::core::version::CesrVersion;
 use keri_events::Identifier;
 use keri_events::KeriEvent;
+use keri_events::ProtocolGenusVersion;
 use keri_events::acdc::{Acdc, SadBlock};
 use keri_events::primitive::Said;
 use keri_events::tel::TelEvent;
 
 use crate::codec::scanner::Scanner;
 use crate::codec::{Encode, JsonWriter};
-use crate::exn::{Exn, ExnAttributes, ExnEmbeds};
+use crate::exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
 use crate::traits::{Deserialize, JsonLimits};
-use crate::{CodecError, DeserializeError};
+use crate::{CodecError, DeserializeError, VersionGrammarError};
 
 /// The six IPEX routes — the handler paths keripy's `vc/protocoling.py`
 /// factories target.
@@ -354,6 +356,9 @@ impl<'a> IpexMessage<'a> {
     /// underlying strict parse, SAID verification, or typed embed lift
     /// otherwise.
     pub fn parse(exn: &'a Exn<'a>, limits: JsonLimits) -> Result<Self, CodecError> {
+        if exn.protocol() != ProtocolGenusVersion::Keri10 {
+            return Err(VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2).into());
+        }
         let route = IpexRoute::from_route(exn.route())
             .ok_or_else(|| DeserializeError::UnknownRoute(exn.route().to_owned()))?;
         let prior = exn.prior().cloned();
@@ -481,10 +486,10 @@ fn typed_embeds<'a>(
                 typed.anc = Some(block.clone());
             }
             _ => {
-                return Err(DeserializeError::UnknownEmbed(
-                    route.route().to_owned(),
-                    label.to_string(),
-                )
+                return Err(DeserializeError::UnknownEmbed {
+                    route: route.route().to_owned(),
+                    embed: label.to_string(),
+                }
                 .into());
             }
         }
@@ -518,7 +523,7 @@ fn apply_payload<'a>(
         .ok_or_else(|| sc.err("canonical attribute map"))?;
     let filter_payload =
         core::str::from_utf8(filter_bytes).map_err(|_| sc.err("canonical attribute map"))?;
-    let filter = SadBlock::new_unchecked(Cow::Borrowed(filter_payload));
+    let filter = SadBlock::verbatim(Cow::Borrowed(filter_payload));
     sc.expect(",\"i\":")?;
     let recipient = Field::new("i", sc.string()?.value).decode::<Identifier>()?;
     sc.expect("}")?;
@@ -808,10 +813,10 @@ fn embeds_map(
                 KeriEvent::deserialize(block.payload().as_bytes(), limits)?;
             }
             _ => {
-                return Err(DeserializeError::UnknownEmbed(
-                    IpexRoute::Grant.route().to_owned(),
-                    label.to_owned(),
-                )
+                return Err(DeserializeError::UnknownEmbed {
+                    route: IpexRoute::Grant.route().to_owned(),
+                    embed: label.to_owned(),
+                }
                 .into());
             }
         }
@@ -899,8 +904,8 @@ fn build_envelope(
         prior.cloned().map(Said::into_static),
         Cow::Owned(dt.to_owned()),
         Cow::Owned(route.route().to_owned()),
-        SadBlock::new_unchecked(Cow::Owned("{}".to_owned())),
-        ExnAttributes::Block(SadBlock::new_unchecked(Cow::Owned(payload.to_owned()))),
-        embeds,
+        SadBlock::verbatim(Cow::Owned("{}".to_owned())),
+        ExnAttributes::Block(SadBlock::verbatim(Cow::Owned(payload.to_owned()))),
+        ExnRevision::Keri10 { embeds },
     ))
 }

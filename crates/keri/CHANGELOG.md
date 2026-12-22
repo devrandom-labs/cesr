@@ -7,6 +7,196 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BlindableRegistryState`: the pure, monotonic fold over an ACDC v2
+  blindable registry. `incept` seeds it from a `rip`; `ingest` returns the
+  next state for a `bup` / `upd` at exactly the next sequence number whose
+  prior names the head and whose issuer KEL anchor seals
+  `{i: registry, s: sn, d: SAID}`. `RegistryHeadState` records `Incepted`,
+  `Blinded { blid }` (nothing disclosed) or `Disclosed`. Under `wire`,
+  `reveal` checks a `BlidAttributeBlock` against the head BLID.
+  `BlindableRegistryRejection` with `disposition()`, classified as the
+  key-event and V1 registry folds classify: a missing anchor awaits
+  `KelAnchor`; a `Gap` awaits `PriorEvents { expected_sn }` and is accepted
+  once the updates before it have arrived; an event at an occupied
+  sequence number — a re-inception, or a `Stale` update at or below the
+  head — is contested; every other rejection (wrong prior, wrong registry,
+  foreign or unsealing anchor, BLID mismatch) is terminal. Sequence
+  numbers are compared by value, in the chain check and in the anchor
+  seal, and the state stores them in their smallest code.
+
+- `KeyStateSnapshot::to_bytes` / `from_bytes`: a versioned (format 1) byte
+  form. It is a qb64 stream of CESR primitives (prefix, keys, digests,
+  witnesses, SAIDs), with every count, tag and integer a CESR `Number`, so
+  each field frames itself. `from_bytes` validates at the boundary, and
+  accepts only states the validating fold can reach:
+  - primitive code families, tags, and counts against the remaining input
+    (no allocation driven by an untrusted count);
+  - every number in the smallest `NumberCode` that holds it
+    (`NonMinimalNumber`), so a state has one byte form;
+  - the key, next-digest and witness lists against the signer capacity of
+    128 (`Capacity`), before any threshold is examined — a weighted
+    clause's exact sum is quadratic in its length;
+  - both thresholds against their key lists;
+  - a transferable state against a prefix that can rotate
+    (`NonTransferablePrefix`);
+  - the witness set: distinct, non-transferable members (`WitnessSet`), and
+    the witness threshold against it (`Toad::exact`);
+  - transferability against the next-key commitment;
+  - the last establishment sn against the latest sn;
+  - the latest message type against the rest of the state
+    (`Inconsistent(SnapshotConsistencyError)`): a delegator only on a
+    self-addressing prefix, `icp`/`rot` only without a delegator and
+    `dip`/`drt` only with one, an inception exactly at sn 0, an
+    establishment event that is its own last establishment (sn and SAID),
+    and an interaction that is not, on a state that is neither
+    establishment-only nor non-transferable.
+
+  Each violation is a `SnapshotDecodeError` variant naming its
+  `SnapshotField` where one applies. The trusted fold
+  (`KeyStateSnapshot::genesis` / `advance`) stores sequence numbers in
+  their smallest code, so a snapshot it produces from a valid KEL always
+  reloads.
+
+- KRAM timeliness and signature judgment, pure and clock-free:
+  `KramRequest { sender, body, datetime, signatures, transaction }::judge(
+  &KramPolicy, now, sender_state, cached) -> KramAcceptance`. It follows
+  keripy `core/kraming.py` (`Kramer.kramit`): `now - drift - lag <= dt <=
+  now + drift`, with the short lag for a single-key sender and the long lag
+  for a multi-key one (`KramAuth`). An exchange request must also fall in
+  `started ..= started + exchange_lag` (`KramTransaction::Exchange`). A
+  request must be strictly newer than the host's cached datetime, and its
+  signatures must satisfy the sender's current threshold. `KramPolicy` is
+  `TryFrom<KramWindows>` (named `Duration` fields `drift`, `short_lag`,
+  `long_lag`, `exchange_lag`) and enforces `0 < short_lag <= long_lag <=
+  exchange_lag` (`KramPolicyError`). Every rejection is a `KramError`
+  variant with a `disposition()`: only a timely, signed request waits —
+  for the sender's key state (`MissingSenderState`) or for the rest of a
+  multi-key sender's signatures. A request with no signatures is terminal.
+  A request whose sender state is not supplied is first held to the widest
+  window (`now - drift - long_lag ..= now + drift`, and its exchange), so
+  one that no key state could make timely is `TooOld` / `TooNew` /
+  `OutsideExchange` and never awaits key state; keripy cues a key-state
+  fetch before it checks the window. Seal-reference auth, multi-delivery
+  signature accumulation, denial lists and cache pruning stay with the host.
+- `UtcTimestamp::parse`: strict RFC 3339 `date-time` (upper-case `T`/`Z`,
+  1–9 fraction digits, `Z` or `±HH:MM`, no leap second) to a UTC
+  nanosecond instant, with typed `TimestampError { Grammar { at },
+  FieldRange }`. Discovery replay ordering now uses it.
+- `EvidenceKind::KramSenderState`.
+
+- `wire`: `Signed::from(&keri_codec::ParsedCesrFrame)` borrows an owned
+  frame's event, signed body, controller signatures and witness receipts for
+  the fold.
+
+### Changed
+
+- [**breaking**] The fold validates and applies a KERI 2.00 rotation's
+  configuration traits (`c`); before, `rot`/`drt` traits were parsed and
+  then dropped.
+  - A rotation declaring `EO`, `DND` or `DID` is rejected as
+    `StructuralError::InceptionOnlyTraitInRotation { declared }` (terminal).
+    The KERI specification's configuration-traits table marks those three
+    "Inception Only".
+  - `RB`, `NRB` and `NB` join the config in force, and a declared trait
+    displaces the registrar-backer trait it conflicts with (specification:
+    the one declared last is enforced).
+  - `KeyState::config()` now returns `&[ConfigTrait]` borrowed from the
+    state, not `&'e [ConfigTrait]`: the state lends the inception's slice
+    until a rotation changes what is in force, and owns the config after.
+  - `KeyStateSnapshot::advance` applies the same amendment, and never takes
+    an inception-only trait from a stored rotation.
+  - **Divergence from keripy** (pin `de59bc7d`, unchanged at `9161a705`):
+    `Kever.config` runs at inception only, so keripy accepts a rotation
+    declaring `EO` and the interactions after it. This fold rejects that
+    rotation. `scripts/keripy_keri20_gen.py` records keripy's outcome and
+    `rotation_traits.rs` pins both sides.
+- [**breaking**] A next-key commitment of more than 128 digests is rejected
+  by the event that makes it — `Rejection::SignerCapacity` at `icp`/`dip`
+  and at `rot`/`drt` — instead of being stored and failing only when a
+  later rotation tried to open it. Every accepted `KeyState` now holds at
+  most 128 keys, next digests and witnesses, which is what
+  `KeyStateSnapshot::from_bytes` requires of a stored one.
+- [**breaking**] `DiscoveryError::InvalidTimestamp` carries its
+  `TimestampError` source. `EvidenceKind` gained `KramSenderState`.
+- `DiscoveryReply::judge` compares the signer's historical sequence number
+  with the supplied state by value, so a coordinate carried in a wider
+  `NumberCode` than its value needs names the same establishment event
+  instead of failing as `SignerStateMismatch`.
+- [**breaking**] `EvidenceError::IncompatibleEventKind` carries
+  `state: DelegationKind` (`Direct` | `Delegated`, newly exported) instead of
+  `delegated: bool`.
+- [**breaking**] Threshold judgment in the fold no longer allocates.
+  Controller signatures (`Authority::verify`), prior-next exposure
+  (`Commitment::verify_opening`), witness receipts
+  (`Witnessing::receipted_by`), and TOAD accounting
+  (`Witnessing::accounted_by`) now collect distinct positions in a
+  `keri_events::ThresholdBitmask` instead of a sorted, deduplicated `Vec`,
+  and match the closed `keri_events::ThresholdVerdict`.
+- [**breaking**] New `Rejection::SignerCapacity(ThresholdBitmaskError)`
+  (terminal): a key list, committed next-digest list, or witness set longer
+  than 128 positions is rejected. keripy has no such bound. The divergence
+  is recorded in `docs/keripy-parity/ledger.md`, and no keripy corpus row
+  comes close to the bound.
+- Weighted thresholds are judged exactly at any magnitude; a signer set
+  whose exact weight sum reaches one is accepted rather than rejected for
+  exceeding 128-bit arithmetic.
+- [**breaking**] New `ReceiptError::WitnessCapacity(ThresholdBitmaskError)`
+  (terminal) for `accounted_by` over a witness set longer than 128.
+- [**breaking**] Salty custody no longer runs Argon2id per signature
+  (#273, audit A15.4: one 64 MiB stretch per key per `sign` call).
+  `SaltyStretcher` is the one-time stretch policy (salt, tier, path
+  convention); `SaltyStretcher::stretch` runs Argon2id once and yields a
+  `StretchedKey` (zeroed on drop, redacted `Debug`). `SaltyCustodian` holds
+  the stretched current and next sets: `sign` never stretches, `rotate`
+  promotes the held next set and stretches only the fresh one, and a failed
+  `rotate` leaves custody unchanged. Derivation stays keripy's per-path
+  `Salter.stretch`, so verkeys, digests and signatures are byte-identical.
+  - `SaltyCustodian::new` takes a `SaltyStretcher`;
+    `derivation_path` moved to `SaltyStretcher` (reach it via
+    `SaltyCustodian::stretcher`).
+  - `SaltyCustodian::resume` is the unlock step: it stretches the persisted
+    current and next sets and returns `Result<Self, CustodyError>`.
+  - `KeySpec::transferable: bool` is now `transferability: Transferability`.
+  - `SaltyParams` replaces `ridx`/`kidx`/`count`/`ncount`/`transferable`/
+    `incepted` with `phase: CustodyPhase` (`Fresh` |
+    `Incepted { coordinates: KeyCoordinates }`).
+  - New `CustodyError::IndexWidth(TryFromIntError)` for key positions that
+    do not fit their index width.
+- [**breaking**] Salty custody is algorithm-agile. Before, it hard-coded
+  Ed25519 keys and Blake3-256 commitments.
+  - `KeySpec` is split into `InceptionKeySpec { count, ncount,
+    transferability, suite }` and `RotationKeySpec { count, ncount, suite }`
+    (a rotation cannot change transferability). Both take a `KeySuite
+    { algorithm, next_digest }` through `with_suite`; the default suite,
+    `KeySuite::KERIPY`, is Ed25519 with Blake3-256.
+  - Each set is stretched to its algorithm's seed length, so ECDSA
+    (secp256k1, secp256r1) and post-quantum (ML-DSA-65/87,
+    SLH-DSA-SHAKE-128s/192s/256s) keys incept, sign and rotate. Next-key
+    commitments use the suite's digest code (for example Blake3-512).
+    A rotation's suite sets the algorithm of the new next set, so an
+    identifier can move from Ed25519 to ML-DSA over two rotations.
+  - `KeyCoordinates` records `algorithm` and `next_algorithm`.
+    `SaltyStretcher::stretch` takes the algorithm. `StretchedKey` wraps
+    `cesr::crypto::SigningKeyMaterial` and exposes `algorithm()`.
+  - `CustodyError::Salt` is replaced by `CustodyError::Stretch(SaltKeyError)`.
+  - `SaltyStretcher::with_pidx` selects the account index (path stem).
+- [**breaking**] `SaltyCustodian::resume` checks persisted coordinates the
+  same way `incept` checks a spec: `count == 0` fails with
+  `EmptyCurrentKeys`, and a non-transferable record with `ncount != 0` fails
+  with `NonTransferableNextKeys`.
+
+### Changed (breaking)
+
+- Discovery judges enforce `sender == signer` for KERI 2.00 routed
+  messages. `DiscoveryReply` gains `sender: Option<&Identifier>` (the
+  SAID-bound `i`; `None` for KERI 1.0). When it is present and the attached
+  signer is a different AID, `DiscoveryJudge::reply`/`query` return the new
+  terminal `DiscoveryError::SenderMismatch`. `KeyState::verify_exn` already
+  rejects an exn whose `i` is not the verifying key state, now in both
+  protocol versions.
+
 ## [0.1.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.0.15...keri-rs-v0.1.0) - 2026-10-02
 
 ### Added

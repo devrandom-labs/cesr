@@ -45,6 +45,10 @@ name = "stream_groups"
 path = "src/bin/stream_groups.rs"
 
 [[bin]]
+name = "stream_scan"
+path = "src/bin/stream_scan.rs"
+
+[[bin]]
 name = "stream_groups_v2"
 path = "src/bin/stream_groups_v2.rs"
 

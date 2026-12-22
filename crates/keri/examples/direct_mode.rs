@@ -35,8 +35,9 @@ use cesr_stream::FrameLimits;
 use cesr_stream::group::ControllerIdxSigs;
 use keri::{
     AnchoredDelegation, Authority, Custodian, CustodyError, DelegationError, DelegationEvidence,
-    Disposition, EvidenceKind, KeyCommitment, KeySpec, KeyState, KeyStateSnapshot, PathConvention,
-    Rejection, SaltyCustodian, SaltyParams, SameSnVerdict, Signed,
+    Disposition, EvidenceKind, InceptionKeySpec, KeyCommitment, KeyState, KeyStateSnapshot,
+    PathConvention, Rejection, RotationKeySpec, SaltyCustodian, SaltyParams, SaltyStretcher,
+    SameSnVerdict, Signed, Transferability,
 };
 use keri_codec::{
     DelegatedInceptionBuilder, DelegatedRotationBuilder, EventMessage, InceptionBuilder,
@@ -68,29 +69,24 @@ const fn wire_limits() -> MessageLimits {
 
 /// Every identifier here is single-signature, transferable, with one
 /// pre-rotated next key.
-const ONE_OF_ONE: KeySpec = KeySpec {
-    count: 1,
-    ncount: 1,
-    transferable: true,
-};
+const ONE_OF_ONE: InceptionKeySpec = InceptionKeySpec::new(1, 1, Transferability::Transferable);
+
+/// Rotate onto the committed key and pre-rotate one fresh next key.
+const ROTATE_ONE: RotationKeySpec = RotationKeySpec::new(1, 1);
 
 /// The abandonment transition: rotate onto the committed key and commit to NOTHING —
 /// an empty next-key set abandons the identifier.
-const ABANDON: KeySpec = KeySpec {
-    count: 1,
-    ncount: 0,
-    transferable: true,
-};
+const ABANDON: RotationKeySpec = RotationKeySpec::new(1, 0);
 
 /// A fresh deterministic custodian for one party: fixed salt, the cheapest
 /// argon2 tier, keripy path convention. Never `Salt::generate()` — the
 /// example stays deterministic and free of OS RNG (wasm has none by default).
 fn custodian(salt: &[u8; 16]) -> Result<SaltyCustodian, Box<dyn Error>> {
-    Ok(SaltyCustodian::new(
+    Ok(SaltyCustodian::new(SaltyStretcher::new(
         Salt::from_raw(salt)?,
         Tier::Low,
         PathConvention::Keripy,
-    ))
+    )))
 }
 
 /// Sign `event` with `custodian` and frame it as one V1 wire message
@@ -235,7 +231,7 @@ impl World {
     fn rotate_alice(&mut self) -> Result<RotationFacts, Box<dyn Error>> {
         println!("== 3. Alice rotates (pre-rotation) ==");
         let params_before_rotate = self.alice.params();
-        let rot_commitment = self.alice.rotate(ONE_OF_ONE)?;
+        let rot_commitment = self.alice.rotate(ROTATE_ONE)?;
         let alice_rot = RotationBuilder::new()
             .prefix(self.alice_id.clone())
             .prior_event_said(self.alice_icp_said.clone())
@@ -249,7 +245,7 @@ impl World {
 
         let probe = b"message signed under Alice's keys";
         let fresh_sigs = self.alice.sign(probe, None)?;
-        let stale = SaltyCustodian::resume(Salt::from_raw(SALT_ALICE)?, params_before_rotate);
+        let stale = SaltyCustodian::resume(Salt::from_raw(SALT_ALICE)?, params_before_rotate)?;
         let stale_sigs = stale.sign(probe, None)?;
         {
             let view = self.alice_at_bob.view();
@@ -440,7 +436,7 @@ impl World {
     ) -> Result<(), Box<dyn Error>> {
         // (b) pre-abandonment keys do not satisfy the current authority.
         let stale_device =
-            SaltyCustodian::resume(Salt::from_raw(SALT_AGENT)?, params_before_abandon);
+            SaltyCustodian::resume(Salt::from_raw(SALT_AGENT)?, params_before_abandon)?;
         let stale_order = b"order:43";
         let stale_device_sigs = stale_device.sign(stale_order, None)?;
         {
@@ -480,7 +476,7 @@ impl World {
         // (d) custody agrees: the abandoned custodian cannot rotate again.
         let custody_err = self
             .agent
-            .rotate(ONE_OF_ONE)
+            .rotate(ROTATE_ONE)
             .err()
             .ok_or("an abandoned custodian must refuse rotation")?;
         assert!(

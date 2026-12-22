@@ -22,20 +22,21 @@
     reason = "alloc prelude items; subset used per cfg/feature combination"
 )]
 use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec, vec::Vec};
-use core::ops::Range;
 use core::str;
 
 use crate::codec::scanner::{Scanner, Spanned};
 use crate::codec::threshold::{CountField, ParsedCount, ParsedTholder, ThresholdField};
 use crate::codec::{Decode as _, Encode as _, JsonWriter};
 use crate::error::{CodecError, DeserializeError, InternalError, VersionGrammarError};
-use crate::serialize::{EventLayout, EventRef};
+use crate::serialize::{EventLayout, EventRef, HeadSlots, VersionSlot};
 use crate::traits::JsonLimits;
 use cesr::core::primitives::Ordinal;
-use cesr::core::version::{Protocol, SerializationKind, VERSION_STRING_LEN, VersionString};
+use cesr::core::version::{
+    CesrVersion, Protocol, SerializationKind, VersionField, VersionString, VersionStringV2,
+};
 use keri_events::{
     DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent, InteractionEvent,
-    MessageType, RotationEvent,
+    MessageType, ProtocolGenusVersion, RotationEvent, RotationRevision,
 };
 
 /// A seal object: one of the seven fixed codex shapes, or a verbatim
@@ -105,6 +106,8 @@ pub(crate) enum ParsedSeal<'a> {
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) struct ParsedIcp<'a> {
+    /// The protocol version the `v` field declares.
+    pub(crate) protocol: ProtocolGenusVersion,
     /// The `d` field: SAID digest, value and byte span.
     pub(crate) said: Spanned<'a>,
     /// The `i` field: identifier prefix, value and byte span.
@@ -149,6 +152,9 @@ pub(crate) struct ParsedDip<'a> {
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) struct ParsedRot<'a> {
+    /// The protocol version the `v` field declares, with its
+    /// version-specific fields.
+    pub(crate) revision: ParsedRotRevision<'a>,
     /// The `d` field: SAID digest, value and byte span.
     pub(crate) said: Spanned<'a>,
     /// The `i` field: identifier prefix, qb64.
@@ -182,6 +188,8 @@ pub(crate) struct ParsedRot<'a> {
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) struct ParsedIxn<'a> {
+    /// The protocol version the `v` field declares.
+    pub(crate) protocol: ProtocolGenusVersion,
     /// The `d` field: SAID digest, value and byte span.
     pub(crate) said: Spanned<'a>,
     /// The `i` field: identifier prefix, qb64.
@@ -192,6 +200,106 @@ pub(crate) struct ParsedIxn<'a> {
     pub(crate) prior: &'a str,
     /// The `a` field: anchored seals.
     pub(crate) anchors: Vec<ParsedSeal<'a>>,
+}
+
+/// The version-specific part of a parsed rotation: KERI 2.00 inserts the
+/// configuration traits (`c`) between `ba` and `a`.
+#[derive(Debug)]
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
+)]
+pub(crate) enum ParsedRotRevision<'a> {
+    /// KERI 1.0: no `c` field.
+    Keri10,
+    /// KERI 2.00: the `c` field's configuration traits.
+    Keri20 {
+        /// The `c` field.
+        config: Vec<&'a str>,
+    },
+}
+
+/// The validated fixed head of an event body: the scanner positioned after
+/// the `t` value, that value, and the protocol version `v` declares.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
+)]
+pub(crate) struct EventHead<'a> {
+    /// Scanner positioned after the `t` value.
+    pub(crate) scanner: Scanner<'a>,
+    /// The `t` field.
+    pub(crate) message_type: Spanned<'a>,
+    /// The protocol version `v` declares.
+    pub(crate) protocol: ProtocolGenusVersion,
+}
+
+/// The KERI version-string grammar of a [`ProtocolGenusVersion`]: the
+/// zero-size `v` field the writer emits and the read-path rule that maps a
+/// parsed `v` back to a protocol version. An extension trait because both
+/// the version type (keri-events) and the version string (cesr) are foreign
+/// to this crate.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
+)]
+pub(crate) trait KeriVersionField: Sized {
+    /// The zero-size JSON `v` field this protocol version serializes with.
+    fn version_field(self) -> Result<VersionField, VersionGrammarError>;
+
+    /// The protocol version a parsed JSON `v` field declares.
+    fn of_field(field: &VersionField) -> Result<Self, VersionGrammarError>;
+}
+
+impl KeriVersionField for ProtocolGenusVersion {
+    fn version_field(self) -> Result<VersionField, VersionGrammarError> {
+        match self {
+            Self::Keri10 => Ok(VersionField::V1(VersionString::keri_json_v1())),
+            Self::Keri20 => VersionStringV2::new(Protocol::Keri, 0, 0, SerializationKind::Json, 0)
+                .map(VersionField::V2)
+                .map_err(VersionGrammarError::from),
+        }
+    }
+
+    fn of_field(field: &VersionField) -> Result<Self, VersionGrammarError> {
+        if field.proto() != Protocol::Keri {
+            return Err(VersionGrammarError::InvalidVersionString(format!(
+                "expected KERI protocol, got {}",
+                field.proto().as_str()
+            )));
+        }
+        let protocol = match field {
+            VersionField::V1(vs) if vs.major() == 1 && vs.minor() == 0 => Self::Keri10,
+            VersionField::V1(vs) => {
+                return Err(VersionGrammarError::UnsupportedProtocolVersion {
+                    protocol: vs.proto(),
+                    major: vs.major(),
+                    minor: u16::from(vs.minor()),
+                });
+            }
+            VersionField::V2(vs) if vs.proto_minor() != 0 => {
+                return Err(VersionGrammarError::UnsupportedProtocolVersion {
+                    protocol: vs.proto(),
+                    major: vs.proto_major(),
+                    minor: vs.proto_minor(),
+                });
+            }
+            VersionField::V2(vs) if vs.genus_minor() != 0 => {
+                return Err(VersionGrammarError::UnsupportedGenusVersion {
+                    major: vs.genus_major(),
+                    minor: vs.genus_minor(),
+                });
+            }
+            VersionField::V2(_) => Self::Keri20,
+        };
+        if field.kind() != SerializationKind::Json {
+            return Err(VersionGrammarError::InvalidVersionString(format!(
+                "expected JSON, got {}",
+                field.kind().as_str()
+            )));
+        }
+        Ok(protocol)
+    }
 }
 
 /// Any parsed event, dispatched on the wire message type.
@@ -214,45 +322,40 @@ pub(crate) enum ParsedEvent<'a> {
 }
 
 impl<'a> ParsedEvent<'a> {
-    /// Parse and validate the fixed head `{"v":"<17-byte version string>","t":`
-    /// and return the scanner positioned after the message type value, plus the message type.
+    /// Parse and validate the fixed head `{"v":"<version string>","t":` of
+    /// a KERI 1.0 body (`rct`, TEL, routed). A KERI 2.00 head is the typed
+    /// [`VersionGrammarError::UnsupportedCesrVersion`]: those grammars have
+    /// no V2 field domain here.
     pub(crate) fn head(
         raw: &'a [u8],
         limits: JsonLimits,
     ) -> Result<(Scanner<'a>, Spanned<'a>), CodecError> {
+        let head = Self::versioned_head(raw, limits)?;
+        match head.protocol {
+            ProtocolGenusVersion::Keri10 => Ok((head.scanner, head.message_type)),
+            ProtocolGenusVersion::Keri20 => {
+                Err(VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2).into())
+            }
+        }
+    }
+
+    /// Parse and validate the fixed head `{"v":"<version string>","t":` in
+    /// either the KERI 1.0 (17-byte) or KERI 2.00 (19-byte) frame: KERI
+    /// protocol, the one supported minor of each, JSON, and a declared size
+    /// equal to the input length.
+    pub(crate) fn versioned_head(
+        raw: &'a [u8],
+        limits: JsonLimits,
+    ) -> Result<EventHead<'a>, CodecError> {
         let mut sc = Scanner::with_budget(raw, limits.into());
         sc.expect("{\"v\":\"")?;
         let vs_start = sc.pos;
-        let vs_end = vs_start
-            .checked_add(VERSION_STRING_LEN)
-            .ok_or(InternalError::EventLayout("version span overflow"))?;
-        let vs_bytes = raw
-            .get(vs_start..vs_end)
-            .ok_or_else(|| sc.err("17-byte version string"))?;
-        let (vs, _) = VersionString::parse(vs_bytes).map_err(VersionGrammarError::from)?;
-        if vs.proto() != Protocol::Keri {
-            return Err(VersionGrammarError::InvalidVersionString(format!(
-                "expected KERI protocol, got {}",
-                vs.proto().as_str()
-            ))
-            .into());
-        }
-        if vs.major() != 1 || vs.minor() != 0 {
-            return Err(VersionGrammarError::UnsupportedProtocolVersion {
-                protocol: vs.proto(),
-                major: vs.major(),
-                minor: vs.minor(),
-            }
-            .into());
-        }
-        if vs.kind() != SerializationKind::Json {
-            return Err(VersionGrammarError::InvalidVersionString(format!(
-                "expected JSON, got {}",
-                vs.kind().as_str()
-            ))
-            .into());
-        }
-        let expected_size = usize::try_from(vs.size())
+        let tail = raw
+            .get(vs_start..)
+            .ok_or_else(|| sc.err("version string"))?;
+        let (field, _) = VersionField::parse(tail).map_err(VersionGrammarError::from)?;
+        let protocol = ProtocolGenusVersion::of_field(&field)?;
+        let expected_size = usize::try_from(field.size())
             .map_err(|e| VersionGrammarError::InvalidVersionString(e.to_string()))?;
         if expected_size != raw.len() {
             return Err(VersionGrammarError::InvalidVersionString(format!(
@@ -262,15 +365,21 @@ impl<'a> ParsedEvent<'a> {
             ))
             .into());
         }
-        sc.pos = vs_end;
+        sc.pos = vs_start
+            .checked_add(field.wire_len())
+            .ok_or(InternalError::EventLayout("version span overflow"))?;
         sc.expect("\",\"t\":")?;
         let message_type = sc.string()?;
-        Ok((sc, message_type))
+        Ok(EventHead {
+            scanner: sc,
+            message_type,
+            protocol,
+        })
     }
 }
 
 impl<'a> ParsedIcp<'a> {
-    fn fields(sc: &mut Scanner<'a>) -> Result<Self, CodecError> {
+    fn fields(sc: &mut Scanner<'a>, protocol: ProtocolGenusVersion) -> Result<Self, CodecError> {
         sc.expect(",\"d\":")?;
         let said = sc.string()?;
         sc.expect(",\"i\":")?;
@@ -294,6 +403,7 @@ impl<'a> ParsedIcp<'a> {
         sc.expect(",\"a\":")?;
         let anchors = sc.delimited_list(ParsedSeal::decode)?;
         Ok(ParsedIcp {
+            protocol,
             said,
             prefix,
             sn,
@@ -310,8 +420,9 @@ impl<'a> ParsedIcp<'a> {
 }
 
 impl<'a> ParsedIcp<'a> {
-    fn body(mut sc: Scanner<'a>) -> Result<Self, CodecError> {
-        let fields = Self::fields(&mut sc)?;
+    fn body(head: EventHead<'a>) -> Result<Self, CodecError> {
+        let mut sc = head.scanner;
+        let fields = Self::fields(&mut sc, head.protocol)?;
         sc.expect("}")?;
         sc.finish()?;
         Ok(fields)
@@ -319,8 +430,9 @@ impl<'a> ParsedIcp<'a> {
 }
 
 impl<'a> ParsedDip<'a> {
-    fn body(mut sc: Scanner<'a>) -> Result<Self, CodecError> {
-        let icp = ParsedIcp::fields(&mut sc)?;
+    fn body(head: EventHead<'a>) -> Result<Self, CodecError> {
+        let mut sc = head.scanner;
+        let icp = ParsedIcp::fields(&mut sc, head.protocol)?;
         sc.expect(",\"di\":")?;
         let delegator = sc.string()?.value;
         sc.expect("}")?;
@@ -330,7 +442,8 @@ impl<'a> ParsedDip<'a> {
 }
 
 impl<'a> ParsedRot<'a> {
-    fn body(mut sc: Scanner<'a>) -> Result<Self, CodecError> {
+    fn body(head: EventHead<'a>) -> Result<Self, CodecError> {
+        let mut sc = head.scanner;
         sc.expect(",\"d\":")?;
         let said = sc.string()?;
         sc.expect(",\"i\":")?;
@@ -353,11 +466,21 @@ impl<'a> ParsedRot<'a> {
         let witness_removals = sc.string_array()?;
         sc.expect(",\"ba\":")?;
         let witness_additions = sc.string_array()?;
+        let revision = match head.protocol {
+            ProtocolGenusVersion::Keri10 => ParsedRotRevision::Keri10,
+            ProtocolGenusVersion::Keri20 => {
+                sc.expect(",\"c\":")?;
+                ParsedRotRevision::Keri20 {
+                    config: sc.string_array()?,
+                }
+            }
+        };
         sc.expect(",\"a\":")?;
         let anchors = sc.delimited_list(ParsedSeal::decode)?;
         sc.expect("}")?;
         sc.finish()?;
         Ok(ParsedRot {
+            revision,
             said,
             prefix,
             sn,
@@ -375,7 +498,8 @@ impl<'a> ParsedRot<'a> {
 }
 
 impl<'a> ParsedIxn<'a> {
-    fn body(mut sc: Scanner<'a>) -> Result<Self, CodecError> {
+    fn body(head: EventHead<'a>) -> Result<Self, CodecError> {
+        let mut sc = head.scanner;
         sc.expect(",\"d\":")?;
         let said = sc.string()?;
         sc.expect(",\"i\":")?;
@@ -389,6 +513,7 @@ impl<'a> ParsedIxn<'a> {
         sc.expect("}")?;
         sc.finish()?;
         Ok(ParsedIxn {
+            protocol: head.protocol,
             said,
             prefix,
             sn,
@@ -428,13 +553,13 @@ impl<'a> ParsedEvent<'a> {
     /// has its own body grammar and never enters a KEL), or
     /// [`DeserializeError::UnknownMessageType`] if `t` is not one of `icp`/`rot`/`ixn`/`dip`/`drt`.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = Self::head(raw, limits)?;
-        match message_type.value {
-            "icp" => Ok(ParsedEvent::Inception(ParsedIcp::body(sc)?)),
-            "rot" => Ok(ParsedEvent::Rotation(ParsedRot::body(sc)?)),
-            "ixn" => Ok(ParsedEvent::Interaction(ParsedIxn::body(sc)?)),
-            "dip" => Ok(ParsedEvent::DelegatedInception(ParsedDip::body(sc)?)),
-            "drt" => Ok(ParsedEvent::DelegatedRotation(ParsedRot::body(sc)?)),
+        let head = Self::versioned_head(raw, limits)?;
+        match head.message_type.value {
+            "icp" => Ok(ParsedEvent::Inception(ParsedIcp::body(head)?)),
+            "rot" => Ok(ParsedEvent::Rotation(ParsedRot::body(head)?)),
+            "ixn" => Ok(ParsedEvent::Interaction(ParsedIxn::body(head)?)),
+            "dip" => Ok(ParsedEvent::DelegatedInception(ParsedDip::body(head)?)),
+            "drt" => Ok(ParsedEvent::DelegatedRotation(ParsedRot::body(head)?)),
             "rct" => Err(DeserializeError::ReceiptNotKeyEvent.into()),
             other => Err(DeserializeError::UnknownMessageType(other.to_owned()).into()),
         }
@@ -451,7 +576,7 @@ impl<'a> ParsedEvent<'a> {
         raw: &'a [u8],
         limits: JsonLimits,
     ) -> Result<MessageType, CodecError> {
-        let (_, message_type) = Self::head(raw, limits)?;
+        let EventHead { message_type, .. } = Self::versioned_head(raw, limits)?;
         MessageType::from_code(message_type.value)
             .map_err(|_| DeserializeError::UnknownMessageType(message_type.value.to_owned()).into())
     }
@@ -465,9 +590,9 @@ impl<'a> ParsedIcp<'a> {
     /// See [`ParsedEvent::parse`]. Additionally returns [`DeserializeError::NonCanonical`]
     /// if the wire `t` field is not `"icp"`.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = ParsedEvent::head(raw, limits)?;
-        ParsedEvent::require_message_type(&sc, &message_type, "icp")?;
-        Self::body(sc)
+        let head = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&head.scanner, &head.message_type, "icp")?;
+        Self::body(head)
     }
 }
 
@@ -479,9 +604,9 @@ impl<'a> ParsedRot<'a> {
     /// See [`ParsedEvent::parse`]. Additionally returns [`DeserializeError::NonCanonical`]
     /// if the wire `t` field is not `"rot"`.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = ParsedEvent::head(raw, limits)?;
-        ParsedEvent::require_message_type(&sc, &message_type, "rot")?;
-        Self::body(sc)
+        let head = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&head.scanner, &head.message_type, "rot")?;
+        Self::body(head)
     }
 }
 
@@ -493,9 +618,9 @@ impl<'a> ParsedIxn<'a> {
     /// See [`ParsedEvent::parse`]. Additionally returns [`DeserializeError::NonCanonical`]
     /// if the wire `t` field is not `"ixn"`.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = ParsedEvent::head(raw, limits)?;
-        ParsedEvent::require_message_type(&sc, &message_type, "ixn")?;
-        Self::body(sc)
+        let head = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&head.scanner, &head.message_type, "ixn")?;
+        Self::body(head)
     }
 }
 
@@ -507,9 +632,9 @@ impl<'a> ParsedDip<'a> {
     /// See [`ParsedEvent::parse`]. Additionally returns [`DeserializeError::NonCanonical`]
     /// if the wire `t` field is not `"dip"`.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = ParsedEvent::head(raw, limits)?;
-        ParsedEvent::require_message_type(&sc, &message_type, "dip")?;
-        Self::body(sc)
+        let head = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&head.scanner, &head.message_type, "dip")?;
+        Self::body(head)
     }
 }
 
@@ -521,9 +646,9 @@ impl<'a> ParsedRot<'a> {
     /// See [`ParsedEvent::parse`]. Additionally returns [`DeserializeError::NonCanonical`]
     /// if the wire `t` field is not `"drt"`.
     pub(crate) fn parse_delegated(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let (sc, message_type) = ParsedEvent::head(raw, limits)?;
-        ParsedEvent::require_message_type(&sc, &message_type, "drt")?;
-        ParsedRot::body(sc)
+        let head = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&head.scanner, &head.message_type, "drt")?;
+        ParsedRot::body(head)
     }
 }
 
@@ -573,25 +698,17 @@ impl EventRef<'_> {
 
 impl EventRef<'_> {
     /// Write the shared `{"v":"<zero-size vstring>","t":"<message_type>","d":"<placeholder>`
-    /// head and return the size slot plus the `d` slot.
+    /// head and report the version-string slot plus the `d` slot.
     pub(crate) fn write_head(
         buf: &mut Vec<u8>,
         message_type: MessageType,
         placeholder: &str,
-        kind: SerializationKind,
-    ) -> Result<(Range<usize>, Range<usize>), CodecError> {
-        let vs = VersionString::new(Protocol::Keri, 1, 0, kind, 0)
-            .map_err(VersionGrammarError::from)?
-            .to_str();
+        version: VersionField,
+    ) -> HeadSlots {
         buf.extend_from_slice(b"{\"v\":\"");
         let vs_start = buf.len();
-        buf.extend_from_slice(vs.as_bytes());
-        let size_start = vs_start
-            .checked_add(10)
-            .ok_or(InternalError::EventLayout("size slot offset overflow"))?;
-        let size_end = size_start
-            .checked_add(6)
-            .ok_or(InternalError::EventLayout("size slot offset overflow"))?;
+        buf.extend_from_slice(version.to_str().as_bytes());
+        let vs_end = buf.len();
 
         buf.extend_from_slice(b"\",\"t\":");
         JsonWriter::write_str(buf, message_type.code());
@@ -600,7 +717,13 @@ impl EventRef<'_> {
         buf.extend_from_slice(placeholder.as_bytes());
         let d_end = buf.len();
         buf.push(b'"');
-        Ok((size_start..size_end, d_start..d_end))
+        HeadSlots {
+            version: VersionSlot {
+                span: vs_start..vs_end,
+                field: version,
+            },
+            said: d_start..d_end,
+        }
     }
 }
 
@@ -618,8 +741,12 @@ impl EventRef<'_> {
         delegator: Option<&Identifier<'_>>,
     ) -> Result<EventLayout, CodecError> {
         let form = e.threshold_form();
-        let (size_slot, said_slot) =
-            Self::write_head(buf, message_type, placeholder, SerializationKind::Json)?;
+        let head = Self::write_head(
+            buf,
+            message_type,
+            placeholder,
+            e.protocol().version_field()?,
+        );
 
         let prefix_slot = match e.prefix() {
             Identifier::SelfAddressing(_) => {
@@ -680,8 +807,8 @@ impl EventRef<'_> {
         buf.push(b'}');
 
         Ok(EventLayout {
-            size: size_slot,
-            said: said_slot,
+            version: head.version,
+            said: head.said,
             prefix: prefix_slot,
         })
     }
@@ -695,8 +822,12 @@ impl EventRef<'_> {
         message_type: MessageType,
     ) -> Result<EventLayout, CodecError> {
         let form = e.threshold_form();
-        let (size_slot, said_slot) =
-            Self::write_head(buf, message_type, placeholder, SerializationKind::Json)?;
+        let head = Self::write_head(
+            buf,
+            message_type,
+            placeholder,
+            e.protocol().version_field()?,
+        );
 
         buf.extend_from_slice(b",\"i\":");
         e.prefix().encode(buf);
@@ -730,13 +861,17 @@ impl EventRef<'_> {
         e.witness_removals().encode(buf);
         buf.extend_from_slice(b",\"ba\":");
         e.witness_additions().encode(buf);
+        if let RotationRevision::Keri20 { config } = e.revision() {
+            buf.extend_from_slice(b",\"c\":");
+            config.encode(buf);
+        }
         buf.extend_from_slice(b",\"a\":");
         e.anchors().encode(buf);
         buf.push(b'}');
 
         Ok(EventLayout {
-            size: size_slot,
-            said: said_slot,
+            version: head.version,
+            said: head.said,
             prefix: None,
         })
     }
@@ -748,12 +883,12 @@ impl EventRef<'_> {
         e: &InteractionEvent,
         placeholder: &str,
     ) -> Result<EventLayout, CodecError> {
-        let (size_slot, said_slot) = Self::write_head(
+        let head = Self::write_head(
             buf,
             InteractionEvent::MESSAGE_TYPE,
             placeholder,
-            SerializationKind::Json,
-        )?;
+            e.protocol().version_field()?,
+        );
 
         buf.extend_from_slice(b",\"i\":");
         e.prefix().encode(buf);
@@ -766,8 +901,8 @@ impl EventRef<'_> {
         buf.push(b'}');
 
         Ok(EventLayout {
-            size: size_slot,
-            said: said_slot,
+            version: head.version,
+            said: head.said,
             prefix: None,
         })
     }
@@ -788,6 +923,7 @@ mod tests {
         BasicPrefix, ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Digest,
         Identifier, InceptionEvent, InteractionEvent, RotationEvent, Said, Seal, VerifyingKey,
     };
+    use keri_events::{InceptionFields, RotationFields};
 
     #[test]
     fn seal_array_shapes() {
@@ -861,25 +997,25 @@ mod tests {
     }
 
     fn probe_icp_bytes() -> Vec<u8> {
-        let event = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_witness()],
-            Toad::exact(1, 1).unwrap(),
-            vec![ConfigTrait::EstOnly],
-            vec![Seal::Digest { d: make_saider() }],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![make_witness()],
+            witness_threshold: Toad::exact(1, 1).unwrap(),
+            config: vec![ConfigTrait::EstOnly],
+            anchors: vec![Seal::Digest { d: make_saider() }],
+            threshold_form: ThresholdForm::HexString,
+        });
         event.serialize().unwrap().as_bytes().to_vec()
     }
 
     fn probe_ixn_bytes() -> Vec<u8> {
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(3),
             make_saider(),
@@ -890,21 +1026,21 @@ mod tests {
     }
 
     fn make_rot() -> RotationEvent<'static> {
-        RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(2),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_prefixer()],
-            vec![make_prefixer()],
-            Toad::from_wire(1),
-            vec![Seal::Digest { d: make_saider() }],
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(2),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![make_prefixer()],
+            witness_removals: vec![make_prefixer()],
+            witness_threshold: Toad::from_wire(1),
+            anchors: vec![Seal::Digest { d: make_saider() }],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn probe_rot_bytes() -> Vec<u8> {
@@ -912,20 +1048,20 @@ mod tests {
     }
 
     fn probe_dip_bytes() -> Vec<u8> {
-        let icp = InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let icp = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let delegator: Identifier<'static> = make_prefixer().into();
         let dip = DelegatedInceptionEvent::new_unchecked(icp, delegator);
         dip.serialize().unwrap().as_bytes().to_vec()
@@ -1305,6 +1441,7 @@ mod write_tests {
     use cesr::core::primitives::{Number, Ordinal};
     use core::ops::Deref;
     use keri_events::ConfigTrait;
+    use keri_events::InceptionFields;
     use keri_events::KeriEvent;
     use keri_events::Seal;
     use keri_events::SigningThreshold;
@@ -1349,7 +1486,12 @@ mod write_tests {
                         Value::Array(
                             clause
                                 .iter()
-                                .map(|(n, d)| Value::String(fraction(*n, *d)))
+                                .map(|weight| {
+                                    Value::String(fraction(
+                                        weight.numerator(),
+                                        weight.denominator().get(),
+                                    ))
+                                })
                                 .collect(),
                         )
                     })
@@ -1554,7 +1696,7 @@ mod write_tests {
             .render(&placeholder, None, &mut buf)
             .unwrap();
         assert_eq!(&buf[..4], b"JUNK", "render must append, not overwrite");
-        assert_eq!(&buf[layout.size], b"000000");
+        assert_eq!(&buf[layout.version.span], b"KERI10JSON000000_");
         assert_eq!(&buf[layout.said], placeholder.as_bytes());
         assert!(layout.prefix.is_none(), "ixn is single-SAID");
     }
@@ -1563,22 +1705,22 @@ mod write_tests {
     // is unchanged — the writer's output must still SAID-verify through it.
     #[test]
     fn output_verifies_through_unchanged_read_path() {
-        let event = InceptionEvent::new_unchecked(
-            Identifier::Basic(Fixture::prefixer([0; 32])),
-            Number::new(0),
-            Fixture::saider([1; 32]),
-            vec![Fixture::verfer([0; 32])],
-            SigningThreshold::Simple(1),
-            vec![Fixture::diger([3; 32])],
-            SigningThreshold::Simple(1),
-            vec![Fixture::witness([4; 32])],
-            Toad::exact(1, 1).unwrap(),
-            vec![ConfigTrait::EstOnly],
-            vec![Seal::Digest {
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::Basic(Fixture::prefixer([0; 32])),
+            sn: Number::new(0),
+            said: Fixture::saider([1; 32]),
+            keys: vec![Fixture::verfer([0; 32])],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![Fixture::diger([3; 32])],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![Fixture::witness([4; 32])],
+            witness_threshold: Toad::exact(1, 1).unwrap(),
+            config: vec![ConfigTrait::EstOnly],
+            anchors: vec![Seal::Digest {
                 d: Fixture::saider([5; 32]),
             }],
-            ThresholdForm::HexString,
-        );
+            threshold_form: ThresholdForm::HexString,
+        });
         let out = event.serialize().unwrap();
         let parsed =
             InceptionEvent::deserialize(out.as_bytes(), crate::JsonLimits::new(4096, 64)).unwrap();
@@ -1607,7 +1749,7 @@ mod write_tests {
             .narrow::<VerserCode>()
             .unwrap()
             .into_static();
-        let event = InteractionEvent::new_unchecked(
+        let event = InteractionEvent::new(
             Identifier::Basic(Fixture::prefixer([0; 32])),
             Number::new(1),
             Fixture::saider([1; 32]),
@@ -1621,7 +1763,7 @@ mod write_tests {
                     t: verser,
                     d: Fixture::saider([5; 32]),
                 },
-                Seal::Opaque(OpaqueSeal::new_unchecked(payload.to_owned())),
+                Seal::Opaque(OpaqueSeal::verbatim(payload.to_owned())),
             ],
         );
         let out = event.serialize().unwrap();

@@ -2,7 +2,6 @@
 //! verification), preserved verbatim as the differential-test oracle for
 //! the strict canonical parser. Test-only: never compiled into production.
 
-use super::check_thresholds_well_formed;
 use crate::said::infer_digest_code;
 #[allow(
     unused_imports,
@@ -20,14 +19,16 @@ use keri_events::toad::Toad;
 use keri_events::{
     ConfigTrait, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
     InteractionEvent, KeriEvent, MessageType, OpaqueSeal, RotationEvent, Seal, SigningThreshold,
-    WeightedThreshold,
+    Weight, WeightedThreshold,
 };
 use serde_json::Value;
 
+use crate::builder::validate_threshold;
 use crate::deserialize::opaque_scan::OpaqueScan;
 use crate::error::{
     BuilderError, CodecError, DeserializeError, InternalError, SaidError, VersionGrammarError,
 };
+use keri_events::{InceptionFields, RotationFields};
 
 // ---------------------------------------------------------------------------
 // Primitive parsing helpers — the oracle's own copy of the pre-#193 lift
@@ -35,6 +36,21 @@ use crate::error::{
 // (`codec::field`) so this differential oracle never shares an implementation
 // with the code it is checking.
 // ---------------------------------------------------------------------------
+
+/// The oracle's own threshold well-formedness check: `kt` for the key count,
+/// `nt` for the next-key count only when next keys are committed.
+fn check_thresholds_well_formed(
+    threshold: &SigningThreshold,
+    key_count: usize,
+    next_threshold: &SigningThreshold,
+    next_key_count: usize,
+) -> Result<(), CodecError> {
+    validate_threshold(threshold, key_count, "signing")?;
+    if next_key_count != 0 {
+        validate_threshold(next_threshold, next_key_count, "next signing")?;
+    }
+    Ok(())
+}
 
 fn parse_qb64_prefixer<'a>(
     s: &'a str,
@@ -136,42 +152,25 @@ fn parse_sn(s: &str) -> Result<u128, DeserializeError> {
     })
 }
 
-fn parse_weight(s: &str) -> Result<(u64, u64), CodecError> {
-    if let Some((num_s, den_s)) = s.split_once('/') {
-        let num: u64 = num_s
-            .parse()
+fn parse_weight(s: &str) -> Result<Weight, CodecError> {
+    let decimal = |part: &str| {
+        part.parse::<u64>()
             .map_err(|_| DeserializeError::InvalidPrimitive {
                 field: "kt",
-                source: ValidationError::UnknownMatterCode(format!(
-                    "invalid fraction numerator: {s}"
-                )),
-            })?;
-        let den: u64 = den_s
-            .parse()
-            .map_err(|_| DeserializeError::InvalidPrimitive {
-                field: "kt",
-                source: ValidationError::UnknownMatterCode(format!(
-                    "invalid fraction denominator: {s}"
-                )),
-            })?;
-        if den == 0 {
-            return Err(CodecError::Deserialize(
-                DeserializeError::InvalidPrimitive {
-                    field: "kt",
-                    source: ValidationError::UnknownMatterCode(format!(
-                        "zero denominator in weight: {s}"
-                    )),
-                },
-            ));
-        }
-        Ok((num, den))
-    } else {
-        let val: u64 = s.parse().map_err(|_| DeserializeError::InvalidPrimitive {
+                source: ValidationError::UnknownMatterCode(format!("invalid weight: {s}")),
+            })
+    };
+    let (num, den) = match s.split_once('/') {
+        Some((num, den)) => (decimal(num)?, decimal(den)?),
+        None => (decimal(s)?, 1),
+    };
+    Weight::new(num, den).map_err(|source| {
+        DeserializeError::InvalidWeight {
             field: "kt",
-            source: ValidationError::UnknownMatterCode(format!("invalid weight: {s}")),
-        })?;
-        Ok((val, 1))
-    }
+            source,
+        }
+        .into()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -256,9 +255,9 @@ pub(crate) fn deserialize_inception(raw: &[u8]) -> Result<InceptionEvent<'static
     let witness_threshold =
         Toad::exact(witness_threshold_wire, witnesses.len()).map_err(BuilderError::from)?;
 
-    Ok(InceptionEvent::new_unchecked(
+    Ok(InceptionEvent::new_unchecked(InceptionFields {
         prefix,
-        Number::new(sn),
+        sn: Number::new(sn),
         said,
         keys,
         threshold,
@@ -268,8 +267,8 @@ pub(crate) fn deserialize_inception(raw: &[u8]) -> Result<InceptionEvent<'static
         witness_threshold,
         config,
         anchors,
-        form,
-    )
+        threshold_form: form,
+    })
     .into_static())
 }
 
@@ -310,9 +309,9 @@ pub(crate) fn deserialize_rotation(raw: &[u8]) -> Result<RotationEvent<'static>,
     }
     let anchors = parse_seal_array(get_field(&val, "a")?)?;
 
-    Ok(RotationEvent::new_unchecked(
+    Ok(RotationEvent::new_unchecked(RotationFields {
         prefix,
-        Number::new(sn),
+        sn: Number::new(sn),
         said,
         prior_event_said,
         keys,
@@ -321,10 +320,10 @@ pub(crate) fn deserialize_rotation(raw: &[u8]) -> Result<RotationEvent<'static>,
         next_threshold,
         witness_additions,
         witness_removals,
-        Toad::from_wire(witness_threshold),
+        witness_threshold: Toad::from_wire(witness_threshold),
         anchors,
-        form,
-    )
+        threshold_form: form,
+    })
     .into_static())
 }
 
@@ -347,7 +346,7 @@ pub(crate) fn deserialize_interaction(raw: &[u8]) -> Result<InteractionEvent<'st
     let anchors = parse_seal_array(get_field(&val, "a")?)?;
 
     Ok(
-        InteractionEvent::new_unchecked(prefix, Number::new(sn), said, prior_event_said, anchors)
+        InteractionEvent::new(prefix, Number::new(sn), said, prior_event_said, anchors)
             .into_static(),
     )
 }
@@ -395,9 +394,9 @@ pub(crate) fn deserialize_delegated_inception(
         Toad::exact(witness_threshold_wire, witnesses.len()).map_err(BuilderError::from)?;
 
     Ok(DelegatedInceptionEvent::new_unchecked(
-        InceptionEvent::new_unchecked(
+        InceptionEvent::new_unchecked(InceptionFields {
             prefix,
-            Number::new(sn),
+            sn: Number::new(sn),
             said,
             keys,
             threshold,
@@ -407,8 +406,8 @@ pub(crate) fn deserialize_delegated_inception(
             witness_threshold,
             config,
             anchors,
-            form,
-        ),
+            threshold_form: form,
+        }),
         delegator,
     )
     .into_static())
@@ -648,9 +647,9 @@ pub(crate) fn tholder_from_json(
         // first element is a string (flat) or an array (nested).
         let is_flat = outer.first().is_some_and(Value::is_string);
 
-        let clauses: Result<Vec<Vec<(u64, u64)>>, CodecError> = if is_flat {
+        let clauses: Result<Vec<Vec<Weight>>, CodecError> = if is_flat {
             // Flat list of fraction strings → single clause
-            let clause: Result<Vec<(u64, u64)>, CodecError> = outer
+            let clause: Result<Vec<Weight>, CodecError> = outer
                 .iter()
                 .map(|frac_val| {
                     let frac_str = frac_val
@@ -845,7 +844,7 @@ pub(crate) fn seal_from_json(val: &Value) -> Result<Seal<'static>, CodecError> {
         &mut crate::codec::scanner::JsonBudget::unlimited(),
     )
     .map_err(|source| DeserializeError::InvalidAnchor { offset: 0, source })?;
-    Ok(Seal::Opaque(OpaqueSeal::new_unchecked(raw)))
+    Ok(Seal::Opaque(OpaqueSeal::verbatim(raw)))
 }
 
 #[allow(
@@ -910,9 +909,23 @@ mod tests {
     use alloc::borrow::Cow;
     use cesr::core::matter::builder::MatterBuilder;
     use cesr::core::matter::code::{CesrCode, DigestCode, VerKeyCode};
+    use keri_events::{InceptionFields, RotationFields};
 
     fn weighted(clauses: Vec<Vec<(u64, u64)>>) -> SigningThreshold {
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(clauses).unwrap())
+        SigningThreshold::Weighted(
+            WeightedThreshold::from_nested(
+                clauses
+                    .into_iter()
+                    .map(|clause| {
+                        clause
+                            .into_iter()
+                            .map(|(num, den)| Weight::new(num, den).unwrap())
+                            .collect()
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        )
     }
 
     fn make_prefixer() -> BasicPrefix<'static> {
@@ -964,38 +977,38 @@ mod tests {
     }
 
     fn probe_icp() -> InceptionEvent<'static> {
-        InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_prefixer()],
-            Toad::exact(1, 1).unwrap(),
-            vec![ConfigTrait::EstOnly],
-            vec![Seal::Digest { d: make_saider() }],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![make_prefixer()],
+            witness_threshold: Toad::exact(1, 1).unwrap(),
+            config: vec![ConfigTrait::EstOnly],
+            anchors: vec![Seal::Digest { d: make_saider() }],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn probe_rot() -> RotationEvent<'static> {
-        RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(2),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![make_prefixer()],
-            vec![],
-            Toad::from_wire(1),
-            vec![],
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(2),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![make_prefixer()],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(1),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -1028,7 +1041,7 @@ mod tests {
 
     #[test]
     fn oracle_roundtrips_ixn() {
-        let ixn = InteractionEvent::new_unchecked(
+        let ixn = InteractionEvent::new(
             make_prefixer().into(),
             Number::new(3),
             make_saider(),

@@ -1,3 +1,4 @@
+use crate::error::DelegatedPrefixError;
 use crate::event::inception::InceptionEvent;
 use crate::event::rotation::RotationEvent;
 use crate::identifier::Identifier;
@@ -29,7 +30,41 @@ impl<'a> DelegatedInceptionEvent<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Dip;
 
-    /// Assembles a delegated inception without checking the delegator's evidence.
+    /// Wraps a structurally valid inception as a delegated inception.
+    ///
+    /// The inception's prefix must be self-addressing (keripy
+    /// `SerderKERI._verify` requires a digestive delegatee prefix). The
+    /// delegator's approval is not checked here: it is evidence the `keri-rs`
+    /// fold judges (`KeyState::incept_delegated`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegatedPrefixError`] when the inception's prefix is basic.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::DelegatedInceptionEvent::new_unchecked;",
+        doc = " ```"
+    )]
+    pub fn new(
+        inception: InceptionEvent<'a>,
+        delegator: Identifier<'a>,
+    ) -> Result<Self, DelegatedPrefixError> {
+        if let Identifier::Basic(_) = inception.prefix() {
+            return Err(DelegatedPrefixError);
+        }
+        Ok(Self {
+            inception,
+            delegator,
+        })
+    }
+
+    /// Assembles a delegated inception WITHOUT any check — test-only, for
+    /// forging events that violate the law [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub const fn new_unchecked(inception: InceptionEvent<'a>, delegator: Identifier<'a>) -> Self {
         Self {
@@ -82,7 +117,35 @@ impl<'a> DelegatedRotationEvent<'a> {
     /// Wire tag for the `t` field.
     pub const MESSAGE_TYPE: MessageType = MessageType::Drt;
 
-    /// Assembles a delegated rotation without checking the delegator's evidence.
+    /// Wraps a structurally valid rotation as a delegated rotation.
+    ///
+    /// The rotation's prefix must be self-addressing (keripy
+    /// `SerderKERI._verify` requires a digestive delegatee prefix). The
+    /// delegator's approval is not checked here: it is evidence the `keri-rs`
+    /// fold judges (`KeyState::ingest_delegated`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegatedPrefixError`] when the rotation's prefix is basic.
+    #[cfg_attr(
+        not(feature = "test-utils"),
+        doc = "",
+        doc = " Without the `test-utils` feature the unchecked constructor does not exist:",
+        doc = "",
+        doc = " ```compile_fail,E0599",
+        doc = " let _ = keri_events::DelegatedRotationEvent::new_unchecked;",
+        doc = " ```"
+    )]
+    pub fn new(rotation: RotationEvent<'a>) -> Result<Self, DelegatedPrefixError> {
+        if let Identifier::Basic(_) = rotation.prefix() {
+            return Err(DelegatedPrefixError);
+        }
+        Ok(Self { rotation })
+    }
+
+    /// Assembles a delegated rotation WITHOUT any check — test-only, for
+    /// forging events that violate the law [`Self::new`] enforces.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub const fn new_unchecked(rotation: RotationEvent<'a>) -> Self {
         Self { rotation }
@@ -107,6 +170,8 @@ impl<'a> DelegatedRotationEvent<'a> {
 mod tests {
     use super::*;
     use crate::SigningThreshold;
+    use crate::event::inception::InceptionFields;
+    use crate::event::rotation::RotationFields;
     use crate::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
     use crate::threshold_form::ThresholdForm;
     use crate::toad::Toad;
@@ -160,38 +225,38 @@ mod tests {
     }
 
     fn make_inception() -> InceptionEvent<'static> {
-        InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn make_rotation() -> RotationEvent<'static> {
-        RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     #[test]

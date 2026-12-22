@@ -1,8 +1,10 @@
+use crate::core::layout::{Layout, LayoutError};
+
 /// Describes whether a CESR primitive's total length is fixed or variable.
 #[derive(Debug)]
 pub enum SizeType {
     /// Fixed total size; the value is the number of Base64 characters.
-    Fixed(u8),
+    Fixed(u16),
     /// Variable size using a small (1-byte) length field.
     Small,
     /// Variable size using a large (2-byte) length field.
@@ -82,5 +84,24 @@ impl Sizage {
     #[must_use]
     pub const fn fs(&self) -> &SizeType {
         &self.fs
+    }
+
+    /// Returns the bit layout this row implies for a fixed-size code, or
+    /// `None` for a variable-size code (whose layout depends on its soft size).
+    ///
+    /// The raw size is whatever the row's non-code characters hold after the
+    /// lead bytes; [`Layout::implied`] rejects rows that do not conserve bits.
+    #[must_use]
+    #[allow(clippy::as_conversions, reason = "From::from() is not const-stable")]
+    pub const fn fixed_layout(&self) -> Option<Result<Layout, LayoutError>> {
+        match self.fs {
+            SizeType::Fixed(fs) => {
+                let Some(code_chars) = self.hs().checked_add(self.ss()) else {
+                    return Some(Err(LayoutError::Overflow));
+                };
+                Some(Layout::implied(code_chars, self.ls(), fs as usize))
+            }
+            SizeType::Small | SizeType::Large => None,
+        }
     }
 }

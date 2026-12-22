@@ -7,6 +7,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ConfigTrait::is_inception_only`: whether only an inception may declare
+  the trait (`EO`, `DND`, `DID`, per the KERI specification's
+  configuration-traits table). `ConfigTrait::supersedes`: whether declaring
+  a trait replaces an earlier one (`RB` against `NRB`/`NB`, both ways).
+
+- `blindable`: the ACDC protocol v2 blindable-registry vocabulary (keripy
+  `acdc/messaging.py` `regcept`/`blindate`/`update`, `core/structing.py`
+  `Blinder`, pin `de59bc7d`). `BlindableTelEvent` (`Inception` /
+  `BlindedUpdate` / `Update`) over `BlindableRegistryInception` (`rip`),
+  `BlindedStateUpdate` (`bup`, with its BLID) and `StateUpdate` (`upd`);
+  `RegistryUpdateHeader`; `BlidAttributeBlock` (uuid, `TransactionDisclosure`,
+  optional `KeyStateBinding`) with no SAID field, since `keri-codec` derives
+  the BLID; `TransactionState` (non-empty, `EmptyTransactionState`);
+  `BlindableIlk`. Updates reject sequence number 0
+  (`InceptionSequenceError`); `new_unchecked` exists only under `test-utils`.
+
+- `ProtocolGenusVersion` (`Keri10` default | `Keri20`): the protocol and
+  genus version an event serializes in. `InceptionEvent` and
+  `InteractionEvent` gain `with_protocol` / `protocol`; `KeriEvent::protocol`
+  reports it across variants (delegated variants forward to the inner event).
+- `RotationRevision` (`Keri10` default | `Keri20 { config }`): KERI 2.00
+  rotations carry configuration traits (`c`, keripy
+  `Fields[KERI][Vrsn_2_0][rot]`), which a KERI 1.0 rotation cannot.
+  `RotationEvent` gains `with_revision`, `revision`, `protocol` and `config`.
+  Every constructor still yields KERI 1.0, so existing events are unchanged.
+
+- `ThresholdBitmask`: a zero-allocation, `Copy` set of up to 128 distinct
+  signer positions in one `u128` (`insert` is idempotent and rejects
+  positions `>= 128` with `ThresholdBitmaskError::IndexOutOfRange`;
+  `contains`, `count` (`u128::count_ones`), ascending `positions()`
+  iteration, and `check_capacity` for whole signer lists, which fails with
+  `ThresholdBitmaskError::CapacityExceeded`).
+- `SigningThreshold::judge(ThresholdBitmask)` returns a closed
+  `ThresholdVerdict` (`Satisfied` | `Unsatisfied`) and is total: weighted
+  clauses are summed exactly, in a `u128` fast path that falls back to
+  arbitrary-precision limbs, so adding a signer never turns a satisfied
+  threshold unsatisfied (keripy unbounded `Fraction` parity).
+- [**breaking**] Weighted thresholds carry a named `Weight` (`numerator`,
+  non-zero `denominator`, value in `[0, 1]`); `Weight::new` fails with
+  `WeightError::{ZeroDenominator, ExceedsOne}`. `WeightedThreshold::from_nested`
+  takes `Vec<Vec<Weight>>` and `clauses()` yields `&[Weight]`.
+- [**breaking**] `SigningThreshold::check_well_formed` rejects a clause whose
+  full weight sum is below one as `SigningThresholdError::UnsatisfiableClause`
+  (keripy `Tholder._processWeighted`).
+- Checked construction: `InceptionEvent::new(InceptionFields)`,
+  `RotationEvent::new(RotationFields)`, `DelegatedInceptionEvent::new`,
+  `DelegatedRotationEvent::new`, `RegistryInception::new(RegistryInceptionFields)`,
+  `RegistryRotation::new(RegistryRotationFields)`, `BackedIssue::new` and
+  `BackedRevoke::new` enforce every law that holds for one value without key
+  state or serialization (witness/backer sets and deltas, exact witness
+  threshold, well-formed `kt`/`nt`, inception identity, digestive delegated
+  prefixes, event-seal backer anchors) and return typed errors:
+  `InceptionError`, `RotationError`, `DelegatedPrefixError`,
+  `RegistryInceptionError`, `BackedAnchorError`.
+- `AcdcAttributes` (`Section` | `Aggregate`) and `AcdcFields`: an ACDC carries
+  at most one attribute alternate by construction, so `Acdc::new` is
+  infallible; `Acdc::attribute_alternate` exposes the closed choice.
+- `test-utils` feature gating the unchecked constructors.
+
+### Changed
+
+- `SigningThresholdError` is `Clone` and `Copy`.
+- [**breaking**] `RegistryInception::{config, backers}` and
+  `RegistryRotation::{backer_cuts, backer_additions}` return slices
+  (`&[T]`) instead of `&Vec<T>`.
+- [**breaking**] `SigningThreshold::satisfied_by` and
+  `SigningThreshold::satisfied_by_sorted_unique` are removed. Both returned
+  `bool` and folded unrepresentable input into `false`; verifiers now build
+  a `ThresholdBitmask` (which rejects positions `>= 128`) and call `judge`,
+  which keeps every failure typed.
+- Weighted satisfaction no longer overflows on legitimate sums whose
+  unreduced product of denominators exceeds `u64` (for example two
+  `1/u64::MAX` weights, previously `false` via overflow, are now judged
+  exactly as `2/u64::MAX < 1`).
+- [**breaking**] Every `new_unchecked` constructor (`InceptionEvent`,
+  `RotationEvent`, `DelegatedInceptionEvent`, `DelegatedRotationEvent`,
+  `RegistryInception`, `RegistryRotation`, `BackedIssue`, `BackedRevoke`) is
+  compiled only under `cfg(test)` or the `test-utils` feature and takes the
+  matching `*Fields` struct. A downstream build without `test-utils` cannot
+  name them; `scripts/check_feature_matrix.py` proves it with isolated
+  consumers that must fail with `E0599`.
+- [**breaking**] `InteractionEvent::new_unchecked`, `Issue::new_unchecked` and
+  `Revoke::new_unchecked` become infallible `const fn new` (they carry no
+  structural law beyond their types).
+- [**breaking**] `OpaqueSeal::new_unchecked` and `SadBlock::new_unchecked` are
+  renamed `verbatim`: they carry the payload verbatim, and `keri-codec`
+  validates it on both the write and the read path.
+- [**breaking**] `Acdc::new` takes `AcdcFields`; `AlternateAttributesError`
+  is removed (the both-alternates state is unrepresentable).
+
+### Fixed
+
+- Weighted-threshold clauses are bracketed on the `2^-64` fixed-point grid in
+  one allocation-free pass before exact limb arithmetic, so
+  `SigningThreshold::check_well_formed` rejects a long clause of tiny weights
+  in linear time (20 000 weights: 0 allocations, versus 180 001 before).
+
 ## [0.6.0](https://github.com/devrandom-labs/cesr/compare/keri-events-v0.5.0...keri-events-v0.6.0) - 2026-10-02
 
 ### Added

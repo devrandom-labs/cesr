@@ -1,4 +1,5 @@
-use super::xizage::{Xizage, XizageSize};
+use super::xizage::Xizage;
+use crate::core::layout::Layout;
 #[cfg(feature = "alloc")]
 #[allow(
     unused_imports,
@@ -25,201 +26,189 @@ pub enum CodeError {
     UnknownCode(String),
 }
 
-/// The 16 CESR indexed signature codes.
-///
-/// Each variant maps to a fixed CESR hard code string, a sizage table entry,
-/// and metadata about its index mode, raw size, and capacity.
-///
-/// "Crt" (current-only) variants carry only the signer's index in the current
-/// key list. Non-Crt variants carry both a current index and a prior-next
-/// "ondex".
-///
-/// "Big" variants use a wider soft field and support larger index values than
-/// their small counterparts.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
-pub enum IndexedSigCode {
+/// Declares the indexed-signature code table once: the enum, its wire codes,
+/// its `Xizage` rows, its index mode, and its small → big promotion. Every
+/// row's bit layout is evaluated in a `const` block, so a row that does not
+/// conserve bits fails compilation; the raw size is derived from that layout
+/// rather than entered by hand.
+macro_rules! indexed_sig_codes {
+    ($($(#[$doc:meta])* $variant:ident = $hard:literal,
+        xizage($hs:literal, $ss:literal, $os:literal, $fs:literal, $ls:literal),
+        $mode:ident, $width:tt;)*) => {
+        /// The CESR indexed signature codes.
+        ///
+        /// "Crt" (current-only) variants carry only the signer's index in the
+        /// current key list; the others carry a current index and a prior-next
+        /// "ondex". "Big" variants use a wider soft field for larger indices.
+        ///
+        /// ML-DSA rows follow keripy `indexing.py` `IdrDex` at 81712fba
+        /// (kswg-cesr-specification PR #190, open). SLH-DSA rows follow
+        /// kswg-cesr-specification PR #191 (open) and are provisional.
+        #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+        pub enum IndexedSigCode {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl IndexedSigCode {
+            /// Every indexed signature code, in table order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// Returns the CESR wire code string for this variant.
+            #[must_use]
+            pub const fn as_str(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $hard,)*
+                }
+            }
+
+            /// Parses a hard code string back to the corresponding enum variant.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`CodeError::UnknownCode`] if `hard` does not match any
+            /// known indexed signature code.
+            pub fn from_hard(hard: &str) -> Result<Self, CodeError> {
+                match hard {
+                    $($hard => Ok(Self::$variant),)*
+                    _ => Err(CodeError::UnknownCode(hard.to_owned())),
+                }
+            }
+
+            /// Returns the [`Xizage`] sizage entry for this code.
+            #[must_use]
+            pub const fn get_xizage(&self) -> Xizage {
+                match self {
+                    $(Self::$variant => Xizage::new($hs, $ss, $os, $fs, $ls),)*
+                }
+            }
+
+            /// The validated bit layout of this code (compile-time evaluated).
+            #[must_use]
+            pub const fn layout(&self) -> Layout {
+                match self {
+                    $(Self::$variant => const { Layout::table_row($hs + $ss, $ls, $fs) },)*
+                }
+            }
+
+            /// Returns the [`IndexMode`] for this code.
+            #[must_use]
+            pub const fn mode(&self) -> IndexMode {
+                match self {
+                    $(Self::$variant => IndexMode::$mode,)*
+                }
+            }
+
+            /// Returns `true` if this is a "big" variant with a wider index field.
+            #[must_use]
+            pub const fn is_big(&self) -> bool {
+                match self {
+                    $(Self::$variant => indexed_sig_codes!(@is_big $width),)*
+                }
+            }
+
+            /// The big variant a small code promotes to, or `self` when big.
+            const fn big_twin(self) -> Self {
+                match self {
+                    $(Self::$variant => indexed_sig_codes!(@twin $variant $width),)*
+                }
+            }
+        }
+    };
+    (@is_big Big) => { true };
+    (@is_big ($big:ident)) => { false };
+    (@twin $variant:ident Big) => { Self::$variant };
+    (@twin $variant:ident ($big:ident)) => { Self::$big };
+}
+
+indexed_sig_codes! {
     /// Ed25519 indexed signature — `"A"`
-    Ed25519,
+    Ed25519 = "A", xizage(1, 1, 0, 88, 0), Both, (Ed25519Big);
     /// Ed25519 current-only indexed signature — `"B"`
-    Ed25519Crt,
+    Ed25519Crt = "B", xizage(1, 1, 0, 88, 0), CurrentOnly, (Ed25519BigCrt);
     /// ECDSA secp256k1 indexed signature — `"C"`
-    ECDSA256k1,
+    ECDSA256k1 = "C", xizage(1, 1, 0, 88, 0), Both, (ECDSA256k1Big);
     /// ECDSA secp256k1 current-only indexed signature — `"D"`
-    ECDSA256k1Crt,
+    ECDSA256k1Crt = "D", xizage(1, 1, 0, 88, 0), CurrentOnly, (ECDSA256k1BigCrt);
     /// ECDSA P-256 indexed signature — `"E"`
-    ECDSA256r1,
+    ECDSA256r1 = "E", xizage(1, 1, 0, 88, 0), Both, (ECDSA256r1Big);
     /// ECDSA P-256 current-only indexed signature — `"F"`
-    ECDSA256r1Crt,
+    ECDSA256r1Crt = "F", xizage(1, 1, 0, 88, 0), CurrentOnly, (ECDSA256r1BigCrt);
+    /// ML-DSA-87 indexed signature — `"G"` (4627 B, 0 lead bytes)
+    MlDsa87 = "G", xizage(1, 1, 0, 6172, 0), Both, (MlDsa87Big);
+    /// ML-DSA-87 current-only indexed signature — `"H"`
+    MlDsa87Crt = "H", xizage(1, 1, 0, 6172, 0), CurrentOnly, (MlDsa87BigCrt);
     /// Ed448 indexed signature — `"0A"`
-    Ed448,
+    Ed448 = "0A", xizage(2, 2, 1, 156, 0), Both, (Ed448Big);
     /// Ed448 current-only indexed signature — `"0B"`
-    Ed448Crt,
+    Ed448Crt = "0B", xizage(2, 2, 1, 156, 0), CurrentOnly, (Ed448BigCrt);
+    /// ML-DSA-65 indexed signature — `"0G"` (3309 B, 0 lead bytes)
+    MlDsa65 = "0G", xizage(2, 2, 1, 4416, 0), Both, (MlDsa65Big);
+    /// ML-DSA-65 current-only indexed signature — `"0H"`
+    MlDsa65Crt = "0H", xizage(2, 2, 1, 4416, 0), CurrentOnly, (MlDsa65BigCrt);
+    /// SLH-DSA-SHAKE-192s indexed signature — `"0O"` (16224 B, 0 lead bytes)
+    SlhDsaShake192s = "0O", xizage(2, 2, 1, 21636, 0), Both, (SlhDsaShake192sBig);
+    /// SLH-DSA-SHAKE-192s current-only indexed signature — `"0P"`
+    SlhDsaShake192sCrt = "0P", xizage(2, 2, 1, 21636, 0), CurrentOnly, (SlhDsaShake192sBigCrt);
+    /// ML-DSA-44 indexed signature — `"1A"` (2420 B, 1 lead byte)
+    MlDsa44 = "1A", xizage(2, 2, 1, 3232, 1), Both, (MlDsa44Big);
+    /// ML-DSA-44 current-only indexed signature — `"1B"`
+    MlDsa44Crt = "1B", xizage(2, 2, 1, 3232, 1), CurrentOnly, (MlDsa44BigCrt);
+    /// SLH-DSA-SHAKE-128s indexed signature — `"1E"` (7856 B, 1 lead byte)
+    SlhDsaShake128s = "1E", xizage(2, 2, 1, 10480, 1), Both, (SlhDsaShake128sBig);
+    /// SLH-DSA-SHAKE-128s current-only indexed signature — `"1F"`
+    SlhDsaShake128sCrt = "1F", xizage(2, 2, 1, 10480, 1), CurrentOnly, (SlhDsaShake128sBigCrt);
+    /// SLH-DSA-SHAKE-256s indexed signature — `"1I"` (29792 B, 1 lead byte)
+    SlhDsaShake256s = "1I", xizage(2, 2, 1, 39728, 1), Both, (SlhDsaShake256sBig);
+    /// SLH-DSA-SHAKE-256s current-only indexed signature — `"1J"`
+    SlhDsaShake256sCrt = "1J", xizage(2, 2, 1, 39728, 1), CurrentOnly, (SlhDsaShake256sBigCrt);
     /// Ed25519 big indexed signature — `"2A"`
-    Ed25519Big,
+    Ed25519Big = "2A", xizage(2, 4, 2, 92, 0), Both, Big;
     /// Ed25519 big current-only indexed signature — `"2B"`
-    Ed25519BigCrt,
+    Ed25519BigCrt = "2B", xizage(2, 4, 2, 92, 0), CurrentOnly, Big;
     /// ECDSA secp256k1 big indexed signature — `"2C"`
-    ECDSA256k1Big,
+    ECDSA256k1Big = "2C", xizage(2, 4, 2, 92, 0), Both, Big;
     /// ECDSA secp256k1 big current-only indexed signature — `"2D"`
-    ECDSA256k1BigCrt,
+    ECDSA256k1BigCrt = "2D", xizage(2, 4, 2, 92, 0), CurrentOnly, Big;
     /// ECDSA P-256 big indexed signature — `"2E"`
-    ECDSA256r1Big,
+    ECDSA256r1Big = "2E", xizage(2, 4, 2, 92, 0), Both, Big;
     /// ECDSA P-256 big current-only indexed signature — `"2F"`
-    ECDSA256r1BigCrt,
+    ECDSA256r1BigCrt = "2F", xizage(2, 4, 2, 92, 0), CurrentOnly, Big;
+    /// ML-DSA-87 big indexed signature — `"2G"`
+    MlDsa87Big = "2G", xizage(2, 4, 2, 6176, 0), Both, Big;
+    /// ML-DSA-87 big current-only indexed signature — `"2H"`
+    MlDsa87BigCrt = "2H", xizage(2, 4, 2, 6176, 0), CurrentOnly, Big;
     /// Ed448 big indexed signature — `"3A"`
-    Ed448Big,
+    Ed448Big = "3A", xizage(2, 6, 3, 160, 0), Both, Big;
     /// Ed448 big current-only indexed signature — `"3B"`
-    Ed448BigCrt,
+    Ed448BigCrt = "3B", xizage(2, 6, 3, 160, 0), CurrentOnly, Big;
+    /// ML-DSA-65 big indexed signature — `"3G"`
+    MlDsa65Big = "3G", xizage(2, 6, 3, 4420, 0), Both, Big;
+    /// ML-DSA-65 big current-only indexed signature — `"3H"`
+    MlDsa65BigCrt = "3H", xizage(2, 6, 3, 4420, 0), CurrentOnly, Big;
+    /// SLH-DSA-SHAKE-192s big indexed signature — `"3O"`
+    SlhDsaShake192sBig = "3O", xizage(2, 6, 3, 21640, 0), Both, Big;
+    /// SLH-DSA-SHAKE-192s big current-only indexed signature — `"3P"`
+    SlhDsaShake192sBigCrt = "3P", xizage(2, 6, 3, 21640, 0), CurrentOnly, Big;
+    /// ML-DSA-44 big indexed signature — `"4A"`
+    MlDsa44Big = "4A", xizage(2, 6, 3, 3236, 1), Both, Big;
+    /// ML-DSA-44 big current-only indexed signature — `"4B"`
+    MlDsa44BigCrt = "4B", xizage(2, 6, 3, 3236, 1), CurrentOnly, Big;
+    /// SLH-DSA-SHAKE-128s big indexed signature — `"4E"`
+    SlhDsaShake128sBig = "4E", xizage(2, 6, 3, 10484, 1), Both, Big;
+    /// SLH-DSA-SHAKE-128s big current-only indexed signature — `"4F"`
+    SlhDsaShake128sBigCrt = "4F", xizage(2, 6, 3, 10484, 1), CurrentOnly, Big;
+    /// SLH-DSA-SHAKE-256s big indexed signature — `"4I"`
+    SlhDsaShake256sBig = "4I", xizage(2, 6, 3, 39732, 1), Both, Big;
+    /// SLH-DSA-SHAKE-256s big current-only indexed signature — `"4J"`
+    SlhDsaShake256sBigCrt = "4J", xizage(2, 6, 3, 39732, 1), CurrentOnly, Big;
 }
 
 impl IndexedSigCode {
-    /// Returns the CESR wire code string for this variant.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Ed25519 => "A",
-            Self::Ed25519Crt => "B",
-            Self::ECDSA256k1 => "C",
-            Self::ECDSA256k1Crt => "D",
-            Self::ECDSA256r1 => "E",
-            Self::ECDSA256r1Crt => "F",
-            Self::Ed448 => "0A",
-            Self::Ed448Crt => "0B",
-            Self::Ed25519Big => "2A",
-            Self::Ed25519BigCrt => "2B",
-            Self::ECDSA256k1Big => "2C",
-            Self::ECDSA256k1BigCrt => "2D",
-            Self::ECDSA256r1Big => "2E",
-            Self::ECDSA256r1BigCrt => "2F",
-            Self::Ed448Big => "3A",
-            Self::Ed448BigCrt => "3B",
-        }
-    }
-
-    /// Parses a hard code string back to the corresponding enum variant.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodeError::UnknownCode`] if `hard` does not match any known
-    /// indexed signature code.
-    pub fn from_hard(hard: &str) -> Result<Self, CodeError> {
-        match hard {
-            "A" => Ok(Self::Ed25519),
-            "B" => Ok(Self::Ed25519Crt),
-            "C" => Ok(Self::ECDSA256k1),
-            "D" => Ok(Self::ECDSA256k1Crt),
-            "E" => Ok(Self::ECDSA256r1),
-            "F" => Ok(Self::ECDSA256r1Crt),
-            "0A" => Ok(Self::Ed448),
-            "0B" => Ok(Self::Ed448Crt),
-            "2A" => Ok(Self::Ed25519Big),
-            "2B" => Ok(Self::Ed25519BigCrt),
-            "2C" => Ok(Self::ECDSA256k1Big),
-            "2D" => Ok(Self::ECDSA256k1BigCrt),
-            "2E" => Ok(Self::ECDSA256r1Big),
-            "2F" => Ok(Self::ECDSA256r1BigCrt),
-            "3A" => Ok(Self::Ed448Big),
-            "3B" => Ok(Self::Ed448BigCrt),
-            _ => Err(CodeError::UnknownCode(hard.to_owned())),
-        }
-    }
-
-    /// Returns the [`Xizage`] sizage entry for this code (from the cesride
-    /// reference table).
-    #[must_use]
-    pub const fn get_xizage(&self) -> Xizage {
-        match self {
-            Self::Ed25519
-            | Self::Ed25519Crt
-            | Self::ECDSA256k1
-            | Self::ECDSA256k1Crt
-            | Self::ECDSA256r1
-            | Self::ECDSA256r1Crt => Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0),
-            Self::Ed448 | Self::Ed448Crt => Xizage::new(2, 2, 1, XizageSize::Fixed(156), 0),
-            Self::Ed25519Big
-            | Self::Ed25519BigCrt
-            | Self::ECDSA256k1Big
-            | Self::ECDSA256k1BigCrt
-            | Self::ECDSA256r1Big
-            | Self::ECDSA256r1BigCrt => Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0),
-            Self::Ed448Big | Self::Ed448BigCrt => Xizage::new(2, 6, 3, XizageSize::Fixed(160), 0),
-        }
-    }
-
-    /// Returns the [`IndexMode`] for this code.
-    ///
-    /// `Both` variants carry a current index and a prior-next "ondex".
-    /// `CurrentOnly` variants carry only the current index.
-    #[must_use]
-    pub const fn mode(&self) -> IndexMode {
-        match self {
-            Self::Ed25519
-            | Self::ECDSA256k1
-            | Self::ECDSA256r1
-            | Self::Ed448
-            | Self::Ed25519Big
-            | Self::ECDSA256k1Big
-            | Self::ECDSA256r1Big
-            | Self::Ed448Big => IndexMode::Both,
-
-            Self::Ed25519Crt
-            | Self::ECDSA256k1Crt
-            | Self::ECDSA256r1Crt
-            | Self::Ed448Crt
-            | Self::Ed25519BigCrt
-            | Self::ECDSA256k1BigCrt
-            | Self::ECDSA256r1BigCrt
-            | Self::Ed448BigCrt => IndexMode::CurrentOnly,
-        }
-    }
-
-    /// Returns `true` if this is a "big" variant with a wider index field.
-    #[must_use]
-    pub const fn is_big(&self) -> bool {
-        match self {
-            Self::Ed25519
-            | Self::Ed25519Crt
-            | Self::ECDSA256k1
-            | Self::ECDSA256k1Crt
-            | Self::ECDSA256r1
-            | Self::ECDSA256r1Crt
-            | Self::Ed448
-            | Self::Ed448Crt => false,
-
-            Self::Ed25519Big
-            | Self::Ed25519BigCrt
-            | Self::ECDSA256k1Big
-            | Self::ECDSA256k1BigCrt
-            | Self::ECDSA256r1Big
-            | Self::ECDSA256r1BigCrt
-            | Self::Ed448Big
-            | Self::Ed448BigCrt => true,
-        }
-    }
-
-    /// Returns the raw signature size in bytes.
-    ///
-    /// Ed25519 and ECDSA (256-bit) signatures are 64 bytes.
-    /// Ed448 signatures are 114 bytes.
-    /// The size is the same regardless of small vs. big variants.
+    /// Returns the raw signature size in bytes, derived from the code's
+    /// validated [`Layout`] (the same for small and big variants).
     #[must_use]
     pub const fn raw_size(&self) -> usize {
-        match self {
-            Self::Ed25519
-            | Self::Ed25519Crt
-            | Self::Ed25519Big
-            | Self::Ed25519BigCrt
-            | Self::ECDSA256k1
-            | Self::ECDSA256k1Crt
-            | Self::ECDSA256k1Big
-            | Self::ECDSA256k1BigCrt
-            | Self::ECDSA256r1
-            | Self::ECDSA256r1Crt
-            | Self::ECDSA256r1Big
-            | Self::ECDSA256r1BigCrt => 64,
-
-            Self::Ed448 | Self::Ed448Crt | Self::Ed448Big | Self::Ed448BigCrt => 114,
-        }
+        self.layout().raw_bytes()
     }
 
     /// Returns the maximum index value this code can encode.
@@ -263,23 +252,22 @@ impl IndexedSigCode {
     /// `self` unchanged.
     #[must_use]
     pub const fn for_index(self, index: u32) -> Self {
-        if self.is_big() || index <= self.max_index() {
+        if index <= self.max_index() {
             return self;
         }
-        match self {
-            Self::Ed25519 => Self::Ed25519Big,
-            Self::Ed25519Crt => Self::Ed25519BigCrt,
-            Self::ECDSA256k1 => Self::ECDSA256k1Big,
-            Self::ECDSA256k1Crt => Self::ECDSA256k1BigCrt,
-            Self::ECDSA256r1 => Self::ECDSA256r1Big,
-            Self::ECDSA256r1Crt => Self::ECDSA256r1BigCrt,
-            Self::Ed448 => Self::Ed448Big,
-            Self::Ed448Crt => Self::Ed448BigCrt,
-            // Big variants are already handled above.
-            _ => self,
-        }
+        self.big_twin()
     }
 }
+
+/// Forces const evaluation of every row's layout, so a row that does not
+/// conserve bits cannot hide in a match arm no caller takes.
+const _: () = {
+    let mut i = 0;
+    while i < IndexedSigCode::ALL.len() {
+        assert!(IndexedSigCode::ALL[i].layout().qb64_chars() > 0);
+        i += 1;
+    }
+};
 
 /// Maps the first character of a CESR code to the hard (stable) size in
 /// characters.
@@ -358,67 +346,22 @@ mod tests {
     // ── get_xizage ──────────────────────────────────────────────────────
 
     #[rstest]
-    #[case(
-        IndexedSigCode::Ed25519,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(
-        IndexedSigCode::Ed25519Crt,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256k1,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256k1Crt,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256r1,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256r1Crt,
-        Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
-    )]
-    #[case(IndexedSigCode::Ed448, Xizage::new(2, 2, 1, XizageSize::Fixed(156), 0))]
-    #[case(
-        IndexedSigCode::Ed448Crt,
-        Xizage::new(2, 2, 1, XizageSize::Fixed(156), 0)
-    )]
-    #[case(
-        IndexedSigCode::Ed25519Big,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::Ed25519BigCrt,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256k1Big,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256k1BigCrt,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256r1Big,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::ECDSA256r1BigCrt,
-        Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0)
-    )]
-    #[case(
-        IndexedSigCode::Ed448Big,
-        Xizage::new(2, 6, 3, XizageSize::Fixed(160), 0)
-    )]
-    #[case(
-        IndexedSigCode::Ed448BigCrt,
-        Xizage::new(2, 6, 3, XizageSize::Fixed(160), 0)
-    )]
+    #[case(IndexedSigCode::Ed25519, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::Ed25519Crt, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::ECDSA256k1, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::ECDSA256k1Crt, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::ECDSA256r1, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::ECDSA256r1Crt, Xizage::new(1, 1, 0, 88, 0))]
+    #[case(IndexedSigCode::Ed448, Xizage::new(2, 2, 1, 156, 0))]
+    #[case(IndexedSigCode::Ed448Crt, Xizage::new(2, 2, 1, 156, 0))]
+    #[case(IndexedSigCode::Ed25519Big, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::Ed25519BigCrt, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::ECDSA256k1Big, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::ECDSA256k1BigCrt, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::ECDSA256r1Big, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::ECDSA256r1BigCrt, Xizage::new(2, 4, 2, 92, 0))]
+    #[case(IndexedSigCode::Ed448Big, Xizage::new(2, 6, 3, 160, 0))]
+    #[case(IndexedSigCode::Ed448BigCrt, Xizage::new(2, 6, 3, 160, 0))]
     fn xizage_values(#[case] code: IndexedSigCode, #[case] expected: Xizage) {
         assert_eq!(code.get_xizage(), expected);
     }

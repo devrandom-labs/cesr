@@ -30,7 +30,8 @@ use keri_events::MemberSetError;
 use keri_events::TelEvent;
 use keri_events::primitive::{BasicPrefix, Said};
 use keri_events::tel::{
-    BackedIssue, BackedRevoke, Issue, RegistryInception, RegistryRotation, Revoke,
+    BackedIssue, BackedRevoke, Issue, RegistryInception, RegistryInceptionFields, RegistryRotation,
+    RegistryRotationFields, Revoke,
 };
 use keri_events::toad::Toad;
 use keri_events::{ConfigTrait, Seal};
@@ -173,14 +174,17 @@ impl RegistryInceptionBuilder {
             Toad::exact(self.backer_threshold, self.backers.len()).map_err(BuilderError::from)?;
         // keripy `incept`: the registry identity IS the vcp SAID (i == d at
         // the default code), so the domain event stores no separate `i`.
-        let event = TelEvent::RegistryInception(RegistryInception::new_unchecked(
-            placeholder_said()?,
-            self.issuer,
-            self.config,
-            backer_threshold,
-            self.backers,
-            self.nonce,
-        ));
+        let event = TelEvent::RegistryInception(
+            RegistryInception::new(RegistryInceptionFields {
+                said: placeholder_said()?,
+                issuer: self.issuer,
+                config: self.config,
+                backer_threshold,
+                backers: self.backers,
+                nonce: self.nonce,
+            })
+            .map_err(BuilderError::from)?,
+        );
         event.serialize()
     }
 }
@@ -260,15 +264,18 @@ impl RegistryRotationBuilder {
             &self.backer_additions,
             &self.prior_backers,
         )?;
-        let event = TelEvent::RegistryRotation(RegistryRotation::new_unchecked(
-            placeholder_said()?,
-            self.registry,
-            self.prior,
-            Number::new(self.sn),
-            Toad::from_wire(self.backer_threshold),
-            self.backer_cuts,
-            self.backer_additions,
-        ));
+        let event = TelEvent::RegistryRotation(
+            RegistryRotation::new(RegistryRotationFields {
+                said: placeholder_said()?,
+                registry: self.registry,
+                prior: self.prior,
+                sn: Number::new(self.sn),
+                backer_threshold: Toad::from_wire(self.backer_threshold),
+                backer_cuts: self.backer_cuts,
+                backer_additions: self.backer_additions,
+            })
+            .map_err(BuilderError::from)?,
+        );
         event.serialize()
     }
 }
@@ -306,7 +313,7 @@ impl IssueBuilder {
     ///
     /// Returns [`CodecError`] on digest or version-string failure.
     pub fn build(self) -> Result<SerializedEvent, CodecError> {
-        let event = TelEvent::Issue(Issue::new_unchecked(
+        let event = TelEvent::Issue(Issue::new(
             placeholder_said()?,
             self.credential_said,
             self.registry_said,
@@ -353,7 +360,7 @@ impl RevokeBuilder {
     ///
     /// Returns [`CodecError`] on digest or version-string failure.
     pub fn build(self) -> Result<SerializedEvent, CodecError> {
-        let event = TelEvent::Revoke(Revoke::new_unchecked(
+        let event = TelEvent::Revoke(Revoke::new(
             placeholder_said()?,
             self.credential_said,
             self.registry_said,
@@ -398,16 +405,19 @@ impl BackedIssueBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`BuilderError::NonEventBackerAnchor`] when the anchor is
+    /// Returns [`BuilderError::BackedAnchor`] when the anchor is
     /// not the event-seal shape, or [`CodecError`] on digest failure.
     pub fn build(self) -> Result<SerializedEvent, CodecError> {
-        let event = TelEvent::BackedIssue(BackedIssue::new_unchecked(
-            placeholder_said()?,
-            self.credential_said,
-            self.registry_said,
-            self.anchor,
-            self.datetime,
-        ));
+        let event = TelEvent::BackedIssue(
+            BackedIssue::new(
+                placeholder_said()?,
+                self.credential_said,
+                self.registry_said,
+                self.anchor,
+                self.datetime,
+            )
+            .map_err(BuilderError::from)?,
+        );
         event.serialize()
     }
 }
@@ -445,16 +455,19 @@ impl BackedRevokeBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`BuilderError::NonEventBackerAnchor`] when the anchor is
+    /// Returns [`BuilderError::BackedAnchor`] when the anchor is
     /// not the event-seal shape, or [`CodecError`] on digest failure.
     pub fn build(self) -> Result<SerializedEvent, CodecError> {
-        let event = TelEvent::BackedRevoke(BackedRevoke::new_unchecked(
-            placeholder_said()?,
-            self.credential_said,
-            self.prior,
-            self.anchor,
-            self.datetime,
-        ));
+        let event = TelEvent::BackedRevoke(
+            BackedRevoke::new(
+                placeholder_said()?,
+                self.credential_said,
+                self.prior,
+                self.anchor,
+                self.datetime,
+            )
+            .map_err(BuilderError::from)?,
+        );
         event.serialize()
     }
 }

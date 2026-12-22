@@ -48,9 +48,12 @@ crypto = [
     "dep:argon2",
     "dep:blake2",
     "dep:blake3",
+    "dep:bytes",
     "dep:digest",
     "dep:ed25519-dalek",
+    "dep:fips205",
     "dep:k256",
+    "dep:libcrux-ml-dsa",
     "dep:p256",
     "dep:rand_core",
     "rand_core?/getrandom",
@@ -68,9 +71,22 @@ argon2 = { version = "0.5.3", default-features = false, features = ["alloc"], op
 base64 = { version = "0.22.1", default-features = false, optional = true }
 blake2 = { version = "0.10.6", default-features = false, optional = true }
 blake3 = { version = "1.8.3", default-features = false, optional = true }
+bytes = { version = "1.10.1", default-features = false, optional = true }
 digest = { version = "0.10.7", default-features = false, optional = true }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["rand_core"], optional = true }
+# FIPS 205 SLH-DSA, SHAKE `s` parameter sets only. Same RustCrypto generation
+# (rand_core 0.6, sha2/sha3 0.10) as the rest of the crypto stack.
+fips205 = { version = "0.5.0", default-features = false, features = [
+    "slh-dsa-shake-128s",
+    "slh-dsa-shake-192s",
+    "slh-dsa-shake-256s",
+], optional = true }
 k256 = { version = "0.13.4", default-features = false, features = ["ecdsa"], optional = true }
+# FIPS 204 ML-DSA. >= 0.0.13 is the floor deny.toml enforces (RUSTSEC-2026-0077).
+libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = [
+    "mldsa65",
+    "mldsa87",
+], optional = true }
 num-traits = { version = "0.2.19", default-features = false, optional = true }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"], optional = true }
 rand_core = { version = "0.6", default-features = false, optional = true }
@@ -100,7 +116,6 @@ serde_json = { version = "1.0.149", features = [
     "preserve_order",
     "raw_value",
 ] }
-tokio = { version = "1.49.0", default-features = false, features = ["rt", "macros"] }
 
 [[bench]]
 name = "base64"

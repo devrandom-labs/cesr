@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 28c8832a3bca8e07b4ef0aa46074628f2365f0aec6e91f306eaa17df6756d872 # shrinks to segments = [GenusSegment { genus: V2, domain: Text, shape: BodyOnly, signatures: 1 }], cuts = []
+cc 0f65521428e0452bf09aeffbbf4edf2a38fe023e7922bcd5c050fde40926fd57 # shrinks to segments = [GenusSegment { genus: V2, domain: Text, shape: Unenclosed(1), signatures: 1 }], cuts = []

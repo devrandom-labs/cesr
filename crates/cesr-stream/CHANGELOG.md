@@ -7,6 +7,122 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `impl From<FrameWorkLimits> for FrameLimits`: the engine limits the
+  stream scanner enforces for a work policy.
+
+- CESR genus 2.00 in `CesrStreamScanner`: a top-level genus-version counter
+  (`-_AAABAA`, `-_AAACAA`, text or binary) is its own frame
+  (`FrameKind::GenusSwitch`) and selects the counter table for later frames;
+  it also ends an open unenclosed frame. `CesrStreamScanner::with_genus`
+  starts a stream in a chosen table (`new` stays V1), `genus()` reports the
+  active table, and `RawFrameOffsets::{kind, genus}` describe each frame.
+  V2 bodies (19-byte `VersionStringV2`, JSON/CBOR/MessagePack) are sized by
+  the scanner; `MessageFramer` still accepts V1 bodies only.
+
+- `scanner`: `CesrStreamScanner<OpenStream | EndOfInput>`, a typestate sans-I/O
+  stream framer. `scan` returns a `#[must_use]` `StreamStep` (`Complete` with a
+  `NonZeroUsize` consumed count, `Incomplete` with a `NonZeroUsize` lower
+  bound, or `Malformed(FrameRejectReason)`); `into_eof` consumes the open
+  scanner, and the end-of-input scanner returns `FinalStep` (no `Incomplete`).
+  A body followed by unenclosed groups completes at the next cold start or at
+  end of input; a `-V` envelope completes its frame immediately.
+- Binary-domain (qb2) attachment groups are framed by transcoding only the
+  triplets the group grammar asks for, capped by the attachment budget.
+- `FrameWorkLimits` (`u32` body/attachment bytes, `u16` groups/signatures,
+  `u8` nesting depth), checked before the bytes they govern are walked or
+  transcoded.
+- `RawFrameOffsets` (body and attachment ranges plus attachment domain) and
+  `RawFrameOffsets::transcode_into`, lossless frame-wise T↔B transcoding that
+  composes over concatenation.
+
+### Changed (breaking)
+
+- CESR 2.00 group counters count payload quadlets, as keripy does (every
+  `Parser._*2` extractor sizes its group with `Counter.byteCount`), not
+  elements. This applies to every V2 element group, including the nested `-K`
+  inside `-X`/`-Y` transferable signature groups. Parsing locates the
+  declared payload first and its elements must tile it exactly: an element
+  crossing the boundary is `ParseError::Truncated`, and a payload not yet
+  buffered is `NeedBytes`. `Group::count()` still reports elements.
+  `CesrEncode<V2>` writes the payload's quadlet count. V2 groups encoded by
+  earlier releases (element-counted) no longer parse. keripy's genus-2.00
+  KEL and its nested `-X`/`-L`/`-M` attachments now parse and re-encode
+  byte-identically.
+- The signature and element limits are enforced while a V2 payload is
+  walked, nested signatures included. Counts that don't fit `usize` are
+  `ParseError::Overflow` rather than being capped at `usize::MAX`.
+
+- `RawFrameOffsets` gains `kind` and `genus`. After a body whose attachments
+  are in one domain, a lone `-` (text) or `0xFB` (binary) of the other domain
+  now waits for a second byte, since it may open a stream genus switch,
+  before rejecting `MixedAttachmentDomains`.
+
+- `ParseError::EnclosedContent { enclosure, found }` and the public
+  `group::EnclosureKind` (`AttachmentEnvelope`, `Bodies`, `PathedMaterial`):
+  enclosure payloads are scanned under their own grammar. Serialized bodies
+  (JSON/CBOR/MessagePack) are admitted only inside `-T`/`-U`; `-L` admits
+  CESR primitives and nested groups; `-V` admits nested groups only.
+
+- `group::EnclosureKind::NativeMaterial`: the six genus 2.00 families that
+  enclose CESR-native material — `-D` datagram segment, `-E` ESSR wrapper,
+  `-F`/`-G` native message body, `-I` generic map, `-J` generic list, and
+  their `--` big twins — are now scanned as enclosures. Their payloads admit
+  CESR primitives and nested groups, and the scanner applies
+  `max_signatures`, `max_nesting_depth`, the nested-group limit,
+  `ParseError::BinaryBodyEnclosure` and `ParseError::Truncated` inside them
+  exactly as it does inside `-C`/`-P`. A frame carrying a nested `-A`/`-B`
+  reports `AttachmentContent::BodyEnclosures`. They take no genus-version
+  override (keripy admits it only in `-A`/`-B`/`-C`): a selector inside is
+  `ParseError::GenusVersionNotAGroup`. Previously these payloads were not
+  inspected and reported no signatures or nesting.
+- A text `-_AAA` genus-version counter whose soft field is not Base64 is
+  rejected as a selector with `ParseError::Base64`, matching the binary
+  domain; it no longer falls through to the group reader after being
+  charged against the group budget.
+
+- Removed the `async` feature, the `codec` module (`CesrCodec`,
+  `MessageCodec`), and the `tokio-util`/`futures-core` dependencies. The crate
+  is sans-I/O only; drive `CesrStreamScanner` from any runtime.
+- Removed `ParseError::Io` and `From<std::io::Error> for ParseError`.
+- One frame's attachment groups must share a domain; a switch between text and
+  binary inside a frame is `FrameRejectReason::MixedAttachmentDomains`.
+- `ColdCode::detect` classifies a byte as `CesrBinary` only for a binary
+  counter lead (`0xF8..=0xFB`, first sextet `-`). Non-map `MessagePack` heads
+  (`0x90..=0x9F`, `0xC0..=0xDD`) and the other `0b111`-tritet bytes are
+  `ParseError::UnknownColdStart`. `From<Tritet> for ColdCode` is removed: a
+  tritet does not determine a frame's cold start.
+- Pathed-material groups (`-L`, `--L`) are enclosures: their path primitive is
+  skipped and their nested groups count against the signature, nested-group
+  and nesting-depth limits (`FrameLimits`, `FrameWorkLimits`).
+- `ParseError::BinaryBodyEnclosure`: a body-enclosing group (`-T`, `-U`) in
+  the binary domain is rejected at its counter, top-level or nested.
+- `RawFrameOffsets::attachment_content` returns the new `AttachmentContent`
+  (`Primitives` / `BodyEnclosures`); `transcode_into` refuses to re-encode
+  body enclosures into the binary domain with the new
+  `TranscodeError::BodyEnclosure`, leaving `out` unchanged.
+
+### Fixed
+
+- A truncated primitive or version head inside a complete `-L`, `-V`, `-T`
+  or `-U` enclosure is now `Truncated` (scanner: `Malformed(Truncated)`, in
+  binary-domain bytes for qb2 groups) instead of an internal `NeedBytes` that
+  made an open-stream scanner wait forever and bypass `max_attachment_bytes`.
+
+- `CesrStreamScanner`: a byte that opens no attachment group ends the current
+  frame, which is returned intact; the byte is then judged as the next cold
+  start. Previously a high-bit byte after a body stalled the stream, reported
+  a transcoded character that was never on the wire, and dropped the complete
+  frame. A standalone frame must start with a counter (`-` or `0xF8..=0xFB`).
+- `CesrStreamScanner`: a binary group's text window is bounded by what fits in
+  `usize`, so a `u32::MAX` attachment limit no longer overflows on 32-bit
+  targets (wasm32).
+- `GroupFrameCursor::new_v2` marks `-C`/`--C` as the attachment envelope.
+- A group cut off by the attachment budget now reports the byte position its
+  element would have reached (`max_bytes + missing`) instead of adding the
+  bytes past the budget twice.
+
 ## [0.7.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.6.0...cesr-stream-v0.7.0) - 2026-10-02
 
 ### Added

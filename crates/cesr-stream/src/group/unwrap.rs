@@ -14,10 +14,13 @@ use cesr::core::version::CesrVersion;
 use super::CesrGroup;
 use super::QuadletGroup;
 use crate::error::ParseError;
-use crate::parse::TextStream;
 
 /// Maximum nesting depth for `GenericGroup` unwrapping.
 const MAX_DEPTH: usize = 8;
+
+/// Text-domain size of a `KERIACDCGenusVersion` counter: `-_AAA` plus three
+/// soft characters.
+const GENUS_VERSION_LEN: usize = 8;
 
 impl QuadletGroup {
     /// Lazily unwrap this generic-group payload into its constituent groups,
@@ -125,35 +128,38 @@ impl UnwrapGeneric {
         Err(e)
     }
 
+    /// The counter table a genus-version counter's 18-bit soft value selects:
+    /// keripy reads it as `(value >> 12, value & 0xFFF)` = `(major, minor)`,
+    /// and only the major chooses the table.
+    pub(crate) const fn genus_of_soft_value(value: u32) -> Result<CesrVersion, ParseError> {
+        match value >> 12 {
+            1 => Ok(CesrVersion::V1),
+            2 => Ok(CesrVersion::V2),
+            major => Err(ParseError::UnsupportedGenusVersion { major }),
+        }
+    }
+
     /// Check an enclosed payload's optional genus-version selector. Return
     /// the active table and bytes consumed by the selector.
+    ///
+    /// Only the `-_AAA` hard code is a selector, and its soft field is then
+    /// decoded strictly, as the binary domain decodes it. Any other `-_`
+    /// counter is left to the group reader.
     pub(crate) fn check_genus_version_offset(
         input: &[u8],
         default: CesrVersion,
     ) -> Result<(CesrVersion, usize), ParseError> {
-        // KERIACDCGenusVersion has wire prefix "-_AAA" (hs=5), ss=3, fs=8.
-        // It starts with "-_" which is unique among counter codes.
-        if input.starts_with(b"-_") && input.len() < 8 {
-            return Err(ParseError::NeedBytes(8 - input.len()));
-        }
-        if input.len() < 8 {
+        if !input.starts_with(b"-_") {
             return Ok((default, 0));
         }
-
-        if input[0] == b'-' && input[1] == b'_' {
-            let mut ts = TextStream::new(input);
-            match ts.read_counter_v2() {
-                Ok((CounterCodeV2::KERIACDCGenusVersion, _count)) => {
-                    let genus_size = ts.offset();
-                    let soft_bytes = &input[5..8];
-                    let version = decode_genus_version(soft_bytes)?;
-                    Ok((version, genus_size))
-                }
-                _ => Ok((default, 0)),
-            }
-        } else {
-            Ok((default, 0))
-        }
+        let Some(counter) = input.get(..GENUS_VERSION_LEN) else {
+            return Err(ParseError::NeedBytes(GENUS_VERSION_LEN - input.len()));
+        };
+        counter
+            .strip_prefix(CounterCodeV2::KERIACDCGenusVersion.as_str().as_bytes())
+            .map_or(Ok((default, 0)), |soft| {
+                decode_genus_version(soft).map(|version| (version, GENUS_VERSION_LEN))
+            })
     }
 }
 
@@ -168,12 +174,7 @@ fn decode_genus_version(soft: &[u8]) -> Result<CesrVersion, ParseError> {
         source,
     })?;
     let value: u32 = cesr::b64::decode_int(soft_str)?;
-    let major = value >> 12;
-    match major {
-        1 => Ok(CesrVersion::V1),
-        2 => Ok(CesrVersion::V2),
-        _ => Err(ParseError::UnsupportedGenusVersion { major }),
-    }
+    UnwrapGeneric::genus_of_soft_value(value)
 }
 
 #[cfg(test)]
@@ -312,7 +313,7 @@ mod tests {
 
     #[test]
     fn unwrap_v2_mode() {
-        let mut inner = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut inner = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         inner.extend_from_slice(&build_siger_qb64(0));
         let group_bytes = Bytes::copy_from_slice(&inner);
         let group = QuadletGroup::new(group_bytes, CesrGroup::parse_bytes_v2);
@@ -369,7 +370,7 @@ mod tests {
         // Build inner content that starts with a KERIACDCGenusVersion counter
         // indicating V2, followed by a V2-encoded ControllerIdxSigs group.
         let genus_counter = build_genus_version_counter(2, 0);
-        let mut v2_group = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut v2_group = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         v2_group.extend_from_slice(&build_siger_qb64(0));
 
         // Wrap genus counter + V2 group inside a GenericGroup counter (V1)
@@ -435,6 +436,38 @@ mod tests {
             UnwrapGeneric::check_genus_version_offset(&genus, CesrVersion::V1).unwrap();
         assert_eq!(version, CesrVersion::V2);
         assert_eq!(size, 8);
+    }
+
+    /// A `-_AAA` selector decodes its soft field strictly: a character
+    /// outside the Base64 alphabet is an error, never "no selector here".
+    #[test]
+    fn check_genus_offset_rejects_a_malformed_soft_field() {
+        assert_eq!(
+            UnwrapGeneric::check_genus_version_offset(b"-_AAA***", CesrVersion::V1).unwrap_err(),
+            ParseError::Base64(cesr::b64::error::Error::InvalidBase64Char('*'))
+        );
+        assert_eq!(
+            UnwrapGeneric::check_genus_version_offset(b"-_AAADAA", CesrVersion::V1).unwrap_err(),
+            ParseError::UnsupportedGenusVersion { major: 3 }
+        );
+    }
+
+    /// Only the `-_AAA` hard code selects a genus; any other `-_` counter and
+    /// any other lead are left to the group reader with the table unchanged.
+    #[test]
+    fn check_genus_offset_leaves_other_counters_to_the_group_reader() {
+        for input in [&b"-_AABCAA"[..], b"-_***CAA", b"-AABAAAA", b"DAAAAAAA", b""] {
+            for default in [CesrVersion::V1, CesrVersion::V2] {
+                assert_eq!(
+                    UnwrapGeneric::check_genus_version_offset(input, default).unwrap(),
+                    (default, 0)
+                );
+            }
+        }
+        assert_eq!(
+            UnwrapGeneric::check_genus_version_offset(b"-_AAA", CesrVersion::V1).unwrap_err(),
+            ParseError::NeedBytes(3)
+        );
     }
 
     #[test]

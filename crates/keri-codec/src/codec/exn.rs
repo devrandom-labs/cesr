@@ -1,27 +1,27 @@
 //! Strict wire scanning and canonical rendering for the exn envelope.
 //!
-//! Mirrors `codec::acdc`: a borrowed span parser over the fixed v1 field
-//! order, verification through the generic [`crate::SadCodes`] machinery,
+//! Mirrors `codec::acdc`: a borrowed span parser over the fixed KERI 1.0 or
+//! KERI 2.00 field order, verification through the generic
+//! [`crate::SadCodes`] machinery,
 //! and a render side that emits keripy's exact bytes (embeds and `a`-block
 //! payloads verbatim).
 
 use core::ops::Range;
 
+use crate::codec::event::{EventHead, KeriVersionField, ParsedEvent};
+use crate::codec::field::Field;
 use crate::codec::scanner::Scanner;
 use crate::codec::{Encode, JsonWriter};
-use crate::error::{CodecError, InternalError, VersionGrammarError};
+use crate::error::{CodecError, InternalError};
 use crate::said::{SadCodes, infer_digest_code};
-use alloc::{
-    borrow::{Cow, ToOwned},
-    format,
-    vec::Vec,
-};
+use crate::serialize::{EventRef, HeadSlots, VersionSlot};
+use alloc::{borrow::Cow, vec::Vec};
 use cesr::core::matter::code::DigestCode;
-use cesr::core::version::{Protocol, SerializationKind, VERSION_STRING_LEN, VersionString};
-use keri_events::MessageType;
 use keri_events::acdc::SadBlock;
+use keri_events::primitive::Said;
+use keri_events::{Identifier, MessageType, ProtocolGenusVersion};
 
-use crate::exn::{Exn, ExnAttributes, ExnEmbeds};
+use crate::exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision, ExnSaid};
 use crate::traits::JsonLimits;
 
 /// A scanned exn body — the strict wire-view of a v1 exchange envelope.
@@ -33,7 +33,8 @@ pub(crate) struct ParsedExn<'a> {
     pub(crate) said: &'a str,
     /// Sender identifier (`i`).
     pub(crate) issuer: &'a str,
-    /// Receiver identifier (`rp`) — `None` for the wire `""` form.
+    /// Receiver identifier (`rp` in KERI 1.0, `ri` in KERI 2.00) — `None`
+    /// for the wire `""` form.
     pub(crate) reply_to: Option<&'a str>,
     /// Prior exchange SAID (`p`) — `None` for the wire `""` form.
     pub(crate) prior: Option<&'a str>,
@@ -45,8 +46,16 @@ pub(crate) struct ParsedExn<'a> {
     pub(crate) modifiers: &'a str,
     /// Attributes (`a`) — payload-map span or the ESSR SAID string.
     pub(crate) attributes: ExnAttributeSpan<'a>,
-    /// Embeds (`e`) — absent, empty, or the SAIDified per-label map.
-    pub(crate) embeds: ExnEmbedsSpan<'a>,
+    /// The protocol version's own fields as scanned.
+    pub(crate) revision: ExnRevisionSpan<'a>,
+}
+
+/// The version-specific fields as scanned: KERI 1.0 embeds (`e`) or the
+/// KERI 2.00 exchange identifier (`x`).
+#[derive(Debug)]
+pub(crate) enum ExnRevisionSpan<'a> {
+    Keri10 { embeds: ExnEmbedsSpan<'a> },
+    Keri20 { exchange: Option<&'a str> },
 }
 
 /// One `a` (attributes) value as scanned: the ESSR SAID string form or the
@@ -107,7 +116,10 @@ impl<'a> ParsedExn<'a> {
     /// not verify; [`InternalError::EventLayout`] for configuration
     /// breakage.
     pub(crate) fn verify_embeds(&self) -> Result<(), CodecError> {
-        let ExnEmbedsSpan::Map { map, said, entries } = &self.embeds else {
+        let ExnRevisionSpan::Keri10 {
+            embeds: ExnEmbedsSpan::Map { map, said, entries },
+        } = &self.revision
+        else {
             return Ok(());
         };
         // The embeds map's own `d` — a bare map (no version string), which
@@ -125,7 +137,9 @@ impl<'a> ParsedExn<'a> {
         Ok(())
     }
 
-    /// Parse and validate one exn body.
+    /// Parse and validate one exn body in the KERI 1.0 field order
+    /// `i,rp,p,dt,r,q,a[,e]` or the KERI 2.00 order `i,ri,x,p,dt,r,q,a`, as
+    /// its version field declares.
     ///
     /// # Errors
     ///
@@ -133,13 +147,28 @@ impl<'a> ParsedExn<'a> {
     /// field order, version grammar, or canonical value grammar; a missing
     /// `e`-map `d` is rejected where it should have appeared.
     pub(crate) fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        let mut sc = Scanner::with_budget(raw, limits.into());
-        Self::head(&mut sc)?;
+        let EventHead {
+            scanner: mut sc,
+            message_type,
+            protocol,
+        } = ParsedEvent::versioned_head(raw, limits)?;
+        ParsedEvent::require_message_type(&sc, &message_type, "exn")?;
+        sc.expect(",\"d\":")?;
         let said = sc.string()?;
         sc.expect(",\"i\":")?;
         let issuer = sc.string()?;
-        sc.expect(",\"rp\":")?;
-        let reply_to = sc.string()?;
+        let (reply_to, exchange) = match protocol {
+            ProtocolGenusVersion::Keri10 => {
+                sc.expect(",\"rp\":")?;
+                (sc.string()?, None)
+            }
+            ProtocolGenusVersion::Keri20 => {
+                sc.expect(",\"ri\":")?;
+                let receiver = sc.string()?;
+                sc.expect(",\"x\":")?;
+                (receiver, Some(sc.string()?))
+            }
+        };
         sc.expect(",\"p\":")?;
         let prior = sc.string()?;
         sc.expect(",\"dt\":")?;
@@ -151,12 +180,20 @@ impl<'a> ParsedExn<'a> {
         let modifiers = Self::span_str(&sc, q_span)?;
         sc.expect(",\"a\":")?;
         let attributes = Self::attribute_span(&mut sc)?;
-        let embeds = if sc.take_lit(",\"e\":")? {
-            Self::embeds_span(&mut sc)?
-        } else {
-            ExnEmbedsSpan::Absent
+        let revision = match exchange {
+            None => ExnRevisionSpan::Keri10 {
+                embeds: if sc.take_lit(",\"e\":")? {
+                    Self::embeds_span(&mut sc)?
+                } else {
+                    ExnEmbedsSpan::Absent
+                },
+            },
+            Some(exchange_id) => ExnRevisionSpan::Keri20 {
+                exchange: Self::optional_str(exchange_id.value),
+            },
         };
         sc.expect("}")?;
+        sc.finish()?;
 
         Ok(Self {
             said: said.value,
@@ -167,64 +204,12 @@ impl<'a> ParsedExn<'a> {
             route: route.value,
             modifiers,
             attributes,
-            embeds,
+            revision,
         })
     }
 
-    /// Scan and validate the fixed head `{"v":"<17-byte KERI JSON vstring>","t":"exn","d":`.
-    ///
-    /// The protocol must be `KERI` (the envelope is a `SerderKERI` event)
-    /// and the serialization JSON. The `d` value's opening quote is left
-    /// for the [`Scanner::string`] call that follows — same as the event
-    /// head, which stops after `"t":`. The vstring's declared size is
-    /// checked later by the generic `SadCodes::verify` — same as the ACDC
-    /// path.
-    fn head(sc: &mut Scanner<'a>) -> Result<(), CodecError> {
-        sc.expect("{\"v\":\"")?;
-        let vs_start = sc.pos;
-        let vs_end = vs_start
-            .checked_add(VERSION_STRING_LEN)
-            .ok_or_else(|| sc.err("17-byte version string"))?;
-        let vs_bytes = sc
-            .input
-            .get(vs_start..vs_end)
-            .ok_or_else(|| sc.err("17-byte version string"))?;
-        let (vs, rest) = VersionString::parse(vs_bytes).map_err(VersionGrammarError::from)?;
-        if !rest.is_empty() {
-            return Err(VersionGrammarError::InvalidVersionString(
-                "expected exactly a 17-byte version string".to_owned(),
-            )
-            .into());
-        }
-        if vs.proto() != Protocol::Keri {
-            return Err(VersionGrammarError::InvalidVersionString(format!(
-                "expected KERI protocol, got {}",
-                vs.proto().as_str()
-            ))
-            .into());
-        }
-        if vs.major() != 1 || vs.minor() != 0 {
-            return Err(VersionGrammarError::UnsupportedProtocolVersion {
-                protocol: vs.proto(),
-                major: vs.major(),
-                minor: vs.minor(),
-            }
-            .into());
-        }
-        if vs.kind() != SerializationKind::Json {
-            return Err(VersionGrammarError::InvalidVersionString(format!(
-                "expected JSON, got {}",
-                vs.kind().as_str()
-            ))
-            .into());
-        }
-        sc.pos = vs_end;
-        sc.expect("\",\"t\":\"exn\",\"d\":")?;
-        Ok(())
-    }
-
     /// A required field's optional semantics: the wire `""` form means
-    /// absent. keripy always emits the `rp` and `p` keys.
+    /// absent. keripy always emits the `rp`/`ri`, `x` and `p` keys.
     const fn optional_str(value: &'a str) -> Option<&'a str> {
         if value.is_empty() { None } else { Some(value) }
     }
@@ -309,34 +294,39 @@ impl ExnBodyRef<'_> {
 
     /// Render the body into `buf` (appending): the shared
     /// `{"v":"<zero-size>","t":"exn","d":"<placeholder>` head, then the
-    /// fixed v1 field order `i,rp,p,dt,r,q,a[,e]`. Returns the byte ranges
-    /// of the backpatchable slots: the version string's size field and the
-    /// outer SAID — both spliced by the [`crate::Serialize`] orchestration
-    /// (size first, then the digest over the size-patched body).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError`] for version-grammar failures, or
-    /// [`InternalError::EventLayout`] if a `Map` embeds value carries no
-    /// entries (unrepresentable through the builders and parser).
+    /// fixed KERI 1.0 field order `i,rp,p,dt,r,q,a[,e]` or the KERI 2.00
+    /// order `i,ri,x,p,dt,r,q,a`. Returns the byte ranges
+    /// of the backpatchable slots: the version string and the outer SAID —
+    /// both spliced by the [`crate::Serialize`] orchestration (size first,
+    /// then the digest over the size-patched body).
     pub(crate) fn render(
         &self,
         said_placeholder: &str,
         buf: &mut Vec<u8>,
     ) -> Result<ExnLayout, CodecError> {
-        let (size, said) = crate::serialize::EventRef::write_head(
+        let HeadSlots { version, said } = EventRef::write_head(
             buf,
             MessageType::Exn,
             said_placeholder,
-            SerializationKind::Json,
-        )?;
+            self.0.protocol().version_field()?,
+        );
 
         buf.extend_from_slice(b",\"i\":");
         self.0.issuer().encode(buf);
-        buf.extend_from_slice(b",\"rp\":");
+        buf.extend_from_slice(match self.0.revision() {
+            ExnRevision::Keri10 { .. } => b",\"rp\":".as_slice(),
+            ExnRevision::Keri20 { .. } => b",\"ri\":".as_slice(),
+        });
         match self.0.reply_to() {
             Some(reply_to) => reply_to.encode(buf),
             None => JsonWriter::write_str(buf, ""),
+        }
+        if let ExnRevision::Keri20 { exchange } = self.0.revision() {
+            buf.extend_from_slice(b",\"x\":");
+            match exchange {
+                Some(exchange_id) => exchange_id.encode(buf),
+                None => JsonWriter::write_str(buf, ""),
+            }
         }
         buf.extend_from_slice(b",\"p\":");
         match self.0.prior() {
@@ -378,15 +368,15 @@ impl ExnBodyRef<'_> {
             }
         }
         buf.push(b'}');
-        Ok(ExnLayout { size, said })
+        Ok(ExnLayout { version, said })
     }
 }
 
 /// The byte ranges of the two backpatchable slots inside a rendered exn
 /// body, as reported by [`ExnBodyRef::render`].
 pub(crate) struct ExnLayout {
-    /// The version string's six-hex size field.
-    pub(crate) size: Range<usize>,
+    /// The version string.
+    pub(crate) version: VersionSlot,
     /// The outer SAID placeholder in the `d` field.
     pub(crate) said: Range<usize>,
 }
@@ -400,13 +390,6 @@ impl<'a> ParsedExn<'a> {
     /// variant is unreachable for an empty scan (the scanner classifies `{}` as
     /// [`ExnEmbedsSpan::Empty`]).
     pub(crate) fn build(&self) -> Result<Exn<'a>, CodecError> {
-        use crate::codec::field::Field;
-        use keri_events::primitive::Said;
-
-        // `Identifier` is re-exported from the keri-events root, not
-        // `primitive` — the crate's own split.
-        use keri_events::Identifier;
-
         let said = Field::new("d", self.said).decode::<Said>()?;
         let issuer = Field::new("i", self.issuer).decode::<Identifier>()?;
         let reply_to = self
@@ -422,10 +405,34 @@ impl<'a> ParsedExn<'a> {
                 ExnAttributes::Said(Field::new("a", *value).decode::<Said>()?)
             }
             ExnAttributeSpan::Block(payload) => {
-                ExnAttributes::Block(SadBlock::new_unchecked(Cow::Borrowed(*payload)))
+                ExnAttributes::Block(SadBlock::verbatim(Cow::Borrowed(*payload)))
             }
         };
-        let embeds = match &self.embeds {
+        let revision = match &self.revision {
+            ExnRevisionSpan::Keri10 { embeds } => ExnRevision::Keri10 {
+                embeds: Self::build_embeds(embeds)?,
+            },
+            ExnRevisionSpan::Keri20 { exchange } => ExnRevision::Keri20 {
+                exchange: exchange
+                    .map(|value| Field::new("x", value).decode::<Said>())
+                    .transpose()?,
+            },
+        };
+        Ok(Exn::new(
+            ExnSaid::Verified(said),
+            issuer,
+            reply_to,
+            prior,
+            Cow::Borrowed(self.datetime),
+            Cow::Borrowed(self.route),
+            SadBlock::verbatim(Cow::Borrowed(self.modifiers)),
+            attributes,
+            revision,
+        ))
+    }
+
+    fn build_embeds(embeds: &ExnEmbedsSpan<'a>) -> Result<ExnEmbeds<'a>, CodecError> {
+        Ok(match embeds {
             ExnEmbedsSpan::Absent => ExnEmbeds::Absent,
             ExnEmbedsSpan::Empty => ExnEmbeds::Empty,
             ExnEmbedsSpan::Map {
@@ -439,22 +446,11 @@ impl<'a> ParsedExn<'a> {
                     .map(|(label, payload)| {
                         (
                             Cow::Borrowed(*label),
-                            SadBlock::new_unchecked(Cow::Borrowed(*payload)),
+                            SadBlock::verbatim(Cow::Borrowed(*payload)),
                         )
                     })
                     .collect(),
             },
-        };
-        Ok(Exn::new(
-            crate::exn::ExnSaid::Verified(said),
-            issuer,
-            reply_to,
-            prior,
-            Cow::Borrowed(self.datetime),
-            Cow::Borrowed(self.route),
-            SadBlock::new_unchecked(Cow::Borrowed(self.modifiers)),
-            attributes,
-            embeds,
-        ))
+        })
     }
 }

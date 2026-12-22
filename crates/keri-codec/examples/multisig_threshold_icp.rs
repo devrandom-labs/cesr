@@ -24,7 +24,7 @@ use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::VerKeyCode;
 use keri_codec::InceptionBuilder;
 use keri_codec::{Deserialize, Serialize};
-use keri_events::{InceptionEvent, SigningThreshold, VerifyingKey, WeightedThreshold};
+use keri_events::{InceptionEvent, SigningThreshold, VerifyingKey, Weight, WeightedThreshold};
 use std::error::Error;
 
 /// A deterministic Ed25519 `VerifyingKey` from a fill byte (stands in for a
@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let weighted = InceptionBuilder::new()
         .keys(vec![verfer(0xA1)?, verfer(0xB2)?, verfer(0xC3)?])
         .threshold(SigningThreshold::Weighted(WeightedThreshold::from_nested(
-            vec![vec![(1, 2), (1, 2), (1, 2)]],
+            vec![vec![Weight::new(1, 2)?; 3]],
         )?))
         .build()?;
     let weighted_json = std::str::from_utf8(weighted.as_bytes())?;

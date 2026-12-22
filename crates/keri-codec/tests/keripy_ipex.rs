@@ -192,7 +192,7 @@ fn rejected_by(err: &CodecError, why: &str) -> bool {
         "unknown_embed" => {
             matches!(
                 err,
-                CodecError::Deserialize(DeserializeError::UnknownEmbed(_, _))
+                CodecError::Deserialize(DeserializeError::UnknownEmbed { .. })
             )
         }
         "missing_field" => {
@@ -384,48 +384,53 @@ fn public_ipex_constructors_round_trip_every_route_and_embed_shape() -> Fallible
 fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
     let json = keri_codec::JsonLimits::new(4096, 64);
     let vectors = records(HAPPY)?;
-    let apply_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "apply")
-            .ok_or("missing apply vector")?
-            .clone(),
-    )?;
-    let offer_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "offer")
-            .ok_or("missing offer vector")?
-            .clone(),
-    )?;
-    let grant_record: HappyVector = serde_json::from_value(
-        vectors
-            .iter()
-            .find(|value| value["case"] == "grant")
-            .ok_or("missing grant vector")?
-            .clone(),
-    )?;
+    let record = |case: &str| -> Fallible<HappyVector> {
+        Ok(serde_json::from_value(
+            vectors
+                .iter()
+                .find(|value| value["case"] == case)
+                .ok_or_else(|| format!("missing {case} vector"))?
+                .clone(),
+        )?)
+    };
+    let (apply_record, offer_record, grant_record) =
+        (record("apply")?, record("offer")?, record("grant")?);
     let apply = Exn::deserialize(apply_record.raw.as_bytes(), json)?;
     let offer = Exn::deserialize(offer_record.raw.as_bytes(), json)?;
     let grant = Exn::deserialize(grant_record.raw.as_bytes(), json)?;
-    let bad = SadBlock::new_unchecked(Cow::Borrowed("{}"));
+    let bad = SadBlock::verbatim(Cow::Borrowed("{}"));
     let IpexMessage::Apply(apply_payload) = IpexMessage::parse(&apply, json)? else {
         return Err("apply vector decoded as another route".into());
     };
-    assert!(
+    let non_canonical = |result: Result<Exn<'_>, CodecError>, want: &'static str, byte: u8| {
+        matches!(
+            result,
+            Err(CodecError::Deserialize(DeserializeError::NonCanonical {
+                offset: 0,
+                expected,
+                found: Some(found),
+            })) if expected == want && found == byte
+        )
+    };
+    assert!(non_canonical(
         Exn::ipex_apply(
             apply.issuer(),
             apply.datetime(),
             "",
             apply_payload.schema(),
-            &SadBlock::new_unchecked(Cow::Borrowed("[]")),
+            &SadBlock::verbatim(Cow::Borrowed("[]")),
             apply_payload.recipient(),
-        )
-        .is_err()
-    );
-    assert!(Exn::ipex_offer(offer.issuer(), offer.datetime(), "", &bad, None, json).is_err());
+        ),
+        "JSON object",
+        b'[',
+    ));
+    assert!(non_canonical(
+        Exn::ipex_offer(offer.issuer(), offer.datetime(), "", &bad, None, json),
+        "{\"v\":\"",
+        b'{',
+    ));
     let valid_acdc = grant.embed("acdc").ok_or("grant acdc missing")?;
-    assert!(
+    assert!(non_canonical(
         Exn::ipex_grant(
             grant.issuer(),
             grant.datetime(),
@@ -436,10 +441,11 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             None,
             None,
             json
-        )
-        .is_err()
-    );
-    assert!(
+        ),
+        "{\"v\":\"",
+        b'{',
+    ));
+    assert!(non_canonical(
         Exn::ipex_grant(
             grant.issuer(),
             grant.datetime(),
@@ -450,9 +456,10 @@ fn public_ipex_constructors_reject_invalid_embedded_bodies() -> Fallible<()> {
             Some(&bad),
             None,
             json
-        )
-        .is_err()
-    );
+        ),
+        "{\"v\":\"",
+        b'{',
+    ));
     Ok(())
 }
 

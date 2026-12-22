@@ -107,15 +107,15 @@ impl Seal<'_> {
 pub struct OpaqueSeal<'a>(Cow<'a, str>);
 
 impl<'a> OpaqueSeal<'a> {
-    /// Wrap a payload verbatim, WITHOUT validation.
+    /// Wraps an anchor payload verbatim.
     ///
-    /// The caller guarantees `raw` is exactly one well-formed compact JSON
-    /// object. `keri-codec` enforces this on the read path (malformed anchors
-    /// fail as `DeserializeError::InvalidAnchor`); this crate is pure data and
-    /// never originates opaque payloads. Mirrors every other event type here:
-    /// a dumb constructor, with validation living in the codec (#193 P3).
+    /// Contract: `raw` is exactly one well-formed *compact* JSON object. This
+    /// crate does not parse JSON (validation was moved to the crate that owns
+    /// JSON, #193 P3), so the contract is the caller's: `keri-codec`
+    /// constructs opaque seals only from spans its `OpaqueScan` has accepted,
+    /// rejecting malformed anchors as `DeserializeError::InvalidAnchor`.
     #[must_use]
-    pub fn new_unchecked(raw: impl Into<Cow<'a, str>>) -> Self {
+    pub fn verbatim(raw: impl Into<Cow<'a, str>>) -> Self {
         Self(raw.into())
     }
 
@@ -253,21 +253,21 @@ mod tests {
     }
 
     #[test]
-    fn opaque_new_unchecked_stores_verbatim() {
-        // OpaqueSeal is pure verbatim data: `new_unchecked` performs no
+    fn opaque_verbatim_stores_payload_unchanged() {
+        // OpaqueSeal is pure verbatim data: `verbatim` performs no
         // validation (keri-codec's `OpaqueScan` owns compact-JSON validation
         // on the read path, #193 P3). The wrapper's contract is to store and
         // return the bytes unchanged and to detach cleanly to 'static.
         let raw = "{\"a\":\"b\",\"c\":[1,2,3]}";
 
-        let borrowed = OpaqueSeal::new_unchecked(raw);
+        let borrowed = OpaqueSeal::verbatim(raw);
         assert_eq!(borrowed.as_str(), raw);
 
-        let owned: OpaqueSeal<'static> = OpaqueSeal::new_unchecked(raw.to_owned());
+        let owned: OpaqueSeal<'static> = OpaqueSeal::verbatim(raw.to_owned());
         assert_eq!(owned.as_str(), raw);
 
         // Detaching preserves the exact bytes.
-        assert_eq!(OpaqueSeal::new_unchecked(raw).into_static().as_str(), raw);
+        assert_eq!(OpaqueSeal::verbatim(raw).into_static().as_str(), raw);
     }
 
     #[test]

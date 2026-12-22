@@ -120,7 +120,7 @@ impl<'a> Siger<'a> {
 
     /// Returns the full CESR-encoded size in characters.
     #[must_use]
-    pub fn full_size(&self) -> usize {
+    pub const fn full_size(&self) -> usize {
         self.indexer.full_size()
     }
 

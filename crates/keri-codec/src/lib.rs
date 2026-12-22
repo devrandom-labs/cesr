@@ -24,6 +24,8 @@ extern crate std;
 )]
 use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec, vec::Vec};
 
+/// BLID commitments over blinded attribute blocks.
+mod blid;
 /// Type-state builders for KERI events.
 #[allow(
     clippy::redundant_pub_crate,
@@ -32,6 +34,8 @@ use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec, vec:
 pub(crate) mod builder;
 /// Internal codec vocabulary: `Encode`/`Decode` over the canonical wire form.
 pub(crate) mod codec;
+/// The ACDC most-compact SAID algorithm.
+mod compact;
 /// Event deserialization from canonical JSON with SAID verification.
 #[allow(
     clippy::redundant_pub_crate,
@@ -79,25 +83,32 @@ mod keripy_parity;
 // are the sole (de)serialization entry points.
 pub use traits::{Deserialize, JsonLimits, Serialize};
 
+pub use blid::{BlidCommitment, BlindingSalt, RevealCandidates};
 pub use builder::{
     BackedIssueBuilder, BackedRevokeBuilder, DelegatedInceptionBuilder, DelegatedRotationBuilder,
     InceptionBuilder, InteractionBuilder, IssueBuilder, RegistryInceptionBuilder,
     RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
 };
+pub use codec::blindable::SerializedBlindableEvent;
+pub use compact::{CompactLeaf, MostCompactForm};
 pub use error::{
-    BuilderError, CodecError, DeserializeError, EventMessageError, FrameError, InternalError,
-    MessageError, OpaqueScanError, ReceiptMessageError, SadCodesError, SaidError,
-    VersionGrammarError,
+    BuilderError, CodecError, CompactSaidError, DeserializeError, EventMessageError, FrameError,
+    FrameSpanError, InternalError, MessageError, OpaqueScanError, ParsedFrameError,
+    ReceiptMessageError, SadCodesError, SaidError, VersionGrammarError,
 };
-pub use exn::{Exn, ExnAttributes, ExnEmbeds};
+pub use exn::{Exn, ExnAttributes, ExnDraft, ExnEmbeds, ExnRevision};
 pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };
 pub use message::{
-    EventMessage, ExnMessage, Message, MessageLimits, PathedAttachment, ReceiptCouple,
-    ReceiptMessage, RoutedMessage, TelMessage, TelSource, TransferableReceipt,
+    AttachmentRegion, CesrFrameLimits, EndorsementGroup, EventMessage, ExnMessage, FirstSeenGroup,
+    FirstSeenReplay, FrameSpan, Message, MessageLimits, ParsedCesrFrame, PathedAttachment,
+    ReceiptCouple, ReceiptMessage, RoutedMessage, SadPathAttachment, TelMessage, TelSource,
+    TransferableReceipt, TransposableAttachments,
 };
-pub use routed::{DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody};
+pub use routed::{
+    DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody, RoutedDraft, RoutedRevision,
+};
 pub use said::{ParsedSad, SAD_CODES_MAX, SadCodes};
 #[cfg(feature = "std")]
 pub use schema::{SchemaError, VerifiedSchema};

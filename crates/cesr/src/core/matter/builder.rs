@@ -127,6 +127,11 @@ impl MatterBuilder<Start> {
                 found: Matter::<MatterCode>::PAD.repeat(xs),
             }));
         }
+        if !is_b64_url_safe_charset(soft_tail) {
+            return Err(MatterBuildError::from(ValidationError::InvalidSoftFormat {
+                code: code.to_string(),
+            }));
+        }
         // Validate the soft tail's UTF-8 once; the &str is reused for the
         // variable-size fs computation below.
         let soft_tail_str = str::from_utf8(soft_tail)
@@ -158,7 +163,7 @@ impl MatterBuilder<Start> {
         temp.extend_from_slice(paw);
         let estimate = decoded_len_estimate(temp.len());
         let mut buf: Vec<u8> = Vec::with_capacity(estimate);
-        b64::URL_SAFE
+        b64::URL_SAFE_NO_PAD
             .decode_vec(temp, &mut buf)
             .map_err(|err| MatterBuildError::from(ParsingError::Base64(err)))?;
 
@@ -478,7 +483,9 @@ impl<'a, C: CesrCode> MatterBuilder<WithSoft<'a, C>> {
             ..
         } = mc.get_sizage();
         match size_type {
-            SizeType::Fixed(fixed_size) if ss > 0 && fixed_size == (hs + ss) => {
+            SizeType::Fixed(fixed_size)
+                if ss > 0 && fixed_size == u16::from(hs) + u16::from(ss) =>
+            {
                 let final_soft = extract_soft(mc, ss, xs, soft)?;
                 Ok(Matter::new(
                     code,
@@ -654,22 +661,19 @@ mod tests {
 
     #[test]
     fn qb64_fixed_code_rejects_non_utf8_soft() {
-        // Regression for the Task 1 review gap: `frame_size_of` returns early for
-        // FIXED codes without validating soft UTF-8, so `from_qualified_base64`
-        // retains a bare `str::from_utf8(soft_tail)?` to keep rejecting non-UTF-8
-        // soft on fixed ss>0 codes. Tag3 ('X') is fixed: hs=1, ss=3, xs=0, fs=4,
-        // so the three soft bytes are validated. Non-UTF-8 soft must be a typed
-        // InvalidUtf8 error, never accepted or a panic.
+        // Tag3 ('X') is fixed: hs=1, ss=3, xs=0, fs=4, so the three soft bytes
+        // are validated even though no size is decoded from them. Non-UTF-8
+        // soft is outside the Base64 alphabet: a typed InvalidSoftFormat
+        // error, never accepted or a panic.
         let bytes: &[u8] = &[b'X', 0xFF, 0xFF, 0xFF];
         let err = MatterBuilder::new()
             .from_qualified_base64(bytes)
             .expect_err("non-UTF-8 soft on fixed Tag3 must be rejected");
-        assert!(
-            matches!(
-                err,
-                MatterBuildError::Parsing(crate::core::matter::error::ParsingError::InvalidUtf8(_))
-            ),
-            "expected Parsing(InvalidUtf8), got {err:?}"
+        assert_eq!(
+            err,
+            MatterBuildError::Validation(ValidationError::InvalidSoftFormat {
+                code: String::from("X")
+            })
         );
     }
 

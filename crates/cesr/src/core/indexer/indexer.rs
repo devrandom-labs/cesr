@@ -9,9 +9,7 @@ use alloc::{string::String, vec, vec::Vec};
 use base64::{Engine, engine::general_purpose as b64};
 
 use super::code::IndexedSigCode;
-use super::xizage::XizageSize;
 use crate::b64::alphabet::B64_ALPHABET;
-use crate::b64::binary::ZeroLead;
 
 /// An indexed CESR primitive container.
 ///
@@ -70,13 +68,8 @@ impl<'a> Indexer<'a> {
 
     /// Returns the full CESR-encoded size in characters.
     #[must_use]
-    pub fn full_size(&self) -> usize {
-        match self.code.get_xizage().fs {
-            XizageSize::Fixed(n) => usize::from(n),
-            XizageSize::Variable => {
-                unreachable!("no variable-size indexed sig codes exist")
-            }
-        }
+    pub const fn full_size(&self) -> usize {
+        self.code.layout().qb64_chars()
     }
 
     /// Encodes this Indexer into its qualified Base64 (qb64) CESR wire format.
@@ -100,49 +93,20 @@ impl<'a> Indexer<'a> {
 
     /// Append this indexed primitive's canonical qb64 bytes to an existing
     /// buffer without allocating intermediate index strings or padded raw data.
-    ///
-    /// # Panics
-    ///
-    /// Only an inconsistent internal code table or an invalid test-only
-    /// unchecked value can violate the computed full size.
     pub fn append_qb64(&self, out: &mut Vec<u8>) {
+        let layout = self.code.layout();
         let xizage = self.code.get_xizage();
-        let hs = usize::from(xizage.hs);
-        let ss = usize::from(xizage.ss);
-        let os = usize::from(xizage.os);
-        let ls = usize::from(xizage.ls);
-        let fs = self.full_size();
-
-        let ms = ss - os; // main index size in b64 chars
-
-        // Pad size: number of zero bytes to prepend to raw before base64 encoding.
-        let ps = (3 - (self.raw.len() % 3)) % 3;
-
-        let code_str = self.code.as_str();
-        let cs = hs + ss;
-        let strip = ps - ls;
         let start = out.len();
-        out.resize(start + fs, 0);
-        let b64_start = cs - strip;
-        let written = ZeroLead {
-            raw: &self.raw,
-            bytes: ps,
-        }
-        .encode_into(&mut out[start + b64_start..]);
-        assert_eq!(
-            b64_start + written,
-            fs,
-            "qb64 length {} != expected fs {} for code {:?}",
-            b64_start + written,
-            fs,
-            self.code,
-        );
-        out[start..start + hs].copy_from_slice(code_str.as_bytes());
-        Self::write_index(self.index, &mut out[start + hs..start + hs + ms]);
-        Self::write_index(
-            self.ondex.unwrap_or(0),
-            &mut out[start + hs + ms..start + cs],
-        );
+        out.extend(core::iter::repeat_n(0, layout.qb64_chars()));
+        let text = &mut out[start..];
+        let (hard, soft) = text[..layout.code_chars()].split_at_mut(xizage.hs());
+        hard.copy_from_slice(self.code.as_str().as_bytes());
+        let (main, other) = soft.split_at_mut(xizage.ss() - xizage.os());
+        Self::write_index(self.index, main);
+        Self::write_index(self.ondex.unwrap_or(0), other);
+        let Ok(()) = layout.write_qb64_body(&self.raw, text) else {
+            unreachable!("Indexer raw length is fixed by its code's layout at construction")
+        };
     }
 
     #[allow(
@@ -164,8 +128,12 @@ impl<'a> Indexer<'a> {
     /// produces the compact binary encoding by base64-decoding the qb64 form.
     #[must_use]
     pub fn to_qb2(&self) -> Vec<u8> {
-        let qb64 = self.to_qb64();
-        b64::URL_SAFE_NO_PAD.decode(qb64).unwrap_or_default()
+        let mut qb64 = Vec::with_capacity(self.full_size());
+        self.append_qb64(&mut qb64);
+        let Ok(qb2) = b64::URL_SAFE_NO_PAD.decode(qb64) else {
+            unreachable!("append_qb64 writes whole quadlets of the URL-safe alphabet")
+        };
+        qb2
     }
 }
 

@@ -17,11 +17,12 @@
               invariant that fails"
 )]
 
-use cesr::b64::encode_int;
+use cesr::b64::{Qb64, encode_int};
 use cesr::core::counter::{CounterCodeV1, CounterCodeV2};
 use cesr::core::indexer::IndexerBuilder;
 use cesr::core::indexer::code::IndexedSigCode;
-use cesr_stream::{CesrGroup, FrameLimits, Groups, MessageFramer, V1, V2};
+use cesr_stream::scanner::{CesrStreamScanner, FrameRejectReason, FrameWorkLimits, StreamStep};
+use cesr_stream::{CesrGroup, FrameLimits, Groups, LimitKind, MessageFramer, V1, V2};
 use core::cell::Cell;
 use core::num::NonZeroUsize;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -133,7 +134,7 @@ fn build_controller_idx_sigs_stream(k: u32) -> Vec<u8> {
 fn build_controller_idx_sigs_stream_v2(k: u32) -> Vec<u8> {
     let mut stream = Vec::new();
     for i in 0..k {
-        stream.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1));
+        stream.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22));
         stream.extend_from_slice(&build_siger_qb64(i % 2));
     }
     stream
@@ -318,4 +319,57 @@ fn groups_v2_iteration_requested_bytes_scale_linearly() {
          remaining buffer would allocate roughly K*(K+1)/2 times the input length",
         stream_big_k.len()
     );
+}
+
+/// Hostile headers declaring 16 MiB of body or 64 MiB of attachments. Under limits
+/// that admit the declaration the scanner waits for the bytes and allocates
+/// only for bytes it has actually received (a binary counter's 4-character
+/// transcoding); under limits that refuse it the scanner rejects from the
+/// header and allocates nothing. Neither path reserves the declared size.
+#[test]
+fn hostile_declarations_allocate_only_for_received_bytes() {
+    let huge_envelope = b"--VBAAAA".to_vec();
+    let binary_envelope = Qb64(&huge_envelope).decode().expect("counter decodes");
+    let huge_body = b"{\"v\":\"KERI10JSONffffff_\"".to_vec();
+    let permissive = FrameWorkLimits {
+        max_body_bytes: u32::MAX,
+        max_attachment_bytes: u32::MAX,
+        max_attachment_groups: u16::MAX,
+        max_signatures: u16::MAX,
+        max_nesting_depth: u8::MAX,
+    };
+    let tight = FrameWorkLimits {
+        max_body_bytes: 4096,
+        max_attachment_bytes: 4096,
+        ..permissive
+    };
+    for header in [&huge_envelope, &binary_envelope, &huge_body] {
+        let (waiting, _, waiting_bytes) =
+            measure(|| CesrStreamScanner::new(permissive).scan(header));
+        assert!(
+            matches!(waiting, StreamStep::Incomplete { min_additional_bytes } if min_additional_bytes.get() >= 1 << 20),
+            "{waiting:?}"
+        );
+        assert!(
+            waiting_bytes <= 64,
+            "{waiting_bytes} bytes allocated for {header:?}"
+        );
+
+        let (step, allocations, bytes) = measure(|| CesrStreamScanner::new(tight).scan(header));
+        assert!(
+            matches!(
+                step,
+                StreamStep::Malformed(FrameRejectReason::LimitExceeded {
+                    kind: LimitKind::BodyBytes | LimitKind::AttachmentBytes,
+                    limit: 4096,
+                    ..
+                })
+            ),
+            "{step:?}"
+        );
+        assert!(
+            bytes <= 64,
+            "{allocations} allocations / {bytes} bytes for {header:?}"
+        );
+    }
 }

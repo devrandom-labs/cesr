@@ -2,6 +2,11 @@
 //! `Groups::over()` iterator (broadest), and message/version-string parsers.
 
 #[test]
+fn stream_scan() {
+    bolero::check!().for_each(|input: &[u8]| fuzz_common::stream_scan(input));
+}
+
+#[test]
 fn stream_parse_group() {
     bolero::check!().for_each(|input: &[u8]| fuzz_common::stream_parse_group(input));
 }

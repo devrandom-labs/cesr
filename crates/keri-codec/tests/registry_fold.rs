@@ -45,6 +45,7 @@ use common::{
     Fallible, Key, genesis, interaction, interaction_anchoring, plain_rotation, prefix_of,
     reseal_icp, reseal_spans, seed,
 };
+use keri_events::{RegistryInceptionFields, RegistryRotationFields};
 
 /// Integration-only host store used to retain the existing TEL verdict matrix
 /// while the public core owns only a management head and one credential head.
@@ -529,14 +530,15 @@ fn duplicate_backer_vcp_wire_and_fold_are_rejected() -> Fallible<()> {
         return Err("vcp fixture parsed as another event".into());
     };
     let duplicate = prefix_of(&backer);
-    let malformed = TelEvent::RegistryInception(RegistryInception::new_unchecked(
-        vcp.said().clone(),
-        vcp.issuer().clone(),
-        vcp.config().clone(),
-        Toad::exact(2, 2)?,
-        vec![duplicate.clone(), duplicate],
-        vcp.nonce().clone(),
-    ));
+    let malformed =
+        TelEvent::RegistryInception(RegistryInception::new_unchecked(RegistryInceptionFields {
+            said: vcp.said().clone(),
+            issuer: vcp.issuer().clone(),
+            config: vcp.config().to_vec(),
+            backer_threshold: Toad::exact(2, 2)?,
+            backers: vec![duplicate.clone(), duplicate],
+            nonce: vcp.nonce().clone(),
+        }));
     let serialized = malformed.serialize()?;
     assert!(matches!(
         TelEvent::deserialize(serialized.as_bytes(), keri_codec::JsonLimits::new(4096, 64)),
@@ -1700,15 +1702,16 @@ fn duplicate_backer_cut_vrt_wire_and_fold_are_rejected() -> Fallible<()> {
         return Err("vrt fixture parsed as another event".into());
     };
     let cut = prefix_of(&backer);
-    let malformed = TelEvent::RegistryRotation(RegistryRotation::new_unchecked(
-        body.said().clone(),
-        body.registry().clone(),
-        body.prior().clone(),
-        body.sn(),
-        body.backer_threshold(),
-        vec![cut.clone(), cut],
-        body.backer_additions().clone(),
-    ));
+    let malformed =
+        TelEvent::RegistryRotation(RegistryRotation::new_unchecked(RegistryRotationFields {
+            said: body.said().clone(),
+            registry: body.registry().clone(),
+            prior: body.prior().clone(),
+            sn: body.sn(),
+            backer_threshold: body.backer_threshold(),
+            backer_cuts: vec![cut.clone(), cut],
+            backer_additions: body.backer_additions().to_vec(),
+        }));
     let serialized = malformed.serialize()?;
     assert!(matches!(
         TelEvent::deserialize(serialized.as_bytes(), keri_codec::JsonLimits::new(4096, 64)),
@@ -1718,13 +1721,15 @@ fn duplicate_backer_cut_vrt_wire_and_fold_are_rejected() -> Fallible<()> {
     ));
     let hostile = Tel {
         event: TelEvent::RegistryRotation(RegistryRotation::new_unchecked(
-            serialized.said().clone().into_static(),
-            body.registry().clone(),
-            body.prior().clone(),
-            body.sn(),
-            body.backer_threshold(),
-            vec![prefix_of(&backer), prefix_of(&backer)],
-            body.backer_additions().clone(),
+            RegistryRotationFields {
+                said: serialized.said().clone().into_static(),
+                registry: body.registry().clone(),
+                prior: body.prior().clone(),
+                sn: body.sn(),
+                backer_threshold: body.backer_threshold(),
+                backer_cuts: vec![prefix_of(&backer), prefix_of(&backer)],
+                backer_additions: body.backer_additions().to_vec(),
+            },
         )),
         bytes: serialized.as_bytes().to_vec(),
         said: serialized.said().clone().into_static(),
@@ -1762,15 +1767,16 @@ fn vrt_zero_toad_rejected_against_resolved_backers() -> Fallible<()> {
         return Err("vrt fixture parsed as another event".into());
     };
     let bad_threshold = Toad::from_wire(0);
-    let malformed = TelEvent::RegistryRotation(RegistryRotation::new_unchecked(
-        body.said().clone(),
-        body.registry().clone(),
-        body.prior().clone(),
-        body.sn(),
-        bad_threshold,
-        vec![],
-        vec![],
-    ));
+    let malformed =
+        TelEvent::RegistryRotation(RegistryRotation::new_unchecked(RegistryRotationFields {
+            said: body.said().clone(),
+            registry: body.registry().clone(),
+            prior: body.prior().clone(),
+            sn: body.sn(),
+            backer_threshold: bad_threshold,
+            backer_cuts: vec![],
+            backer_additions: vec![],
+        }));
     let serialized = malformed.serialize()?;
     let parsed =
         TelEvent::deserialize(serialized.as_bytes(), keri_codec::JsonLimits::new(4096, 64))?;

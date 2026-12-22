@@ -14,6 +14,9 @@ keywords = ["keri", "cesr", "identity", "events"]
 default = ["std"]
 std = ["alloc", "cesr/std", "thiserror/std"]
 alloc = ["cesr/alloc"]
+# Unchecked all-field constructors (`new_unchecked`) for forging test events.
+# Test-only: production consumers must never enable it.
+test-utils = []
 
 [dependencies]
 cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = ["core"] }

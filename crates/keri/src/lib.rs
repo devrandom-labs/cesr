@@ -85,6 +85,7 @@ extern crate alloc;
 extern crate std;
 
 mod authority;
+mod blindable_registry;
 /// Credential issuer, registry and TEL-status judgments.
 pub mod credential;
 #[cfg(feature = "credential-verification")]
@@ -101,12 +102,14 @@ pub mod duplicity;
 pub mod error;
 #[cfg(feature = "credential-verification")]
 pub mod ipex;
+mod kram;
 /// Out-of-band receipt validation as pure judgments (K5).
 pub mod receipt;
 /// The registry-state fold: TEL registry and credential lifecycle (P5).
 pub mod registry;
 /// Computed key state for a KERI identifier.
 pub mod state;
+mod timestamp;
 pub(crate) mod verification;
 
 #[cfg(feature = "wire")]
@@ -116,25 +119,34 @@ mod wire;
 pub use wire::{AuthenticatedLogsQuery, DiscoveryJudge};
 
 pub use authority::{Authority, Commitment, Establishment, Verified, Witnessing};
+pub use blindable_registry::{
+    BlindableRegistryRejection, BlindableRegistryState, RegistryHeadState,
+};
 pub use credential::{CredentialError, CredentialVerifier};
 #[cfg(feature = "credential-verification")]
 pub use credential_wire::{
     ChainCredential, CredentialEvidence, CredentialVerificationError, CredentialVerificationLimits,
 };
 pub use custody::{
-    Custodian, CustodyError, KeyCommitment, KeySpec, PathConvention, SaltyCustodian, SaltyParams,
+    Custodian, CustodyError, CustodyPhase, InceptionKeySpec, KeyCommitment, KeyCoordinates,
+    KeySuite, PathConvention, RotationKeySpec, SaltyCustodian, SaltyParams, SaltyStretcher,
+    StretchedKey,
 };
 pub use delegation::{AnchoredDelegation, DelegationEvidence};
 pub use discovery::{
     DiscoveryError, DiscoveryReply, DiscoverySigner, DiscoveryVerdict, ReplyVersion,
 };
-pub use duplicity::{DelegationContest, EvidenceError, SameSnVerdict};
+pub use duplicity::{DelegationContest, DelegationKind, EvidenceError, SameSnVerdict};
 pub use error::{
     DelegationError, Disposition, EvidenceKind, ExchangeError, RegistryRejection,
     RegistryStructuralError, Rejection, StructuralError, TransferabilityError, WitnessSetError,
 };
 #[cfg(feature = "credential-verification")]
 pub use ipex::{IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits};
+pub use kram::{
+    KramAcceptance, KramAuth, KramError, KramPolicy, KramPolicyError, KramRequest, KramTransaction,
+    KramWindows,
+};
 pub use receipt::{
     ReceiptError, ReceiptedEvent, ReceiptorEstablishment, TransferableEndorsement, WitnessIndex,
 };
@@ -142,7 +154,11 @@ pub use registry::{
     AcceptedTelAnchor, CredentialState, CredentialStatus, RegistryState, SignedTel,
     TelAnchorCoordinate, TelEvidence,
 };
-pub use state::{EstablishmentRef, KeyState, KeyStateSnapshot, Signed, Transferability};
+pub use state::{
+    EstablishmentRef, KeyState, KeyStateSnapshot, Signed, SnapshotConsistencyError,
+    SnapshotDecodeError, SnapshotEncodeError, SnapshotField, Transferability,
+};
+pub use timestamp::{TimestampError, UtcTimestamp};
 
 #[cfg(test)]
 mod tests {

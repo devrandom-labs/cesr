@@ -144,7 +144,21 @@
               partitionType = "count";
             }
           );
-          cesr-doctest = craneLib.cargoDocTest (commonArgs // { inherit cargoArtifacts; });
+          # The all-features run covers every runnable example; the sealed
+          # run builds keri-events without `test-utils`, where the
+          # `compile_fail,E0599` doctests prove `new_unchecked` is absent.
+          cesr-doctest = craneLib.mkCargoDerivation (
+            commonArgs
+            // {
+              inherit cargoArtifacts;
+              pnameSuffix = "-doctest";
+              buildPhaseCargoCommand = ''
+                cargo test --offline --doc --workspace --all-features
+                cargo test --offline --doc -p keri-events --no-default-features --features std
+              '';
+              installPhase = "mkdir -p $out";
+            }
+          );
 
           # Public README commands are executable examples, not merely
           # all-target compile fixtures. Keep the run in the vendored Nix

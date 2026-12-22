@@ -14,14 +14,11 @@ keywords = ["cesr", "keri", "streaming", "parsing"]
 default = ["std"]
 std = ["alloc", "cesr/std", "thiserror/std"]
 alloc = ["cesr/alloc"]
-async = ["std", "dep:tokio-util", "dep:futures-core"]
 
 [dependencies]
 bytes = { version = "1.10.1", default-features = false }
 cesr = { package = "cesr-rs", path = "../cesr", version = "0.12", default-features = false, features = ["core", "b64"] }
-futures-core = { version = "0.3.31", default-features = false, optional = true }
 thiserror = { workspace = true }
-tokio-util = { version = "0.7.15", default-features = false, features = ["codec"], optional = true }
 
 [dev-dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
@@ -32,7 +29,6 @@ proptest = "1.10.0"
 rstest = "0.26.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["float_roundtrip", "preserve_order", "raw_value"] }
-tokio = { version = "1.49.0", default-features = false, features = ["rt", "macros"] }
 
 [[bench]]
 name = "matter"

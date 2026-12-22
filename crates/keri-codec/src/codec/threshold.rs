@@ -21,7 +21,7 @@ use crate::codec::field::FromWire;
 use crate::codec::scanner::Scanner;
 use crate::codec::{Decode, Encode, JsonWriter};
 use crate::error::{CodecError, DeserializeError};
-use keri_events::{SigningThreshold, ThresholdForm, Toad, WeightedThreshold};
+use keri_events::{SigningThreshold, ThresholdForm, Toad, Weight, WeightedThreshold};
 
 /// A `kt`/`nt` threshold value as it appears on the wire.
 #[derive(Debug)]
@@ -137,26 +137,25 @@ impl Encode for CountField {
 impl ThresholdField<'_> {
     /// Render one weight fraction the way keripy's `Tholder.sith` does: whole
     /// values collapse to their integer string (`0`, `1`), everything else stays
-    /// `num/den`. A zero denominator is malformed (rejected by both
-    /// `SigningThreshold::check_well_formed` and the deserializer) but must
-    /// render as a plain fraction rather than dividing by zero.
-    fn weight_to_string(num: u64, den: u64) -> String {
-        if den != 0 && (num == 0 || num == den) {
-            format!("{}", num / den)
+    /// `num/den` unreduced, so the wire spelling survives a round trip.
+    fn weight_to_string(weight: Weight) -> String {
+        let (num, den) = (weight.numerator(), weight.denominator().get());
+        if num == 0 {
+            String::from("0")
+        } else if num == den {
+            String::from("1")
         } else {
             format!("{num}/{den}")
         }
     }
-}
 
-impl ThresholdField<'_> {
-    fn weight_clause(buf: &mut Vec<u8>, clause: &[(u64, u64)]) {
+    fn weight_clause(buf: &mut Vec<u8>, clause: &[Weight]) {
         buf.push(b'[');
-        for (idx, (num, den)) in clause.iter().enumerate() {
+        for (idx, weight) in clause.iter().enumerate() {
             if idx > 0 {
                 buf.push(b',');
             }
-            JsonWriter::write_str(buf, &Self::weight_to_string(*num, *den));
+            JsonWriter::write_str(buf, &Self::weight_to_string(*weight));
         }
         buf.push(b']');
     }
@@ -218,7 +217,7 @@ impl<'a> FromWire<&'a ParsedTholder<'a>> for SigningThreshold {
                 s.parse::<u64>().map_err(|_| threshold_num_err(field, s))?,
             )),
             ParsedTholder::Weighted(clauses) => {
-                let nested: Vec<Vec<(u64, u64)>> = clauses
+                let nested: Vec<Vec<Weight>> = clauses
                     .iter()
                     .map(|clause| clause.iter().map(|w| parse_weight(field, w)).collect())
                     .collect::<Result<_, DeserializeError>>()?;
@@ -256,34 +255,24 @@ fn count_err(field: &'static str, s: &str) -> DeserializeError {
     }
 }
 
-/// Parse one weight fraction (`"1/2"` or a whole `"1"`), rejecting a zero
-/// denominator: a `(n, 0)` weight previously survived parse and could reach
-/// `weight_to_string`'s `num / den` on re-render (bug probe:
-/// `parse_weight_rejects_zero_denominator`, mirrored in this module's tests).
-fn parse_weight(field: &'static str, s: &str) -> Result<(u64, u64), DeserializeError> {
-    if let Some((num_s, den_s)) = s.split_once('/') {
-        let num = num_s
-            .parse::<u64>()
-            .map_err(|_| threshold_num_err(field, s))?;
-        let den = den_s
-            .parse::<u64>()
-            .map_err(|_| threshold_num_err(field, s))?;
-        if den == 0 {
-            return Err(threshold_num_err(field, s));
-        }
-        Ok((num, den))
-    } else {
-        Ok((
-            s.parse::<u64>().map_err(|_| threshold_num_err(field, s))?,
-            1,
-        ))
-    }
+/// Parse one weight fraction (`"1/2"` or a whole `"0"`/`"1"`) into a
+/// [`Weight`]: a non-decimal component is a primitive error, a zero
+/// denominator or a value above one is [`DeserializeError::InvalidWeight`]
+/// (keripy `Tholder.weight` requires `0 <= w <= 1`).
+fn parse_weight(field: &'static str, s: &str) -> Result<Weight, DeserializeError> {
+    let decimal = |part: &str| part.parse::<u64>().map_err(|_| threshold_num_err(field, s));
+    let (num, den) = match s.split_once('/') {
+        Some((num, den)) => (decimal(num)?, decimal(den)?),
+        None => (decimal(s)?, 1),
+    };
+    Weight::new(num, den).map_err(|source| DeserializeError::InvalidWeight { field, source })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::codec::field::Field;
+    use keri_events::WeightError;
 
     #[test]
     fn tholder_shapes() {
@@ -341,8 +330,16 @@ mod tests {
         ));
     }
 
+    fn weight(num: u64, den: u64) -> Weight {
+        Weight::new(num, den).unwrap()
+    }
+
     fn weighted_threshold(clauses: Vec<Vec<(u64, u64)>>) -> SigningThreshold {
-        SigningThreshold::Weighted(WeightedThreshold::from_nested(clauses).unwrap())
+        let nested = clauses
+            .into_iter()
+            .map(|clause| clause.into_iter().map(|(n, d)| weight(n, d)).collect())
+            .collect();
+        SigningThreshold::Weighted(WeightedThreshold::from_nested(nested).unwrap())
     }
 
     // write_tholder — canonical location for flatten/nest/empty rendering.
@@ -365,21 +362,6 @@ mod tests {
             .encode(&mut buf);
             assert_eq!(core::str::from_utf8(&buf).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn write_tholder_zero_denominator_renders_without_panicking() {
-        // Bug probe (ported from the deleted tholder_to_json test): a (0, 0)
-        // weight previously hit `0 / 0` and panicked. Malformed weights must
-        // render as a plain fraction; rejection happens at parse/validation.
-        let tholder = weighted_threshold(vec![vec![(0, 0), (1, 0)]]);
-        let mut buf = Vec::new();
-        ThresholdField {
-            threshold: &tholder,
-            form: ThresholdForm::HexString,
-        }
-        .encode(&mut buf);
-        assert_eq!(core::str::from_utf8(&buf).unwrap(), r#"["0/0","1/0"]"#);
     }
 
     #[test]
@@ -447,20 +429,36 @@ mod tests {
     }
 
     #[test]
-    fn signing_threshold_lift_rejects_zero_denominator() {
-        // Bug probe: "0/0" and "1/0" previously parsed into (0,0)/(1,0), and
-        // a (0,0) weight made re-serialization divide by zero (panic on
-        // untrusted-derived data). Must fail while the bug exists.
-        assert!(matches!(
-            Field::new("kt", &ParsedTholder::Weighted(vec![vec!["0/0"]]))
-                .decode::<SigningThreshold>(),
-            Err(DeserializeError::InvalidPrimitive { field: "kt", .. })
-        ));
-        assert!(matches!(
-            Field::new("kt", &ParsedTholder::Weighted(vec![vec!["1/0"]]))
-                .decode::<SigningThreshold>(),
-            Err(DeserializeError::InvalidPrimitive { field: "kt", .. })
-        ));
+    fn signing_threshold_lift_rejects_weights_outside_zero_to_one() {
+        // Bug probe: "0/0" and "1/0" once parsed and later divided by zero
+        // on re-render; "3/2" parsed although keripy `Tholder.weight`
+        // rejects any weight above one, so decode(encode(x)) diverged from
+        // keripy. All three must be InvalidWeight with the exact rule.
+        for (wire, expected) in [
+            ("0/0", WeightError::ZeroDenominator { numerator: 0 }),
+            ("1/0", WeightError::ZeroDenominator { numerator: 1 }),
+            (
+                "3/2",
+                WeightError::ExceedsOne {
+                    numerator: 3,
+                    denominator: 2,
+                },
+            ),
+            (
+                "2",
+                WeightError::ExceedsOne {
+                    numerator: 2,
+                    denominator: 1,
+                },
+            ),
+        ] {
+            let pt = ParsedTholder::Weighted(vec![vec![wire]]);
+            let rejected = match Field::new("nt", &pt).decode::<SigningThreshold>() {
+                Err(DeserializeError::InvalidWeight { field, source }) => Some((field, source)),
+                _ => None,
+            };
+            assert_eq!(rejected, Some(("nt", expected)), "{wire}");
+        }
     }
 
     // Overflow boundaries: the conversion layer between parsed decimal/hex
@@ -511,21 +509,23 @@ mod tests {
 
     #[test]
     fn weight_to_string_exact_mapping() {
-        // Whole values collapse to their integer string; everything else —
-        // including malformed zero denominators and unreduced fractions —
-        // stays num/den verbatim (keripy does not reduce).
-        assert_eq!(ThresholdField::weight_to_string(0, 1), "0");
-        assert_eq!(ThresholdField::weight_to_string(1, 1), "1");
-        assert_eq!(ThresholdField::weight_to_string(2, 2), "1");
-        assert_eq!(ThresholdField::weight_to_string(u64::MAX, u64::MAX), "1");
-        assert_eq!(ThresholdField::weight_to_string(1, 2), "1/2");
-        assert_eq!(ThresholdField::weight_to_string(2, 4), "2/4");
-        assert_eq!(ThresholdField::weight_to_string(3, 2), "3/2");
-        assert_eq!(ThresholdField::weight_to_string(0, 0), "0/0");
-        assert_eq!(ThresholdField::weight_to_string(1, 0), "1/0");
-        assert_eq!(
-            ThresholdField::weight_to_string(u64::MAX, 1),
-            "18446744073709551615/1"
-        );
+        // Whole values collapse to their integer string; proper fractions
+        // stay num/den verbatim and unreduced, so the wire spelling a SAID
+        // commits to survives a round trip.
+        for ((num, den), expected) in [
+            ((0, 1), "0"),
+            ((0, u64::MAX), "0"),
+            ((1, 1), "1"),
+            ((2, 2), "1"),
+            ((u64::MAX, u64::MAX), "1"),
+            ((1, 2), "1/2"),
+            ((2, 4), "2/4"),
+            (
+                (u64::MAX - 1, u64::MAX),
+                "18446744073709551614/18446744073709551615",
+            ),
+        ] {
+            assert_eq!(ThresholdField::weight_to_string(weight(num, den)), expected);
+        }
     }
 }

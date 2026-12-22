@@ -52,6 +52,7 @@ use super::FrameKind;
 use super::Group;
 use super::GroupKind;
 use super::NestedSigCursor;
+use super::QuadletPayload;
 use super::V1FrameKind;
 use super::V1GroupKind;
 use super::private;
@@ -69,14 +70,28 @@ fn nested_controller_sigs(
     let mut ts = TextStream::new(input);
     ts.skip_counter()?;
     let counter_size = ts.offset();
-    let sub_count = match version {
-        CesrVersion::V1 => TextStream::new(input).read_counter_v1()?.1,
-        CesrVersion::V2 => TextStream::new(input).read_counter_v2()?.1,
+    let (sub_count, end) = match version {
+        CesrVersion::V1 => {
+            let sub_count = TextStream::new(input).read_counter_v1()?.1;
+            for _ in 0..sub_count {
+                ts.skip_indexer()?;
+            }
+            (sub_count, ts.offset())
+        }
+        CesrVersion::V2 => {
+            let quadlets = TextStream::new(input).read_counter_v2()?.1;
+            let payload = QuadletPayload::at(ts.remaining(), quadlets)?;
+            let sub_count = payload.elements(|sig| {
+                let mut sig_stream = TextStream::new(sig);
+                sig_stream.skip_indexer()?;
+                Ok(sig_stream.offset())
+            })?;
+            let end = counter_size
+                .checked_add(payload.bytes().len())
+                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
+            (sub_count, end)
+        }
     };
-    for _ in 0..sub_count {
-        ts.skip_indexer()?;
-    }
-    let end = ts.offset();
     let raw = Bytes::copy_from_slice(&input[counter_size..end]);
     Ok((ControllerIdxSigs::new(raw, sub_count, version), end))
 }
@@ -953,8 +968,16 @@ mod tests {
         Group::parse(&Bytes::copy_from_slice(input), 0, count, CesrVersion::V1).unwrap()
     }
 
-    fn parse_v2<K: GroupKind>(input: &[u8], count: u32) -> (Group<K>, Bytes) {
-        Group::parse(&Bytes::copy_from_slice(input), 0, count, CesrVersion::V2).unwrap()
+    /// Parse the first `elements` elements of `input` as a CESR 2.00 group:
+    /// the counter declares their quadlet size, which the parser then walks
+    /// back into an element count.
+    fn parse_v2<K: GroupKind>(input: &[u8], elements: u32) -> (Group<K>, Bytes) {
+        let mut len = 0;
+        for _ in 0..elements {
+            len += K::skip(&input[len..], CesrVersion::V2).unwrap();
+        }
+        let quadlets = u32::try_from(len / 4).unwrap();
+        Group::parse(&Bytes::copy_from_slice(input), 0, quadlets, CesrVersion::V2).unwrap()
     }
 
     // ── ControllerIdxSig ─────────────────────────────────────────────────
@@ -1690,7 +1713,7 @@ mod tests {
             let parent_end = parent_start + parent.len();
 
             let (group, _rest) =
-                BlindedStateQuadruples::parse(&parent, 0, 1, CesrVersion::V2).unwrap();
+                BlindedStateQuadruples::parse(&parent, 0, 34, CesrVersion::V2).unwrap();
             let raw_ptr = group.raw_bytes().as_ptr() as usize;
 
             assert!(

@@ -4,7 +4,9 @@
 //! sizing, and counter-delimited attachment groups (V1.0 and V2.0 code
 //! tables; all parsed groups are fully owned, `'static`). It slices spans
 //! and parses groups; it never interprets an event body — that is the
-//! protocol codec's job. Primary entry point: [`MessageFramer`].
+//! protocol codec's job. Primary entry point: [`CesrStreamScanner`], which
+//! frames text and binary streams; [`MessageFramer`] remains for text-only V1
+//! callers.
 //!
 //! Attachment groups mirror how [`core`](cesr::core) models primitives with
 //! its one generic `Matter<'a, C>` carrier: `group::Group<K>` carries every
@@ -61,11 +63,8 @@ pub mod version;
 )]
 pub(crate) mod parse;
 
-/// Tokio codec implementations for async CESR stream decoding (`async` implies `std`).
-#[cfg(feature = "async")]
-pub mod codec;
-#[cfg(feature = "async")]
-pub use codec::{CesrCodec, MessageCodec};
+/// Typestate sans-I/O stream scanning in the text and binary domains.
+pub mod scanner;
 
 // Root re-export policy: the crate root headlines only the cross-module
 // entry types — the framing headliners ([`MessageFramer`], [`CesrGroup`], the
@@ -78,7 +77,12 @@ pub use cold::Tritet;
 pub use error::{LimitKind, ParseError, SpanKind};
 pub use framing::{FrameLimits, FrameSpan, MessageFramer};
 pub use group::CesrGroup;
+pub use group::EnclosureKind;
 pub use group::Groups;
+pub use scanner::{
+    CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason, FrameWorkLimits,
+    OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
+};
 pub use version::CesrEncode;
 pub use version::V1;
 pub use version::V2;
@@ -87,7 +91,7 @@ pub use version::Version;
 /// Re-exports of the traits and headliner types for stream framing.
 pub mod prelude {
     #[doc(no_inline)]
-    pub use crate::{CesrEncode, CesrGroup, MessageFramer};
+    pub use crate::{CesrEncode, CesrGroup, CesrStreamScanner, MessageFramer};
 }
 
 #[cfg(test)]

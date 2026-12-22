@@ -16,15 +16,17 @@ use core::ops::Range;
 use keri_events::primitive::Said;
 use keri_events::{
     Acdc, DelegatedInceptionEvent, DelegatedRotationEvent, Identifier, InceptionEvent,
-    InteractionEvent, KeriEvent, MessageType, Receipt, RotationEvent, TelEvent,
+    InteractionEvent, KeriEvent, MessageType, Receipt, RotationEvent, Seal, TelEvent,
 };
 
 use crate::codec::acdc::{AcdcBodyRef, ParsedAcdc};
 use crate::codec::exn::ExnBodyRef;
 use crate::codec::field::Field;
 use crate::codec::tel::{TelBodyRef, TelSadConfig};
+use crate::deserialize::opaque_scan::OpaqueScan;
 use crate::error::{
-    CodecError, DeserializeError, FrameError, InternalError, SaidError, VersionGrammarError,
+    BuilderError, CodecError, DeserializeError, FrameError, InternalError, SaidError,
+    VersionGrammarError,
 };
 use crate::exn::Exn;
 use crate::said::SadCodes;
@@ -33,7 +35,7 @@ use bytes::BytesMut;
 use cesr::core::counter::CounterCodeV1;
 use cesr::core::matter::code::CesrCode;
 use cesr::core::primitives::Saider;
-use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError};
+use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError, VersionField};
 use cesr_stream::encode::EncodeCount;
 use cesr_stream::error::{ParseError, SpanKind};
 use cesr_stream::group::{
@@ -322,14 +324,7 @@ impl Serialize for Exn<'_> {
         let layout = view.render(&placeholder, &mut buf)?;
 
         let size = buf.len();
-        let size_u32 = u32::try_from(size)
-            .ok()
-            .filter(|s| *s <= VERSION_SIZE_MAX)
-            .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                field: "size",
-                max: VERSION_SIZE_MAX,
-            }))?;
-        SadCodes::patch_slot(&mut buf, &layout.size, format!("{size_u32:06x}").as_bytes())?;
+        layout.version.backpatch(&mut buf, size)?;
 
         let computed = Saider::digest(code, &buf).map_err(SaidError::from)?;
         let said = Said::from_matter(computed);
@@ -533,12 +528,53 @@ impl<'e> From<&'e KeriEvent<'e>> for EventRef<'e> {
 /// writer's `render` returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EventLayout {
-    /// The six-hex-digit size field inside the version string.
-    pub size: Range<usize>,
+    /// The version string, backpatched with the measured size.
+    pub version: VersionSlot,
     /// The `d` field's qb64 SAID value (placeholder until spliced).
     pub said: Range<usize>,
     /// The `i` field's qb64 value for double-SAID events (`icp`/`dip`).
     pub prefix: Option<Range<usize>>,
+}
+
+/// The rendered version string of a body and the frame it was rendered
+/// in, so the measured size is backpatched through the version owner's own
+/// grammar rather than by re-deriving the size field's offset and width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VersionSlot {
+    /// Byte range of the whole version string.
+    pub span: Range<usize>,
+    /// The zero-size field the span currently holds.
+    pub field: VersionField,
+}
+
+impl VersionSlot {
+    /// Overwrite the version string with one declaring `size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VersionError::FieldOverflow`] (wrapped) if `size` does not
+    /// fit the frame's size field.
+    pub(crate) fn backpatch(&self, buf: &mut [u8], size: usize) -> Result<(), CodecError> {
+        let rendered = u32::try_from(size)
+            .map_err(|_| VersionError::FieldOverflow {
+                field: "size",
+                max: VERSION_SIZE_MAX,
+            })
+            .and_then(|declared| self.field.with_size(declared))
+            .map_err(VersionGrammarError::from)?
+            .to_str();
+        SadCodes::patch_slot(buf, &self.span, rendered.as_bytes())
+    }
+}
+
+/// The two slots every head writer reports: the version string and the
+/// `d` placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeadSlots {
+    /// The version string.
+    pub version: VersionSlot,
+    /// The `d` field's placeholder value.
+    pub said: Range<usize>,
 }
 
 /// Body rendering for a [`SerializationKind`].
@@ -592,7 +628,32 @@ impl RenderBody for SerializationKind {
     }
 }
 
-impl EventRef<'_> {
+impl<'e> EventRef<'e> {
+    /// The event's anchored seals (`a`).
+    fn anchors(self) -> &'e [Seal<'e>] {
+        match self {
+            Self::Inception(e) => e.anchors(),
+            Self::Rotation(e) => e.anchors(),
+            Self::Interaction(e) => e.anchors(),
+            Self::DelegatedInception(e) => e.inception().anchors(),
+            Self::DelegatedRotation(e) => e.rotation().anchors(),
+        }
+    }
+
+    /// Enforces the [`OpaqueSeal`](keri_events::OpaqueSeal) contract on the
+    /// write path: every opaque anchor must be exactly one compact-JSON
+    /// object, as the read path requires of the wire.
+    fn check_opaque_anchors(self) -> Result<(), BuilderError> {
+        self.anchors()
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, seal)| match seal {
+                Seal::Opaque(raw) => OpaqueScan::check_payload(raw.as_str().as_bytes())
+                    .map_err(|source| BuilderError::InvalidOpaqueAnchor { index, source }),
+                _ => Ok(()),
+            })
+    }
+
     /// Serialize this event through the single canonical writer: render once
     /// with a placeholder SAID and zero-size version string, backpatch the
     /// measured size in place, compute the SAID over the size-corrected bytes,
@@ -607,6 +668,7 @@ impl EventRef<'_> {
     /// Returns [`CodecError`] if rendering fails or the event exceeds the
     /// version string's size capacity.
     pub(crate) fn serialize(self) -> Result<SerializedEvent, CodecError> {
+        self.check_opaque_anchors()?;
         let digest_code = self.said_code();
         let prefix_code = self.prefix_said_code();
         let placeholder = digest_code
@@ -628,14 +690,7 @@ impl EventRef<'_> {
         )?;
 
         let size = buf.len();
-        let size_u32 = u32::try_from(size)
-            .ok()
-            .filter(|s| *s <= VERSION_SIZE_MAX)
-            .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                field: "size",
-                max: VERSION_SIZE_MAX,
-            }))?;
-        SadCodes::patch_slot(&mut buf, &layout.size, format!("{size_u32:06x}").as_bytes())?;
+        layout.version.backpatch(&mut buf, size)?;
 
         // Both digests are computed over the SAME size-patched,
         // placeholder-filled buffer BEFORE either slot is spliced — keripy's
@@ -897,6 +952,7 @@ impl SerializedReceipt {
 #[allow(clippy::panic, reason = "panics are expected in test assertions")]
 mod tests {
     use super::*;
+    use crate::error::OpaqueScanError;
     use alloc::borrow::Cow;
     use cesr::core::matter::builder::MatterBuilder;
     use cesr::core::matter::code::{DigestCode, VerKeyCode};
@@ -905,8 +961,8 @@ mod tests {
     use keri_events::primitive::{BasicPrefix, Digest, VerifyingKey};
     use keri_events::toad::Toad;
     use keri_events::{
-        DelegatedInceptionEvent, DelegatedRotationEvent, InceptionEvent, InteractionEvent,
-        RotationEvent, ThresholdForm,
+        DelegatedInceptionEvent, DelegatedRotationEvent, InceptionEvent, InceptionFields,
+        InteractionEvent, OpaqueSeal, RotationEvent, RotationFields, Seal, ThresholdForm,
     };
 
     fn make_prefixer() -> BasicPrefix<'static> {
@@ -1080,50 +1136,108 @@ mod tests {
         }
     }
 
+    fn ixn_anchoring(payloads: &[&str]) -> InteractionEvent<'static> {
+        InteractionEvent::new(
+            make_prefixer().into(),
+            Number::new(1),
+            make_saider(),
+            make_saider(),
+            payloads
+                .iter()
+                .map(|raw| Seal::Opaque(OpaqueSeal::verbatim((*raw).to_owned())))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn opaque_anchor_round_trips_through_the_write_check() {
+        use crate::traits::Deserialize;
+        let event = ixn_anchoring(&["{\"app\":[1,2]}", "{}"]);
+        let serialized = event.serialize().unwrap();
+        let decoded =
+            InteractionEvent::deserialize(serialized.as_bytes(), crate::JsonLimits::new(4096, 64))
+                .unwrap();
+        assert_eq!(decoded.anchors(), event.anchors());
+        assert_eq!(
+            decoded.serialize().unwrap().as_bytes(),
+            serialized.as_bytes()
+        );
+    }
+
+    #[test]
+    fn malformed_opaque_anchor_is_rejected_on_write_with_its_index() {
+        type ScanCheck = fn(&OpaqueScanError) -> bool;
+        let cases: [(&str, ScanCheck); 6] = [
+            ("{\"a\":1}x", |e| {
+                matches!(e, OpaqueScanError::UnexpectedByte { offset: 7 })
+            }),
+            ("{\"a\": 1}", |e| {
+                matches!(e, OpaqueScanError::UnexpectedByte { offset: 5 })
+            }),
+            ("{\"a\":1", |e| matches!(e, OpaqueScanError::Truncated)),
+            ("[1]", |e| matches!(e, OpaqueScanError::NotAnObject)),
+            ("", |e| matches!(e, OpaqueScanError::NotAnObject)),
+            ("{\"a\":1,\"a\":2}", |e| {
+                matches!(e, OpaqueScanError::DuplicateKey { offset: 7 })
+            }),
+        ];
+        for (raw, expected) in cases {
+            let Err(err) = ixn_anchoring(&["{}", raw]).serialize() else {
+                panic!("{raw:?}: malformed anchor serialized");
+            };
+            let CodecError::Builder(BuilderError::InvalidOpaqueAnchor { index, source }) = &err
+            else {
+                panic!("{raw:?}: expected InvalidOpaqueAnchor, got {err:?}");
+            };
+            assert_eq!(*index, 1, "{raw:?}");
+            assert!(expected(source), "{raw:?}: wrong scan error {source:?}");
+        }
+    }
+
     #[test]
     fn serialize_dispatches_icp() {
-        let event = KeriEvent::Inception(InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        ));
+        let event = KeriEvent::Inception(InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        }));
         let result = event.serialize().unwrap();
         assert_eq!(result.message_type(), MessageType::Icp);
     }
 
     #[test]
     fn serialize_dispatches_rot() {
-        let event = KeriEvent::Rotation(RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        ));
+        let event = KeriEvent::Rotation(RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        }));
         let result = event.serialize().unwrap();
         assert_eq!(result.message_type(), MessageType::Rot);
     }
 
     #[test]
     fn serialize_dispatches_ixn() {
-        let event = KeriEvent::Interaction(InteractionEvent::new_unchecked(
+        let event = KeriEvent::Interaction(InteractionEvent::new(
             make_prefixer().into(),
             Number::new(1),
             make_saider(),
@@ -1137,20 +1251,20 @@ mod tests {
     #[test]
     fn serialize_dispatches_dip() {
         let event = KeriEvent::DelegatedInception(DelegatedInceptionEvent::new_unchecked(
-            InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![],
-                Toad::exact(0, 0).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            ),
+            InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![],
+                witness_threshold: Toad::exact(0, 0).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            }),
             make_prefixer().into(),
         ));
         let result = event.serialize().unwrap();
@@ -1160,21 +1274,21 @@ mod tests {
     #[test]
     fn serialize_dispatches_drt() {
         let event = KeriEvent::DelegatedRotation(DelegatedRotationEvent::new_unchecked(
-            RotationEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(1),
-                make_saider(),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![],
-                vec![],
-                Toad::from_wire(0),
-                vec![],
-                ThresholdForm::HexString,
-            ),
+            RotationEvent::new_unchecked(RotationFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(1),
+                said: make_saider(),
+                prior_event_said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witness_additions: vec![],
+                witness_removals: vec![],
+                witness_threshold: Toad::from_wire(0),
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            }),
         ));
         let result = event.serialize().unwrap();
         assert_eq!(result.message_type(), MessageType::Drt);
@@ -1262,42 +1376,42 @@ mod tests {
     // -----------------------------------------------------------------------
 
     fn probe_icp_event() -> InceptionEvent<'static> {
-        InceptionEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn probe_rot_event() -> RotationEvent<'static> {
-        RotationEvent::new_unchecked(
-            make_prefixer().into(),
-            Number::new(1),
-            make_saider(),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            vec![],
-            Toad::from_wire(0),
-            vec![],
-            ThresholdForm::HexString,
-        )
+        RotationEvent::new_unchecked(RotationFields {
+            prefix: make_prefixer().into(),
+            sn: Number::new(1),
+            said: make_saider(),
+            prior_event_said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witness_additions: vec![],
+            witness_removals: vec![],
+            witness_threshold: Toad::from_wire(0),
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     fn probe_ixn_event() -> InteractionEvent<'static> {
-        InteractionEvent::new_unchecked(
+        InteractionEvent::new(
             make_prefixer().into(),
             Number::new(1),
             make_saider(),
@@ -1307,20 +1421,20 @@ mod tests {
     }
 
     fn probe_self_addressing_icp_event() -> InceptionEvent<'static> {
-        InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(make_saider()),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        )
+        InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(make_saider()),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        })
     }
 
     #[test]
@@ -1339,20 +1453,20 @@ mod tests {
                 .build()
                 .unwrap(),
         );
-        let event = InceptionEvent::new_unchecked(
-            Identifier::SelfAddressing(prefix_said),
-            Number::new(0),
-            make_saider(),
-            vec![make_verfer()],
-            SigningThreshold::Simple(1),
-            vec![make_diger()],
-            SigningThreshold::Simple(1),
-            vec![],
-            Toad::exact(0, 0).unwrap(),
-            vec![],
-            vec![],
-            ThresholdForm::HexString,
-        );
+        let event = InceptionEvent::new_unchecked(InceptionFields {
+            prefix: Identifier::SelfAddressing(prefix_said),
+            sn: Number::new(0),
+            said: make_saider(),
+            keys: vec![make_verfer()],
+            threshold: SigningThreshold::Simple(1),
+            next_keys: vec![make_diger()],
+            next_threshold: SigningThreshold::Simple(1),
+            witnesses: vec![],
+            witness_threshold: Toad::exact(0, 0).unwrap(),
+            config: vec![],
+            anchors: vec![],
+            threshold_form: ThresholdForm::HexString,
+        });
         let ser = event.serialize().unwrap();
         // decode(encode(x)) preserves each field's own code...
         let parsed =
@@ -1573,41 +1687,42 @@ mod tests {
     mod icp {
         use super::*;
         use keri_events::ConfigTrait;
-        use keri_events::WeightedThreshold;
+        use keri_events::InceptionFields;
+        use keri_events::{Weight, WeightedThreshold};
         use serde_json::Value;
 
         fn make_event() -> InceptionEvent<'static> {
-            InceptionEvent::new_unchecked(
-                Identifier::SelfAddressing(make_saider()),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer()],
-                Toad::exact(1, 1).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            )
+            InceptionEvent::new_unchecked(InceptionFields {
+                prefix: Identifier::SelfAddressing(make_saider()),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_prefixer()],
+                witness_threshold: Toad::exact(1, 1).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            })
         }
 
         fn make_basic_event() -> InceptionEvent<'static> {
-            InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer()],
-                Toad::exact(1, 1).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            )
+            InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_prefixer()],
+                witness_threshold: Toad::exact(1, 1).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            })
         }
 
         #[test]
@@ -1718,26 +1833,26 @@ mod tests {
 
         #[test]
         fn serialize_icp_weighted_threshold() {
-            let event = InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer(), make_verfer()],
-                SigningThreshold::Weighted(
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer(), make_verfer()],
+                threshold: SigningThreshold::Weighted(
                     WeightedThreshold::from_nested(vec![
-                        vec![(1, 2), (1, 2)],
-                        vec![(1, 3), (1, 3), (1, 3)],
+                        vec![Weight::new(1, 2).unwrap(); 2],
+                        vec![Weight::new(1, 3).unwrap(); 3],
                     ])
                     .unwrap(),
                 ),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer()],
-                Toad::exact(1, 1).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            );
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_prefixer()],
+                witness_threshold: Toad::exact(1, 1).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let result = event.serialize().unwrap();
             let parsed: serde_json::Value = serde_json::from_slice(result.as_bytes()).unwrap();
             let kt = &parsed["kt"];
@@ -1755,20 +1870,20 @@ mod tests {
 
         #[test]
         fn serialize_icp_keys_and_witnesses() {
-            let event = InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer(), make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger(), make_diger(), make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer(), make_prefixer()],
-                Toad::exact(1, 2).unwrap(),
-                vec![],
-                vec![],
-                ThresholdForm::HexString,
-            );
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer(), make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger(), make_diger(), make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_prefixer(), make_prefixer()],
+                witness_threshold: Toad::exact(1, 2).unwrap(),
+                config: vec![],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let result = event.serialize().unwrap();
             let parsed: serde_json::Value = serde_json::from_slice(result.as_bytes()).unwrap();
 
@@ -1796,20 +1911,20 @@ mod tests {
 
         #[test]
         fn serialize_icp_config_traits() {
-            let event = InceptionEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(0),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer()],
-                Toad::exact(1, 1).unwrap(),
-                vec![ConfigTrait::EstOnly],
-                vec![],
-                ThresholdForm::HexString,
-            );
+            let event = InceptionEvent::new_unchecked(InceptionFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(0),
+                said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witnesses: vec![make_prefixer()],
+                witness_threshold: Toad::exact(1, 1).unwrap(),
+                config: vec![ConfigTrait::EstOnly],
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let result = event.serialize().unwrap();
             let parsed: serde_json::Value = serde_json::from_slice(result.as_bytes()).unwrap();
             let c = parsed["c"].as_array().unwrap();
@@ -1820,6 +1935,7 @@ mod tests {
 
     mod rot {
         use super::*;
+        use keri_events::RotationFields;
 
         fn make_event() -> RotationEvent<'static> {
             probe_rot_event()
@@ -1894,21 +2010,21 @@ mod tests {
 
         #[test]
         fn serialize_rot_witness_additions_removals() {
-            let event = RotationEvent::new_unchecked(
-                make_prefixer().into(),
-                Number::new(1),
-                make_saider(),
-                make_saider(),
-                vec![make_verfer()],
-                SigningThreshold::Simple(1),
-                vec![make_diger()],
-                SigningThreshold::Simple(1),
-                vec![make_prefixer(), make_prefixer()],
-                vec![make_prefixer()],
-                Toad::from_wire(1),
-                vec![],
-                ThresholdForm::HexString,
-            );
+            let event = RotationEvent::new_unchecked(RotationFields {
+                prefix: make_prefixer().into(),
+                sn: Number::new(1),
+                said: make_saider(),
+                prior_event_said: make_saider(),
+                keys: vec![make_verfer()],
+                threshold: SigningThreshold::Simple(1),
+                next_keys: vec![make_diger()],
+                next_threshold: SigningThreshold::Simple(1),
+                witness_additions: vec![make_prefixer(), make_prefixer()],
+                witness_removals: vec![make_prefixer()],
+                witness_threshold: Toad::from_wire(1),
+                anchors: vec![],
+                threshold_form: ThresholdForm::HexString,
+            });
             let result = event.serialize().unwrap();
             let parsed: serde_json::Value = serde_json::from_slice(result.as_bytes()).unwrap();
 
@@ -1971,7 +2087,7 @@ mod tests {
             let anchors: Vec<Seal> = (0..340_000)
                 .map(|_| Seal::Digest { d: make_saider() })
                 .collect();
-            let event = InteractionEvent::new_unchecked(
+            let event = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(1),
                 make_saider(),
@@ -2016,7 +2132,7 @@ mod tests {
 
         #[test]
         fn serialize_ixn_with_digest_seal() {
-            let event = InteractionEvent::new_unchecked(
+            let event = InteractionEvent::new(
                 make_prefixer().into(),
                 Number::new(3),
                 make_saider(),
@@ -2033,6 +2149,7 @@ mod tests {
 
     mod dip {
         use super::*;
+        use keri_events::InceptionFields;
         use serde_json::Value;
 
         fn identifier_qb64(id: &Identifier<'_>) -> String {
@@ -2044,20 +2161,20 @@ mod tests {
 
         fn make_event() -> DelegatedInceptionEvent<'static> {
             DelegatedInceptionEvent::new_unchecked(
-                InceptionEvent::new_unchecked(
-                    Identifier::SelfAddressing(make_saider()),
-                    Number::new(0),
-                    make_saider(),
-                    vec![make_verfer()],
-                    SigningThreshold::Simple(1),
-                    vec![make_diger()],
-                    SigningThreshold::Simple(1),
-                    vec![make_prefixer()],
-                    Toad::exact(1, 1).unwrap(),
-                    vec![],
-                    vec![],
-                    ThresholdForm::HexString,
-                ),
+                InceptionEvent::new_unchecked(InceptionFields {
+                    prefix: Identifier::SelfAddressing(make_saider()),
+                    sn: Number::new(0),
+                    said: make_saider(),
+                    keys: vec![make_verfer()],
+                    threshold: SigningThreshold::Simple(1),
+                    next_keys: vec![make_diger()],
+                    next_threshold: SigningThreshold::Simple(1),
+                    witnesses: vec![make_prefixer()],
+                    witness_threshold: Toad::exact(1, 1).unwrap(),
+                    config: vec![],
+                    anchors: vec![],
+                    threshold_form: ThresholdForm::HexString,
+                }),
                 make_prefixer().into(),
             )
         }

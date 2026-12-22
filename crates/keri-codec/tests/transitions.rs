@@ -15,7 +15,7 @@ use keri_codec::{
 };
 use keri_events::{
     ConfigTrait, InceptionEvent, KeriEvent, MemberSetError, MessageType, RotationEvent,
-    SigningThreshold, ThresholdForm, Toad, WeightedThreshold,
+    SigningThreshold, ThresholdBitmaskError, ThresholdForm, Toad, Weight, WeightedThreshold,
 };
 
 use common::{
@@ -28,6 +28,7 @@ use keri::{
     DelegationError, Disposition, EvidenceKind, KeyState, Rejection, Signed, StructuralError,
     WitnessSetError,
 };
+use keri_events::{InceptionFields, RotationFields};
 
 // ── Happy-path chains and establishment acceptance ──────────────────────────
 
@@ -179,9 +180,9 @@ fn multisig_inception_accepts_a_threshold_signed_set() -> Fallible<()> {
 #[test]
 fn weighted_threshold_inception_validates_when_signed() -> Fallible<()> {
     let (k0, k1, next) = (Key::new()?, Key::new()?, Key::new()?);
-    let weighted = SigningThreshold::Weighted(
-        WeightedThreshold::from_nested(vec![vec![(1, 2), (1, 2)]]).unwrap(),
-    );
+    let weighted = SigningThreshold::Weighted(WeightedThreshold::from_nested(vec![
+        vec![Weight::new(1, 2)?; 2],
+    ])?);
     let icp = inception_multi(&[&k0, &k1], &next, weighted)?;
 
     // Both half-weights signing sum to 1 and satisfy the clause.
@@ -265,20 +266,20 @@ fn duplicate_witness_wire_cannot_count_one_witness_twice() -> Fallible<()> {
     let (key, next, witness) = (Key::new()?, Key::new()?, Key::witness()?);
     let template = genesis(&key, &next)?;
     let duplicate = prefix_of(&witness);
-    let event = InceptionEvent::new_unchecked(
-        template.prefix,
-        Number::new(0),
-        template.said,
-        vec![key.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![commit(&next.verfer)?],
-        SigningThreshold::Simple(1),
-        vec![duplicate.clone(), duplicate],
-        Toad::exact(2, 2)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let event = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: template.prefix,
+        sn: Number::new(0),
+        said: template.said,
+        keys: vec![key.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![commit(&next.verfer)?],
+        next_threshold: SigningThreshold::Simple(1),
+        witnesses: vec![duplicate.clone(), duplicate],
+        witness_threshold: Toad::exact(2, 2)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let serialized = event.serialize()?;
     let controller = key.sign(serialized.as_bytes(), 0)?;
     let first_receipt = witness.sign(serialized.as_bytes(), 0)?;
@@ -329,20 +330,20 @@ fn transferable_witness_is_rejected_by_builder_wire_and_fold() -> Fallible<()> {
     ));
 
     let template = genesis(&controller, &next)?;
-    let malformed = InceptionEvent::new_unchecked(
-        template.prefix,
-        Number::new(0),
-        template.said,
-        vec![controller.verfer.clone()],
-        SigningThreshold::Simple(1),
-        vec![commit(&next.verfer)?],
-        SigningThreshold::Simple(1),
-        vec![witness],
-        Toad::exact(1, 1)?,
-        vec![],
-        vec![],
-        ThresholdForm::HexString,
-    );
+    let malformed = InceptionEvent::new_unchecked(InceptionFields {
+        prefix: template.prefix,
+        sn: Number::new(0),
+        said: template.said,
+        keys: vec![controller.verfer.clone()],
+        threshold: SigningThreshold::Simple(1),
+        next_keys: vec![commit(&next.verfer)?],
+        next_threshold: SigningThreshold::Simple(1),
+        witnesses: vec![witness],
+        witness_threshold: Toad::exact(1, 1)?,
+        config: vec![],
+        anchors: vec![],
+        threshold_form: ThresholdForm::HexString,
+    });
     let serialized = malformed.serialize()?;
     let controller_sig = controller.sign(serialized.as_bytes(), 0)?;
     let witness_sig = transferable.sign(serialized.as_bytes(), 0)?;
@@ -447,6 +448,63 @@ fn inception_without_next_keys_is_accepted_like_keripy() -> Fallible<()> {
     )?;
     let state = KeyState::incept(&icp.signed(vec![k0.sign(&icp.bytes, 0)?]))?;
     assert!(!state.is_transferable());
+    Ok(())
+}
+
+/// A next-key commitment larger than a signer set addresses could never be
+/// opened, so the event that makes it is refused where it is made: 128
+/// digests are accepted and 129 are not, at inception and at rotation.
+#[test]
+fn a_next_key_commitment_is_bounded_by_the_signer_capacity() -> Fallible<()> {
+    let (k0, k1) = (Key::new()?, Key::new()?);
+    let pool: Vec<Key> = (0..129).map(|_| Key::new()).collect::<Fallible<_>>()?;
+    let committed: Vec<&Key> = pool.iter().collect();
+    let incepting = |next: &[&Key]| {
+        inception_full(
+            &[&k0],
+            next,
+            SigningThreshold::Simple(1),
+            SigningThreshold::Simple(1),
+            &[],
+            0,
+            vec![],
+        )
+    };
+
+    let at_capacity = incepting(&committed[..128])?;
+    assert_eq!(seed(&at_capacity, &k0)?.next_keys().len(), 128);
+    let over_capacity = incepting(&committed)?;
+    assert!(matches!(
+        KeyState::incept(&over_capacity.signed(vec![k0.sign(&over_capacity.bytes, 0)?])),
+        Err(Rejection::SignerCapacity(
+            ThresholdBitmaskError::CapacityExceeded { count: 129 }
+        ))
+    ));
+
+    let icp = genesis(&k0, &k1)?;
+    let rotating = |next: &[&Key]| {
+        rotation(
+            &icp,
+            1,
+            RotationKeys {
+                reveal: &[&k1],
+                next,
+                threshold: SigningThreshold::Simple(1),
+                next_threshold: SigningThreshold::Simple(1),
+            },
+            WitnessChange::none(),
+        )
+    };
+    let widened = rotating(&committed[..128])?;
+    let state = seed(&icp, &k0)?.ingest(&widened.signed(vec![k1.sign(&widened.bytes, 0)?]))?;
+    assert_eq!(state.next_keys().len(), 128);
+    let overflowing = rotating(&committed)?;
+    assert!(matches!(
+        seed(&icp, &k0)?.ingest(&overflowing.signed(vec![k1.sign(&overflowing.bytes, 0)?])),
+        Err(Rejection::SignerCapacity(
+            ThresholdBitmaskError::CapacityExceeded { count: 129 }
+        ))
+    ));
     Ok(())
 }
 
@@ -1062,21 +1120,21 @@ fn rotation_zero_toad_with_a_witness_is_terminal() -> Fallible<()> {
     let KeriEvent::Rotation(body) = &valid.parsed else {
         return Err("rotation fixture parsed as another event".into());
     };
-    let malformed = RotationEvent::new_unchecked(
-        body.prefix().clone(),
-        body.sn(),
-        body.said().clone(),
-        body.prior_event_said().clone(),
-        body.keys().to_vec(),
-        body.threshold().clone(),
-        body.next_keys().to_vec(),
-        body.next_threshold().clone(),
-        body.witness_additions().to_vec(),
-        body.witness_removals().to_vec(),
-        Toad::from_wire(0),
-        body.anchors().to_vec(),
-        body.threshold_form(),
-    );
+    let malformed = RotationEvent::new_unchecked(RotationFields {
+        prefix: body.prefix().clone(),
+        sn: body.sn(),
+        said: body.said().clone(),
+        prior_event_said: body.prior_event_said().clone(),
+        keys: body.keys().to_vec(),
+        threshold: body.threshold().clone(),
+        next_keys: body.next_keys().to_vec(),
+        next_threshold: body.next_threshold().clone(),
+        witness_additions: body.witness_additions().to_vec(),
+        witness_removals: body.witness_removals().to_vec(),
+        witness_threshold: Toad::from_wire(0),
+        anchors: body.anchors().to_vec(),
+        threshold_form: body.threshold_form(),
+    });
     let serialized = malformed.serialize()?;
     let signature = k1.sign(serialized.as_bytes(), 0)?;
     let mut wire = serialized.as_bytes().to_vec();

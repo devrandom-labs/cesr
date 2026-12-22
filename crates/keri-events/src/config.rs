@@ -53,6 +53,40 @@ impl ConfigTrait {
             _ => Err(KeriError::UnknownConfigTrait(code.to_owned())),
         }
     }
+
+    /// Whether only an inception (`icp`/`dip`) may declare this trait.
+    ///
+    /// The KERI specification's configuration-traits table marks `EO`, `DND`
+    /// and `DID` "Inception Only"; `RB` and `NRB` may also be declared by a
+    /// rotation. `NB` is the name keripy's `TraitCodex` gives the
+    /// no-registrar-backers trait on the KERI 2.00 wire ("Inception and
+    /// Rotation in v2"), so it shares `NRB`'s placement.
+    #[must_use]
+    pub const fn is_inception_only(self) -> bool {
+        matches!(
+            self,
+            Self::EstOnly | Self::DoNotDelegate | Self::DelegateIsDelegator
+        )
+    }
+
+    /// Whether declaring this trait after `earlier` replaces it.
+    ///
+    /// The registrar-backer traits conflict: the specification enforces
+    /// whichever of `RB` and `NRB` an identifier declared last. `NB` stands
+    /// with `NRB` (see [`is_inception_only`](Self::is_inception_only)).
+    #[must_use]
+    pub const fn supersedes(self, earlier: Self) -> bool {
+        matches!(
+            (self, earlier),
+            (
+                Self::RegistrarBackers,
+                Self::NoRegistrarBackers | Self::NoBackers
+            ) | (
+                Self::NoRegistrarBackers | Self::NoBackers,
+                Self::RegistrarBackers
+            )
+        )
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +122,47 @@ mod tests {
             ConfigTrait::from_code("NB").unwrap(),
             ConfigTrait::NoBackers
         );
+    }
+
+    /// KERI specification, configuration-traits table, "Inception Only".
+    #[test]
+    fn only_the_spec_inception_only_traits_are_barred_from_rotations() {
+        let placement: [(ConfigTrait, bool); 6] = [
+            (ConfigTrait::EstOnly, true),
+            (ConfigTrait::DoNotDelegate, true),
+            (ConfigTrait::DelegateIsDelegator, true),
+            (ConfigTrait::RegistrarBackers, false),
+            (ConfigTrait::NoRegistrarBackers, false),
+            (ConfigTrait::NoBackers, false),
+        ];
+        for (declared, inception_only) in placement {
+            assert_eq!(declared.is_inception_only(), inception_only, "{declared:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_registrar_backer_traits_supersede_each_other() {
+        let conflicts = [
+            (
+                ConfigTrait::RegistrarBackers,
+                ConfigTrait::NoRegistrarBackers,
+            ),
+            (ConfigTrait::RegistrarBackers, ConfigTrait::NoBackers),
+            (
+                ConfigTrait::NoRegistrarBackers,
+                ConfigTrait::RegistrarBackers,
+            ),
+            (ConfigTrait::NoBackers, ConfigTrait::RegistrarBackers),
+        ];
+        for (later, _) in ALL_VARIANTS {
+            for (earlier, _) in ALL_VARIANTS {
+                assert_eq!(
+                    later.supersedes(*earlier),
+                    conflicts.contains(&(*later, *earlier)),
+                    "{later:?} after {earlier:?}"
+                );
+            }
+        }
     }
 
     #[test]

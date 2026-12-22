@@ -22,15 +22,23 @@
 )]
 use alloc::string::String;
 
+use cesr::b64::error::Error as Base64Error;
 use cesr::core::matter::error::{MatterBuildError, ParsingError, ValidationError};
+use cesr::core::primitives::{LabelerTextError, NumberError};
 use cesr::core::version::{
     CesrVersion, Protocol, SerializationKind, VersionError, VersionStringV2,
 };
-use cesr::crypto::error::DigestError;
+use cesr::crypto::error::{DigestError, SaltError};
+use cesr_stream::FrameRejectReason;
 use cesr_stream::cold::ColdCode;
 use cesr_stream::error::ParseError;
+use core::num::TryFromIntError;
 use keri_events::toad::ToadError;
-use keri_events::{InceptionIdentityError, MemberSetError, SigningThresholdError};
+use keri_events::{
+    BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
+    MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError, WeightError,
+};
+use keri_events::{EmptyTransactionState, InceptionSequenceError};
 
 /// Version-string grammar failures: parsing or constructing the CESR version
 /// string, or a version string that parsed but violates a codec-level rule.
@@ -53,7 +61,7 @@ pub enum VersionGrammarError {
     #[error("no body codec for serialization kind {}", .0.as_str())]
     UnsupportedSerializationKind(SerializationKind),
 
-    /// The fixed V1 frame is syntactically valid, but this typed codec has
+    /// The version string is syntactically valid, but this typed codec has
     /// no contract for that protocol version's field domain.
     #[error("unsupported {} protocol version {major}.{minor}", protocol.as_str())]
     UnsupportedProtocolVersion {
@@ -61,8 +69,19 @@ pub enum VersionGrammarError {
         protocol: Protocol,
         /// Major version named by the wire version string.
         major: u8,
-        /// Minor version named by the wire version string.
-        minor: u8,
+        /// Minor version named by the wire version string (one hex digit
+        /// in a V1 frame, two Base64 characters in a V2 frame).
+        minor: u16,
+    },
+
+    /// A V2 version string names a CESR genus version whose code tables
+    /// this codec does not implement.
+    #[error("unsupported CESR genus version {major}.{minor}")]
+    UnsupportedGenusVersion {
+        /// Genus major version named by the wire version string.
+        major: u8,
+        /// Genus minor version named by the wire version string.
+        minor: u16,
     },
 
     /// A valid CESR version-string frame has no typed body codec here.
@@ -71,16 +90,23 @@ pub enum VersionGrammarError {
 }
 
 impl VersionGrammarError {
-    pub(crate) fn check_json_body(raw: &[u8]) -> Result<(), Self> {
+    /// Reject a body whose first byte names a non-JSON serialization: the
+    /// gate for readers that accept both KERI 1.0 and KERI 2.00 JSON.
+    pub(crate) fn check_serialization_kind(raw: &[u8]) -> Result<(), Self> {
         let unsupported_kind = match raw.first().and_then(|byte| ColdCode::detect(*byte).ok()) {
             Some(ColdCode::Cbor) => Some(SerializationKind::Cbor),
             Some(ColdCode::MessagePack) => Some(SerializationKind::Mgpk),
             Some(ColdCode::CesrBinary) => Some(SerializationKind::Cesr),
             _ => None,
         };
-        if let Some(kind) = unsupported_kind {
-            return Err(Self::UnsupportedSerializationKind(kind));
-        }
+        unsupported_kind.map_or(Ok(()), |kind| Err(Self::UnsupportedSerializationKind(kind)))
+    }
+
+    /// [`Self::check_serialization_kind`], plus a typed rejection of a
+    /// KERI 2.00 body: the gate for readers with a KERI 1.0 field domain
+    /// only.
+    pub(crate) fn check_json_body(raw: &[u8]) -> Result<(), Self> {
+        Self::check_serialization_kind(raw)?;
         if raw.starts_with(b"{\"v\":\"")
             && raw
                 .get(6..)
@@ -186,8 +212,8 @@ pub enum DeserializeError {
     InceptionIdentity(#[from] InceptionIdentityError),
 
     /// Delegated key events require a digestive identifier prefix.
-    #[error("delegated key event requires a digestive identifier prefix")]
-    DelegatedPrefixNotDigestive,
+    #[error(transparent)]
+    DelegatedPrefix(#[from] DelegatedPrefixError),
     /// Unknown message type code in the `t` field.
     #[error("unknown message type: {0}")]
     UnknownMessageType(String),
@@ -308,6 +334,18 @@ pub enum DeserializeError {
         source: SigningThresholdError,
     },
 
+    /// A weighted-threshold fraction read off the wire is not a weight in
+    /// `[0, 1]` (a zero denominator or a numerator above its denominator);
+    /// keripy's `Tholder` rejects the same values.
+    #[error("{field} threshold weight: {source}")]
+    InvalidWeight {
+        /// Which threshold: "kt" or "nt".
+        field: &'static str,
+        /// The specific weight rule violated.
+        #[source]
+        source: WeightError,
+    },
+
     /// An exchange envelope's route is not one of the typed IPEX routes —
     /// the envelope itself parses, but [`crate::ipex::IpexMessage::parse`]
     /// has no typed lift for it.
@@ -317,8 +355,13 @@ pub enum DeserializeError {
     /// An exchange embeds map carries a label outside the typed route's
     /// verified shape (e.g. `iss` on an offer, or an arbitrary label on a
     /// grant).
-    #[error("unknown exchange embed {1} for route {0}")]
-    UnknownEmbed(String, String),
+    #[error("unknown exchange embed {embed} for route {route}")]
+    UnknownEmbed {
+        /// The exchange route whose verified shape lacks the label.
+        route: String,
+        /// The embed label outside that shape.
+        embed: String,
+    },
 
     /// An exchange route's `a` (attributes) carries the v1 ESSR bare-SAID
     /// form; the six typed IPEX routes' verified shape is a payload map,
@@ -334,18 +377,19 @@ pub enum DeserializeError {
 /// they are codec bugs, carried by [`InternalError`].
 #[derive(Debug, thiserror::Error)]
 pub enum BuilderError {
-    /// ACDC v1 has alternate attribute fields: `a` and `A` cannot coexist.
-    #[error("ACDC attributes a and A are alternates")]
-    AcdcAlternateAttributes,
     /// Static witness membership law violated during construction.
     #[error(transparent)]
     MemberSet(#[from] MemberSetError),
-    /// A delegated rotation requires a digestive identifier prefix.
-    #[error("delegated rotation requires a digestive identifier prefix")]
-    DelegatedPrefixNotDigestive,
+    /// A delegated key event requires a digestive identifier prefix.
+    #[error(transparent)]
+    DelegatedPrefix(#[from] DelegatedPrefixError),
     /// Witness-threshold domain rule violated.
     #[error(transparent)]
     Toad(#[from] ToadError),
+    /// An inception prefix does not match its controlling authority — the
+    /// build-time counterpart of [`DeserializeError::InceptionIdentity`].
+    #[error(transparent)]
+    InceptionIdentity(#[from] InceptionIdentityError),
 
     /// A key list that must be non-empty.
     #[error("`{0}` must not be empty")]
@@ -365,8 +409,22 @@ pub enum BuilderError {
 
     /// A backed event's `ra` anchor that is not the event-seal shape — the
     /// only form keripy's `SealEvent` anchor renders on the TEL wire.
-    #[error("backed event `ra` anchor must be an event seal {{i,s,d}}")]
-    NonEventBackerAnchor,
+    #[error(transparent)]
+    BackedAnchor(#[from] BackedAnchorError),
+
+    /// An opaque anchor (`a[index]`) that is not exactly one compact-JSON
+    /// object — the write-path counterpart of
+    /// [`DeserializeError::InvalidAnchor`]. `OpaqueSeal` carries its payload
+    /// verbatim, so the writer enforces its contract before splicing it.
+    #[error("anchor {index} is not exactly one compact-JSON object: {source}")]
+    InvalidOpaqueAnchor {
+        /// Position of the offending seal in the event's anchor list.
+        index: usize,
+        /// The compact-JSON scan rejection, with offsets relative to the
+        /// payload's first byte.
+        #[source]
+        source: OpaqueScanError,
+    },
 
     /// A `vcp` carrying the NB (no-backers) configuration trait together
     /// with a non-empty backer set — keripy's `incept` raises
@@ -449,6 +507,105 @@ pub enum InternalError {
         #[source]
         source: MatterBuildError,
     },
+
+    /// A static digestive-label configuration was rejected.
+    #[error("static SAID configuration rejected")]
+    SadConfiguration(#[from] SadCodesError),
+}
+
+/// A blindable registry body violates a keri-events constructor law.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum BlindableCodecError {
+    /// A `bup` or `upd` at sequence number 0.
+    #[error(transparent)]
+    InceptionSequence(#[from] InceptionSequenceError),
+    /// A non-empty state text was rejected as empty.
+    #[error(transparent)]
+    EmptyState(#[from] EmptyTransactionState),
+}
+
+/// A BLID could not be computed, or a blinded attribute block does not
+/// commit to the claimed BLID.
+#[derive(Debug, thiserror::Error)]
+pub enum BlidError {
+    /// The block's recomputed BLID differs from the claimed one.
+    #[error("blinded attribute block hashes to {computed}, not the claimed BLID {claimed}")]
+    Mismatch {
+        /// The claimed BLID.
+        claimed: String,
+        /// The BLID the block hashes to.
+        computed: String,
+    },
+    /// No candidate disclosure hashes to the BLID.
+    #[error("no candidate disclosure hashes to BLID {blid}")]
+    NoCandidate {
+        /// The BLID searched for.
+        blid: String,
+    },
+    /// The state text has no labeler encoding.
+    #[error(transparent)]
+    State(#[from] LabelerTextError),
+    /// The binding's sequence number has no number encoding.
+    #[error(transparent)]
+    BindingSequence(#[from] NumberError),
+    /// The dummy placeholder of the digest code did not build.
+    #[error(transparent)]
+    Placeholder(#[from] MatterBuildError),
+    /// The digest did not compute.
+    #[error(transparent)]
+    Digest(#[from] DigestError),
+    /// The salt did not stretch into a blinding factor.
+    #[error(transparent)]
+    Salt(#[from] SaltError),
+}
+
+// ---------------------------------------------------------------------------
+// keri-events constructor laws, rendered in the codec's builder domain. The
+// read path keeps its own renderings (`deserialize.rs`), which differ for the
+// membership and identity laws.
+// ---------------------------------------------------------------------------
+
+impl From<InceptionError> for BuilderError {
+    fn from(error: InceptionError) -> Self {
+        match error {
+            InceptionError::Witnesses(source) => Self::MemberSet(source),
+            InceptionError::WitnessThreshold(source) => Self::Toad(source),
+            InceptionError::SigningThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "signing",
+                source,
+            },
+            InceptionError::NextThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "next signing",
+                source,
+            },
+            InceptionError::Identity(source) => Self::InceptionIdentity(source),
+        }
+    }
+}
+
+impl From<RotationError> for BuilderError {
+    fn from(error: RotationError) -> Self {
+        match error {
+            RotationError::SigningThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "signing",
+                source,
+            },
+            RotationError::NextThreshold { source } => Self::SigningThresholdOutOfRange {
+                field: "next signing",
+                source,
+            },
+            RotationError::WitnessDeltas(source) => Self::MemberSet(source),
+        }
+    }
+}
+
+impl From<RegistryInceptionError> for BuilderError {
+    fn from(error: RegistryInceptionError) -> Self {
+        match error {
+            RegistryInceptionError::Backers(source) => Self::MemberSet(source),
+            RegistryInceptionError::BackerThreshold(source) => Self::Toad(source),
+        }
+    }
 }
 
 /// The codec-boundary error union: every domain error, lifted by `?` into the
@@ -487,6 +644,77 @@ pub enum CodecError {
     /// A broken codec invariant (never input-dependent).
     #[error(transparent)]
     Internal(#[from] InternalError),
+
+    /// A blindable registry body violates a constructor law.
+    #[error(transparent)]
+    Blindable(#[from] BlindableCodecError),
+
+    /// The most-compact SAID algorithm rejected a field map.
+    #[error(transparent)]
+    Compact(#[from] CompactSaidError),
+}
+
+/// Rejections from the ACDC most-compact SAID algorithm
+/// ([`MostCompactForm`](crate::MostCompactForm)).
+///
+/// Paths are keripy's dotted leaf paths: `""` for the map itself, `.a.b` for
+/// a block nested under `a.b`.
+#[derive(Debug, thiserror::Error)]
+pub enum CompactSaidError {
+    /// A filled nested said field differs from its block's computed SAID.
+    #[error("nested SAID at `{path}` is {claimed}, but its compacted block hashes to {computed}")]
+    NestedSaidMismatch {
+        /// The block's path.
+        path: String,
+        /// The value written in the block.
+        claimed: String,
+        /// The SAID of the block's compact rendering.
+        computed: String,
+    },
+
+    /// A said field carries a known code that is not a digest code.
+    #[error("said field at `{path}` carries a non-digest code")]
+    NonDigestiveSaid {
+        /// The block's path.
+        path: String,
+        /// Why the code is not a digest code.
+        #[source]
+        source: ValidationError,
+    },
+
+    /// A said field's value is not a JSON string.
+    #[error("said field at `{path}` is not a string")]
+    NonStringSaid {
+        /// The block's path.
+        path: String,
+    },
+
+    /// A non-empty `A` aggregate list, whose compaction (keripy `Aggor`) is
+    /// not implemented.
+    #[error("aggregate `A` sections are not supported")]
+    UnsupportedAggregate,
+
+    /// The message's ilk is not one keripy compacts.
+    #[error("ilk {ilk} is not compactable")]
+    NotCompactable {
+        /// The `t` value as written.
+        ilk: String,
+    },
+
+    /// A top-level field the algorithm needs is absent.
+    #[error("missing top-level `{label}` field")]
+    MissingField {
+        /// The absent label.
+        label: &'static str,
+    },
+
+    /// The message's first field is not `v`, so it carries no version
+    /// string where a CESR body is framed by one.
+    #[error("the message's first field is `{found}`, not its `v` version string")]
+    VersionNotLeading {
+        /// The label of the first field, as written.
+        found: String,
+    },
 }
 
 /// Rejections from the codec's compact-JSON scan of a non-codex anchor.
@@ -574,6 +802,17 @@ pub enum EventMessageError {
     #[error("input is a bare attachment group, not an event message")]
     BareAttachment,
 
+    /// The genus-aware stream scanner rejected the frame
+    /// (`parse_with_genus`): a work limit, a truncated frame, or a
+    /// malformed group under the stream genus's code table.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// Binary-domain attachment groups did not transcode to text
+    /// (`parse_with_genus`).
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+
     /// An attachment group that cannot belong to a key event message
     /// (anything other than controller/witness indexed signatures, or a
     /// nested attachment frame).
@@ -653,6 +892,17 @@ pub enum ReceiptMessageError {
     #[error("input is a bare attachment group, not a receipt message")]
     BareAttachment,
 
+    /// The genus-aware stream scanner rejected the frame
+    /// (`parse_with_genus`): a work limit, a truncated frame, or a
+    /// malformed group under the stream genus's code table.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// Binary-domain attachment groups did not transcode to text
+    /// (`parse_with_genus`).
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+
     /// The receipt arrived with no endorsement group at all. A bare receipt
     /// body endorses nothing; keripy's parser drops the same shape
     /// (`parsing.py:1434-1439` at the pin).
@@ -711,6 +961,15 @@ pub enum MessageError {
     #[error("input is a bare attachment group, not a message")]
     BareAttachment,
 
+    /// The genus-aware stream scanner rejected the frame before the message
+    /// type was known.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// The frame's binary attachment groups do not transcode to text.
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+
     /// The body is a key event and its message parse failed.
     #[error(transparent)]
     Event(#[from] EventMessageError),
@@ -737,4 +996,119 @@ pub enum MessageError {
     /// The body is a routed query or reply and its message parse failed.
     #[error(transparent)]
     Routed(ReceiptMessageError),
+}
+
+/// A frame region that cannot be represented as a [`FrameSpan`](crate::FrameSpan)
+/// of its buffer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FrameSpanError {
+    /// The region ends before it starts.
+    #[error("frame region {start}..{end} is inverted")]
+    Inverted {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+    },
+    /// The region ends past the end of the buffer.
+    #[error("frame region {start}..{end} exceeds the {raw_len}-byte buffer")]
+    OutOfBounds {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+        /// Buffer length.
+        raw_len: usize,
+    },
+    /// The region's end (and so its offset and length) does not fit the span's 32-bit fields.
+    #[error("frame region {start}..{end} exceeds 32-bit offsets")]
+    ExceedsU32 {
+        /// Region start.
+        start: usize,
+        /// Region end.
+        end: usize,
+        /// The failed narrowing.
+        #[source]
+        source: TryFromIntError,
+    },
+}
+
+/// Why [`ParsedCesrFrame::parse`](crate::ParsedCesrFrame::parse) rejected a
+/// buffer.
+#[derive(Debug, thiserror::Error)]
+pub enum ParsedFrameError {
+    /// The buffer is empty.
+    #[error("buffer holds no frame")]
+    Empty,
+    /// Stream framing rejected the buffer (limits, truncation, cold start,
+    /// malformed groups).
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+    /// Bytes follow the one frame the buffer must hold.
+    #[error("{trailing} bytes follow the {frame_len}-byte frame")]
+    TrailingBytes {
+        /// Length of the frame at the head of the buffer.
+        frame_len: usize,
+        /// Bytes after it.
+        trailing: usize,
+    },
+    /// The frame is a standalone attachment group with no event body.
+    #[error("frame is a bare attachment group, not an event message")]
+    BareAttachment,
+    /// The body is a serialization this codec does not decode.
+    #[error("unsupported {domain:?} event body; only JSON is decoded")]
+    UnsupportedBody {
+        /// The body's cold-start domain.
+        domain: ColdCode,
+    },
+    /// A frame region does not fit a [`FrameSpan`](crate::FrameSpan).
+    #[error(transparent)]
+    Span(#[from] FrameSpanError),
+    /// The body is not a canonical KERI 1.0 JSON key event, or its SAID does
+    /// not verify.
+    #[error(transparent)]
+    Body(#[from] CodecError),
+    /// Binary-domain attachments do not transcode to text.
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+    /// An attachment group is malformed or is not one a key event frame
+    /// carries.
+    #[error(transparent)]
+    Attachments(#[from] EventMessageError),
+    /// The framed attachment region holds bytes that are not attachment
+    /// groups the router consumed: framing and routing disagree.
+    #[error("{unrouted} framed attachment bytes were not routed")]
+    UnroutedAttachmentBytes {
+        /// Bytes left after routing.
+        unrouted: usize,
+    },
+    /// A transferable signature group (`-F` / `-X`) or first-seen ordinal
+    /// does not lift to an endorser identifier or 128-bit ordinal.
+    #[error(transparent)]
+    Endorsements(#[from] ReceiptMessageError),
+    /// An attachment offset in binary-domain groups is not quadlet-aligned,
+    /// so it has no exact qb2 span.
+    #[error("attachment offset {offset} is not quadlet-aligned")]
+    MisalignedAttachment {
+        /// The offending offset in the transcoded attachment text.
+        offset: usize,
+    },
+    /// An attachment offset overflowed `usize`.
+    #[error("attachment offset overflow")]
+    AttachmentOffsetOverflow,
+    /// A SAD path is followed by groups that count no signature,
+    /// endorsement or first-seen couple: nothing is transposed to the
+    /// message embedded at that path.
+    #[error("SAD path {path} carries no attachments")]
+    SadPathWithoutAttachments {
+        /// The path primitive as qb64.
+        path: String,
+    },
+    /// A first-seen replay couple's second primitive is not a `1AAG`
+    /// datetime.
+    #[error("first-seen replay couple carries {found}, not a DateTime")]
+    FirstSeenWithoutDateTime {
+        /// The offending primitive, qb64.
+        found: String,
+    },
 }

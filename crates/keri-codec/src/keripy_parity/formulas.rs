@@ -10,8 +10,17 @@ use std::vec::Vec;
 
 use crate::deserialize::reference::tholder_from_json;
 use keri_events::toad::Toad;
+use keri_events::{SigningThreshold, ThresholdBitmask, ThresholdVerdict};
 
 use super::load_formulas;
+
+/// keripy `Tholder.satisfy` at the differential boundary: keripy catches every
+/// exception and answers `False`, so a signer set beyond the bitmask capacity
+/// maps to `false` here and nowhere else.
+fn keripy_satisfy(tholder: &SigningThreshold, indices: &[u32]) -> bool {
+    ThresholdBitmask::from_indices(indices.iter().copied())
+        .is_ok_and(|signers| tholder.judge(signers) == ThresholdVerdict::Satisfied)
+}
 
 #[test]
 #[allow(
@@ -82,7 +91,7 @@ fn tholder_satisfy_matches_keripy() {
             .satisfies
             .unwrap_or_else(|| panic!("satisfy row missing verdict"));
         assert_eq!(
-            tholder.satisfied_by(v.indices.iter().copied()),
+            keripy_satisfy(&tholder, &v.indices),
             want,
             "satisfy(sith={sith}, indices={:?})",
             v.indices
@@ -118,7 +127,7 @@ fn satisfy_divergences_are_marked_not_dropped() {
             tholder_from_json(sith, "signing").expect("marked satisfy row: unparseable sith");
         let keripy_verdict = v.satisfies.expect("marked satisfy row missing verdict");
         assert_ne!(
-            tholder.satisfied_by(v.indices.iter().copied()),
+            keripy_satisfy(&tholder, &v.indices),
             keripy_verdict,
             "divergence marker is stale: cesr now agrees with keripy on satisfy(sith={sith}, indices={:?}) — unmark the row",
             v.indices
