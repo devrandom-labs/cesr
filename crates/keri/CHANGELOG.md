@@ -16,10 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{i: registry, s: sn, d: SAID}`. `RegistryHeadState` records `Incepted`,
   `Blinded { blid }` (nothing disclosed) or `Disclosed`. Under `wire`,
   `reveal` checks a `BlidAttributeBlock` against the head BLID.
-  `BlindableRegistryRejection` with `disposition()`: a missing anchor
-  awaits `KelAnchor`, a re-inception is contested, and every other
-  rejection (stale, gap, wrong prior, wrong registry, foreign or unsealing
-  anchor, BLID mismatch) is terminal.
+  `BlindableRegistryRejection` with `disposition()`, classified as the
+  key-event and V1 registry folds classify: a missing anchor awaits
+  `KelAnchor`; a `Gap` awaits `PriorEvents { expected_sn }` and is accepted
+  once the updates before it have arrived; an event at an occupied
+  sequence number — a re-inception, or a `Stale` update at or below the
+  head — is contested; every other rejection (wrong prior, wrong registry,
+  foreign or unsealing anchor, BLID mismatch) is terminal. Sequence
+  numbers are compared by value, in the chain check and in the anchor
+  seal, and the state stores them in their smallest code.
 
 - `KeyStateSnapshot::to_bytes` / `from_bytes`: a versioned (format 1) byte
   form. It is a qb64 stream of CESR primitives (prefix, keys, digests,
@@ -115,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KeyStateSnapshot::from_bytes` requires of a stored one.
 - [**breaking**] `DiscoveryError::InvalidTimestamp` carries its
   `TimestampError` source. `EvidenceKind` gained `KramSenderState`.
+- `DiscoveryReply::judge` compares the signer's historical sequence number
+  with the supplied state by value, so a coordinate carried in a wider
+  `NumberCode` than its value needs names the same establishment event
+  instead of failing as `SignerStateMismatch`.
 - [**breaking**] `EvidenceError::IncompatibleEventKind` carries
   `state: DelegationKind` (`Direct` | `Delegated`, newly exported) instead of
   `delegated: bool`.

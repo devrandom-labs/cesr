@@ -50,6 +50,8 @@ SEALED_CONSTRUCTORS = (
     "RegistryRotation",
     "BackedIssue",
     "BackedRevoke",
+    "BlindedStateUpdate",
+    "StateUpdate",
 )
 # Types with no unchecked constructor under any feature: their every law is
 # enforced by `new` or by the type itself, so the probe fails either way.
@@ -60,6 +62,8 @@ ABSENT_CONSTRUCTORS = (
     "Acdc",
     "OpaqueSeal",
     "SadBlock",
+    "BlindableRegistryInception",
+    "TransactionState",
 )
 
 

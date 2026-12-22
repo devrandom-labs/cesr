@@ -193,9 +193,10 @@ impl DiscoveryReply<'_> {
                 signatures,
             } => {
                 let state = historical.ok_or(DiscoveryError::MissingSignerState)?;
+                let establishment = sn.value();
                 if state.prefix() != identifier
-                    || state.sn() != sn
-                    || state.last_establishment().sn != sn
+                    || state.sn().value() != establishment
+                    || state.last_establishment().sn.value() != establishment
                     || state.last_establishment().said != said
                 {
                     return Err(DiscoveryError::SignerStateMismatch);
@@ -203,7 +204,7 @@ impl DiscoveryReply<'_> {
                 Authority::new(state.keys(), state.threshold())
                     .verify(self.body, signatures)
                     .map_err(|_| DiscoveryError::BadSignature)?;
-                sn.value()
+                establishment
             }
         };
         if let Some(old) = previous

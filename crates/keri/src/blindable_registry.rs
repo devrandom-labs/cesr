@@ -44,8 +44,8 @@ pub enum BlindableRegistryRejection {
         /// The registry the update names.
         found: Said<'static>,
     },
-    /// The update's sequence number is at or below the head: a replay or a
-    /// stale fork.
+    /// The update's sequence number is at or below the head, where an
+    /// accepted event already sits: a replay or a fork.
     #[error(
         "update at sequence number {} does not advance the head at {}",
         .found.value(),
@@ -100,19 +100,22 @@ pub enum BlindableRegistryRejection {
 }
 
 impl BlindableRegistryRejection {
-    /// Classify the rejection. Only a missing anchor can be cured by more
-    /// host evidence; every other verdict is a function of the event and the
-    /// accepted state, so it is terminal — including a gap, since the fold
-    /// accepts updates in order only.
+    /// Classify the rejection, as the key-event and V1 registry folds do.
+    /// More evidence cures two verdicts: a missing anchor, and a gap, which
+    /// waits for the updates before it. An event at a sequence number that
+    /// is already occupied — a second inception, or an update at or below
+    /// the head — is contested. Every other verdict is a function of the
+    /// event and the accepted state, so it is terminal.
     #[must_use]
     pub const fn disposition(&self) -> Disposition {
         match self {
             Self::MissingAnchor => Disposition::Awaiting(EvidenceKind::KelAnchor),
-            Self::DuplicateInception => Disposition::Contested,
+            Self::Gap { expected, .. } => Disposition::Awaiting(EvidenceKind::PriorEvents {
+                expected_sn: expected.value(),
+            }),
+            Self::DuplicateInception | Self::Stale { .. } => Disposition::Contested,
             Self::NotInception
             | Self::WrongRegistry { .. }
-            | Self::Stale { .. }
-            | Self::Gap { .. }
             | Self::PriorMismatch { .. }
             | Self::AnchorIssuerMismatch { .. }
             | Self::UnsealedEvent
@@ -205,19 +208,19 @@ impl BlindableRegistryState {
             });
         }
         let found = event.sn();
-        if found.value() <= self.sn.value() {
-            return Err(BlindableRegistryRejection::Stale {
-                head: self.sn,
-                found,
-            });
-        }
-        let expected = Number::new(self.sn.value().checked_add(1).ok_or(
-            BlindableRegistryRejection::Stale {
-                head: self.sn,
-                found,
-            },
-        )?);
-        if found != expected {
+        let head_sn = self.sn.value();
+        // At the largest sequence number there is no next one, and every
+        // update is at or below the head.
+        let expected = match head_sn.checked_add(1) {
+            Some(next) if found.value() > head_sn => Number::new(next),
+            _ => {
+                return Err(BlindableRegistryRejection::Stale {
+                    head: self.sn,
+                    found,
+                });
+            }
+        };
+        if found.value() != expected.value() {
             return Err(BlindableRegistryRejection::Gap { expected, found });
         }
         if prior != &self.latest {
@@ -230,7 +233,7 @@ impl BlindableRegistryState {
         Ok(Self {
             id: self.id.clone(),
             issuer: self.issuer.clone(),
-            sn: found,
+            sn: expected,
             latest: event.said().clone().into_static(),
             head,
         })
@@ -271,7 +274,9 @@ impl BlindableRegistryState {
             matches!(
                 seal,
                 Seal::Event { i: Identifier::SelfAddressing(i), s, d }
-                    if i == event.registry() && *s == event.sn() && d == event.said()
+                    if i == event.registry()
+                        && s.value() == event.sn().value()
+                        && d == event.said()
             )
         });
         if !sealed {
