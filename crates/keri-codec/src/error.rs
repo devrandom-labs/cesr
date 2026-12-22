@@ -648,6 +648,65 @@ pub enum CodecError {
     /// A blindable registry body violates a constructor law.
     #[error(transparent)]
     Blindable(#[from] BlindableCodecError),
+
+    /// The most-compact SAID algorithm rejected a field map.
+    #[error(transparent)]
+    Compact(#[from] CompactSaidError),
+}
+
+/// Rejections from the ACDC most-compact SAID algorithm
+/// ([`MostCompactForm`](crate::MostCompactForm)).
+///
+/// Paths are keripy's dotted leaf paths: `""` for the map itself, `.a.b` for
+/// a block nested under `a.b`.
+#[derive(Debug, thiserror::Error)]
+pub enum CompactSaidError {
+    /// A filled nested said field differs from its block's computed SAID.
+    #[error("nested SAID at `{path}` is {claimed}, but its compacted block hashes to {computed}")]
+    NestedSaidMismatch {
+        /// The block's path.
+        path: String,
+        /// The value written in the block.
+        claimed: String,
+        /// The SAID of the block's compact rendering.
+        computed: String,
+    },
+
+    /// A said field carries a known code that is not a digest code.
+    #[error("said field at `{path}` carries a non-digest code")]
+    NonDigestiveSaid {
+        /// The block's path.
+        path: String,
+        /// Why the code is not a digest code.
+        #[source]
+        source: ValidationError,
+    },
+
+    /// A said field's value is not a JSON string.
+    #[error("said field at `{path}` is not a string")]
+    NonStringSaid {
+        /// The block's path.
+        path: String,
+    },
+
+    /// A non-empty `A` aggregate list, whose compaction (keripy `Aggor`) is
+    /// not implemented.
+    #[error("aggregate `A` sections are not supported")]
+    UnsupportedAggregate,
+
+    /// The message's ilk is not one keripy compacts.
+    #[error("ilk {ilk} is not compactable")]
+    NotCompactable {
+        /// The `t` value as written.
+        ilk: String,
+    },
+
+    /// A top-level field the algorithm needs is absent.
+    #[error("missing top-level `{label}` field")]
+    MissingField {
+        /// The absent label.
+        label: &'static str,
+    },
 }
 
 /// Rejections from the codec's compact-JSON scan of a non-codex anchor.

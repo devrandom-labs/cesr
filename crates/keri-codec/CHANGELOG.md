@@ -25,6 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CodecError::Blindable(BlindableCodecError)` and
   `InternalError::SadConfiguration` (breaking: new variants on public
   enums).
+- ACDC most-compact SAID (keripy `Compactor.compact` and
+  `SerderACDC._compute`, pin `de59bc7d`): `MostCompactForm::of_map`
+  compacts a field map leaf-first, reporting every nested block SAID by
+  keripy path; `MostCompactForm::saidify_acdc` fills an expanded ACDC v2
+  message's `d` with the SAID of its most compact form (schema `$id`, nested
+  `a`/`e`/`r` blocks replaced by their SAIDs, compact size in `v`);
+  `MostCompactForm::verify_acdc` verifies expanded or compact messages and
+  returns the compact form. Byte-identical to keripy on nested, deep-edge,
+  said-less and preset-code vectors. Stricter than keripy: a filled nested
+  `d` must equal its computed SAID. `A` aggregates are unsupported.
+- `CompactSaidError` (`NestedSaidMismatch`, `NonDigestiveSaid`,
+  `NonStringSaid`, `UnsupportedAggregate`, `NotCompactable`,
+  `MissingField`) and `CodecError::Compact` (breaking: new variant on a
+  public enum).
 
 - Transposable and SAD-path attachments on `ParsedCesrFrame`.
   `transposable()` returns `TransposableAttachments`: controller and

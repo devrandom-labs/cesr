@@ -34,6 +34,8 @@ mod blid;
 pub(crate) mod builder;
 /// Internal codec vocabulary: `Encode`/`Decode` over the canonical wire form.
 pub(crate) mod codec;
+/// The ACDC most-compact SAID algorithm.
+mod compact;
 /// Event deserialization from canonical JSON with SAID verification.
 #[allow(
     clippy::redundant_pub_crate,
@@ -88,10 +90,11 @@ pub use builder::{
     RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
 };
 pub use codec::blindable::SerializedBlindableEvent;
+pub use compact::MostCompactForm;
 pub use error::{
-    BuilderError, CodecError, DeserializeError, EventMessageError, FrameError, FrameSpanError,
-    InternalError, MessageError, OpaqueScanError, ParsedFrameError, ReceiptMessageError,
-    SadCodesError, SaidError, VersionGrammarError,
+    BuilderError, CodecError, CompactSaidError, DeserializeError, EventMessageError, FrameError,
+    FrameSpanError, InternalError, MessageError, OpaqueScanError, ParsedFrameError,
+    ReceiptMessageError, SadCodesError, SaidError, VersionGrammarError,
 };
 pub use exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
 pub use ipex::{

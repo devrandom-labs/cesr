@@ -1,0 +1,117 @@
+{
+  "keripy": "v2.0.0.dev5-1030-gde59bc7d",
+  "acdcs": {
+    "nested_sections": {
+      "expanded": "{\"v\":\"ACDCCAACAAJSONAAe9.\",\"t\":\"acm\",\"d\":\"EGIG_dQVDCUF00ilIQj4-WQvWdGA41IGk66xLx-w4Cus\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":{\"$id\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ACM Default Schema\",\"description\":\"Default JSON Schema for acm ACDC.\",\"credentialType\":\"ACDC_acm_message\",\"version\":\"2.0.0\",\"type\":\"object\",\"required\":[\"v\",\"d\",\"i\",\"s\"],\"properties\":{\"v\":{\"description\":\"ACDC version string\",\"type\":\"string\"},\"t\":{\"description\":\"Message type\",\"type\":\"string\"},\"d\":{\"description\":\"Message SAID\",\"type\":\"string\"},\"u\":{\"description\":\"Message UUID\",\"type\":\"string\"},\"i\":{\"description\":\"Issuer AID\",\"type\":\"string\"},\"rd\":{\"description\":\"Registry SAID\",\"type\":\"string\"},\"s\":{\"description\":\"Schema Section\",\"oneOf\":[{\"description\":\"Schema Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Schema Section\",\"type\":\"object\"}]},\"a\":{\"description\":\"Attribute Section\",\"oneOf\":[{\"description\":\"Attribute Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Attribute Section\",\"type\":\"object\"}]},\"A\":{\"description\":\"Aggregate Section\",\"oneOf\":[{\"description\":\"Aggregate Section AGID\",\"type\":\"string\"},{\"description\":\"Uncompacted Aggregate Section\",\"type\":\"array\"}]},\"e\":{\"description\":\"Edge Section\",\"oneOf\":[{\"description\":\"Edge Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Edge Section\",\"type\":\"object\"}]},\"r\":{\"description\":\"Rule Section\",\"oneOf\":[{\"description\":\"Rule Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Rule Section\",\"type\":\"object\"}]}},\"additionalProperties\":false},\"a\":{\"d\":\"\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"name\":\"alice\",\"addr\":{\"d\":\"\",\"city\":\"goa\",\"geo\":{\"d\":\"\",\"lat\":\"15\"}},\"plain\":{\"x\":\"1\"}},\"e\":{\"d\":\"\",\"boss\":{\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"I2I\"}},\"r\":{\"d\":\"\",\"usage\":{\"d\":\"\",\"l\":\"ok\"}}}",
+      "compact": "{\"v\":\"ACDCCAACAAJSONAAGK.\",\"t\":\"acm\",\"d\":\"EGIG_dQVDCUF00ilIQj4-WQvWdGA41IGk66xLx-w4Cus\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"a\":\"ECxplPxgP5hDdRwg7SDoE7walUQOzUctRA2oSNgKUQns\",\"e\":\"EPBigARVdGzNkFZpxZQDNKwHWURR9w9vLZlgpJw2kpIm\",\"r\":\"ECoMDrR83aBvQMJlAPe7bnRT-81Lyv2lAk1NiopkZ9ux\"}",
+      "said": "EGIG_dQVDCUF00ilIQj4-WQvWdGA41IGk66xLx-w4Cus",
+      "sections": {
+        "s": "EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ",
+        "a": "ECxplPxgP5hDdRwg7SDoE7walUQOzUctRA2oSNgKUQns",
+        "e": "EPBigARVdGzNkFZpxZQDNKwHWURR9w9vLZlgpJw2kpIm",
+        "r": "ECoMDrR83aBvQMJlAPe7bnRT-81Lyv2lAk1NiopkZ9ux"
+      }
+    },
+    "deep_edges": {
+      "expanded": "{\"v\":\"ACDCCAACAAJSONAAeq.\",\"t\":\"acm\",\"d\":\"EBvbWvtZwQNTXJysIDBtmsZoEgPJ6-0-TRpv8e3vpOaY\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":{\"$id\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ACM Default Schema\",\"description\":\"Default JSON Schema for acm ACDC.\",\"credentialType\":\"ACDC_acm_message\",\"version\":\"2.0.0\",\"type\":\"object\",\"required\":[\"v\",\"d\",\"i\",\"s\"],\"properties\":{\"v\":{\"description\":\"ACDC version string\",\"type\":\"string\"},\"t\":{\"description\":\"Message type\",\"type\":\"string\"},\"d\":{\"description\":\"Message SAID\",\"type\":\"string\"},\"u\":{\"description\":\"Message UUID\",\"type\":\"string\"},\"i\":{\"description\":\"Issuer AID\",\"type\":\"string\"},\"rd\":{\"description\":\"Registry SAID\",\"type\":\"string\"},\"s\":{\"description\":\"Schema Section\",\"oneOf\":[{\"description\":\"Schema Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Schema Section\",\"type\":\"object\"}]},\"a\":{\"description\":\"Attribute Section\",\"oneOf\":[{\"description\":\"Attribute Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Attribute Section\",\"type\":\"object\"}]},\"A\":{\"description\":\"Aggregate Section\",\"oneOf\":[{\"description\":\"Aggregate Section AGID\",\"type\":\"string\"},{\"description\":\"Uncompacted Aggregate Section\",\"type\":\"array\"}]},\"e\":{\"description\":\"Edge Section\",\"oneOf\":[{\"description\":\"Edge Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Edge Section\",\"type\":\"object\"}]},\"r\":{\"description\":\"Rule Section\",\"oneOf\":[{\"description\":\"Rule Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Rule Section\",\"type\":\"object\"}]}},\"additionalProperties\":false},\"a\":{\"d\":\"\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"score\":\"9\"},\"e\":{\"d\":\"\",\"chain\":{\"d\":\"\",\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"NI2I\",\"inner\":{\"d\":\"\",\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"DI2I\"}}},\"r\":{\"d\":\"\",\"l\":\"terms\",\"sub\":{\"x\":{\"d\":\"\",\"l\":\"nested\"}}}}",
+      "compact": "{\"v\":\"ACDCCAACAAJSONAAGK.\",\"t\":\"acm\",\"d\":\"EBvbWvtZwQNTXJysIDBtmsZoEgPJ6-0-TRpv8e3vpOaY\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"a\":\"EIBKKOClF_Z_IT0NyHPpJAO7SsbuW5BcXvzB6eSg1OfV\",\"e\":\"EJ1AuJCd7XZkZP6t2FMiBsdRWmxJGozqoTrBTwJiMySZ\",\"r\":\"EHKozFq4rDhmRW0divbvZxLMGEqtR5jzXVs7qFSfPxRK\"}",
+      "said": "EBvbWvtZwQNTXJysIDBtmsZoEgPJ6-0-TRpv8e3vpOaY",
+      "sections": {
+        "s": "EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ",
+        "a": "EIBKKOClF_Z_IT0NyHPpJAO7SsbuW5BcXvzB6eSg1OfV",
+        "e": "EJ1AuJCd7XZkZP6t2FMiBsdRWmxJGozqoTrBTwJiMySZ",
+        "r": "EHKozFq4rDhmRW0divbvZxLMGEqtR5jzXVs7qFSfPxRK"
+      }
+    },
+    "section_without_said": {
+      "expanded": "{\"v\":\"ACDCCAACAAJSONAAbK.\",\"t\":\"acm\",\"d\":\"EOxKGn5DPwYXJ8Ooh1Ytt7e4-BE4_d8-qul8-6elsBHN\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":{\"$id\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ACM Default Schema\",\"description\":\"Default JSON Schema for acm ACDC.\",\"credentialType\":\"ACDC_acm_message\",\"version\":\"2.0.0\",\"type\":\"object\",\"required\":[\"v\",\"d\",\"i\",\"s\"],\"properties\":{\"v\":{\"description\":\"ACDC version string\",\"type\":\"string\"},\"t\":{\"description\":\"Message type\",\"type\":\"string\"},\"d\":{\"description\":\"Message SAID\",\"type\":\"string\"},\"u\":{\"description\":\"Message UUID\",\"type\":\"string\"},\"i\":{\"description\":\"Issuer AID\",\"type\":\"string\"},\"rd\":{\"description\":\"Registry SAID\",\"type\":\"string\"},\"s\":{\"description\":\"Schema Section\",\"oneOf\":[{\"description\":\"Schema Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Schema Section\",\"type\":\"object\"}]},\"a\":{\"description\":\"Attribute Section\",\"oneOf\":[{\"description\":\"Attribute Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Attribute Section\",\"type\":\"object\"}]},\"A\":{\"description\":\"Aggregate Section\",\"oneOf\":[{\"description\":\"Aggregate Section AGID\",\"type\":\"string\"},{\"description\":\"Uncompacted Aggregate Section\",\"type\":\"array\"}]},\"e\":{\"description\":\"Edge Section\",\"oneOf\":[{\"description\":\"Edge Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Edge Section\",\"type\":\"object\"}]},\"r\":{\"description\":\"Rule Section\",\"oneOf\":[{\"description\":\"Rule Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Rule Section\",\"type\":\"object\"}]}},\"additionalProperties\":false},\"a\":{\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"inner\":{\"d\":\"\",\"v\":\"1\"}}}",
+      "compact": "{\"v\":\"ACDCCAACAAJSONAAFD.\",\"t\":\"acm\",\"d\":\"EOxKGn5DPwYXJ8Ooh1Ytt7e4-BE4_d8-qul8-6elsBHN\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"a\":{\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"inner\":{\"d\":\"\",\"v\":\"1\"}}}",
+      "said": "EOxKGn5DPwYXJ8Ooh1Ytt7e4-BE4_d8-qul8-6elsBHN",
+      "sections": {
+        "s": "EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ"
+      }
+    },
+    "preset_code": {
+      "expanded": "{\"v\":\"ACDCCAACAAJSONAAb8.\",\"t\":\"acm\",\"d\":\"EFxFsi9bkkIL6SjKjW4ZAp920zyMPf1ZbBu56FDx7zT9\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":{\"$id\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"title\":\"ACM Default Schema\",\"description\":\"Default JSON Schema for acm ACDC.\",\"credentialType\":\"ACDC_acm_message\",\"version\":\"2.0.0\",\"type\":\"object\",\"required\":[\"v\",\"d\",\"i\",\"s\"],\"properties\":{\"v\":{\"description\":\"ACDC version string\",\"type\":\"string\"},\"t\":{\"description\":\"Message type\",\"type\":\"string\"},\"d\":{\"description\":\"Message SAID\",\"type\":\"string\"},\"u\":{\"description\":\"Message UUID\",\"type\":\"string\"},\"i\":{\"description\":\"Issuer AID\",\"type\":\"string\"},\"rd\":{\"description\":\"Registry SAID\",\"type\":\"string\"},\"s\":{\"description\":\"Schema Section\",\"oneOf\":[{\"description\":\"Schema Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Schema Section\",\"type\":\"object\"}]},\"a\":{\"description\":\"Attribute Section\",\"oneOf\":[{\"description\":\"Attribute Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Attribute Section\",\"type\":\"object\"}]},\"A\":{\"description\":\"Aggregate Section\",\"oneOf\":[{\"description\":\"Aggregate Section AGID\",\"type\":\"string\"},{\"description\":\"Uncompacted Aggregate Section\",\"type\":\"array\"}]},\"e\":{\"description\":\"Edge Section\",\"oneOf\":[{\"description\":\"Edge Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Edge Section\",\"type\":\"object\"}]},\"r\":{\"description\":\"Rule Section\",\"oneOf\":[{\"description\":\"Rule Section SAID\",\"type\":\"string\"},{\"description\":\"Uncompacted Rule Section\",\"type\":\"object\"}]}},\"additionalProperties\":false},\"a\":{\"d\":\"\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"blob\":{\"d\":\"FLOnCEjGoK758x13NQlFvQVwCs2xTU5yuZPw6nQgv3v8\",\"v\":\"2\"}}}",
+      "compact": "{\"v\":\"ACDCCAACAAJSONAAEk.\",\"t\":\"acm\",\"d\":\"EFxFsi9bkkIL6SjKjW4ZAp920zyMPf1ZbBu56FDx7zT9\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"s\":\"EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ\",\"a\":\"EKQkmJqPPGqfIBOL6-NgbJFn97hYNBNjNp_GEXtAseyq\"}",
+      "said": "EFxFsi9bkkIL6SjKjW4ZAp920zyMPf1ZbBu56FDx7zT9",
+      "sections": {
+        "s": "EPrsJF2BXyDUgDCVbGURsGNwCZjyrxD5M2qnBmhvoZYQ",
+        "a": "EKQkmJqPPGqfIBOL6-NgbJFn97hYNBNjNp_GEXtAseyq"
+      }
+    }
+  },
+  "maps": {
+    "nested_sections.a": {
+      "map": "{\"d\":\"\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"name\":\"alice\",\"addr\":{\"d\":\"\",\"city\":\"goa\",\"geo\":{\"d\":\"\",\"lat\":\"15\"}},\"plain\":{\"x\":\"1\"}}",
+      "leaves": {
+        ".addr.geo": "ECK0MnEeiPYaaGy42Ih54nAmMaL7azJWpGlqmsqCLnzT",
+        ".addr": "ENxBK7e0yGjpLVhXrZWVHzha6RUbAnqqMyerJb_pM8fx",
+        "": "ECxplPxgP5hDdRwg7SDoE7walUQOzUctRA2oSNgKUQns"
+      },
+      "said": "ECxplPxgP5hDdRwg7SDoE7walUQOzUctRA2oSNgKUQns",
+      "compact": "{\"d\":\"ECxplPxgP5hDdRwg7SDoE7walUQOzUctRA2oSNgKUQns\",\"u\":\"aGFjZGN1dWlkMDAwMDAwMDAwMDAwMDAwMGFjZGN1dWlk\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"name\":\"alice\",\"addr\":\"ENxBK7e0yGjpLVhXrZWVHzha6RUbAnqqMyerJb_pM8fx\",\"plain\":{\"x\":\"1\"}}"
+    },
+    "nested_sections.e": {
+      "map": "{\"d\":\"\",\"boss\":{\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"I2I\"}}",
+      "leaves": {
+        "": "EPBigARVdGzNkFZpxZQDNKwHWURR9w9vLZlgpJw2kpIm"
+      },
+      "said": "EPBigARVdGzNkFZpxZQDNKwHWURR9w9vLZlgpJw2kpIm",
+      "compact": "{\"d\":\"EPBigARVdGzNkFZpxZQDNKwHWURR9w9vLZlgpJw2kpIm\",\"boss\":{\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"I2I\"}}"
+    },
+    "nested_sections.r": {
+      "map": "{\"d\":\"\",\"usage\":{\"d\":\"\",\"l\":\"ok\"}}",
+      "leaves": {
+        ".usage": "EK7Y_c7mJLTxkK-jiBFRSyR7hGp3MUYgUktqQnyDjG-o",
+        "": "ECoMDrR83aBvQMJlAPe7bnRT-81Lyv2lAk1NiopkZ9ux"
+      },
+      "said": "ECoMDrR83aBvQMJlAPe7bnRT-81Lyv2lAk1NiopkZ9ux",
+      "compact": "{\"d\":\"ECoMDrR83aBvQMJlAPe7bnRT-81Lyv2lAk1NiopkZ9ux\",\"usage\":\"EK7Y_c7mJLTxkK-jiBFRSyR7hGp3MUYgUktqQnyDjG-o\"}"
+    },
+    "deep_edges.a": {
+      "map": "{\"d\":\"\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"score\":\"9\"}",
+      "leaves": {
+        "": "EIBKKOClF_Z_IT0NyHPpJAO7SsbuW5BcXvzB6eSg1OfV"
+      },
+      "said": "EIBKKOClF_Z_IT0NyHPpJAO7SsbuW5BcXvzB6eSg1OfV",
+      "compact": "{\"d\":\"EIBKKOClF_Z_IT0NyHPpJAO7SsbuW5BcXvzB6eSg1OfV\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"score\":\"9\"}"
+    },
+    "deep_edges.e": {
+      "map": "{\"d\":\"\",\"chain\":{\"d\":\"\",\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"NI2I\",\"inner\":{\"d\":\"\",\"n\":\"EGFf_NlB9g_yQ5rqHr_jTOJSZo3nMBVzpRRmo9g3Qj6A\",\"o\":\"DI2I\"}}}",
+      "leaves": {
+        ".chain.inner": "EJCzCehIVJyzbh9Jp2W2GaKtOj7jiYULp-oNbzn6homg",
+        ".chain": "EK89W5hLXRF68Op2nnrMVMhHTc-mlQJVHzmPiJszTESJ",
+        "": "EJ1AuJCd7XZkZP6t2FMiBsdRWmxJGozqoTrBTwJiMySZ"
+      },
+      "said": "EJ1AuJCd7XZkZP6t2FMiBsdRWmxJGozqoTrBTwJiMySZ",
+      "compact": "{\"d\":\"EJ1AuJCd7XZkZP6t2FMiBsdRWmxJGozqoTrBTwJiMySZ\",\"chain\":\"EK89W5hLXRF68Op2nnrMVMhHTc-mlQJVHzmPiJszTESJ\"}"
+    },
+    "deep_edges.r": {
+      "map": "{\"d\":\"\",\"l\":\"terms\",\"sub\":{\"x\":{\"d\":\"\",\"l\":\"nested\"}}}",
+      "leaves": {
+        ".sub.x": "EI4vciq-MA1pC68SL9mZmphm0Oxnb0Bt7p16NBk6AWDO",
+        "": "EHKozFq4rDhmRW0divbvZxLMGEqtR5jzXVs7qFSfPxRK"
+      },
+      "said": "EHKozFq4rDhmRW0divbvZxLMGEqtR5jzXVs7qFSfPxRK",
+      "compact": "{\"d\":\"EHKozFq4rDhmRW0divbvZxLMGEqtR5jzXVs7qFSfPxRK\",\"l\":\"terms\",\"sub\":{\"x\":\"EI4vciq-MA1pC68SL9mZmphm0Oxnb0Bt7p16NBk6AWDO\"}}"
+    },
+    "section_without_said.a": {
+      "map": "{\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"inner\":{\"d\":\"\",\"v\":\"1\"}}",
+      "leaves": {
+        ".inner": "EA8xVXkGaKUPoS4WurliDw4sBRWRkbHp9CWFua4FLDL5"
+      },
+      "said": null,
+      "compact": "{\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"inner\":\"EA8xVXkGaKUPoS4WurliDw4sBRWRkbHp9CWFua4FLDL5\"}"
+    },
+    "preset_code.a": {
+      "map": "{\"d\":\"\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"blob\":{\"d\":\"FLOnCEjGoK758x13NQlFvQVwCs2xTU5yuZPw6nQgv3v8\",\"v\":\"2\"}}",
+      "leaves": {
+        ".blob": "FFfnS240y2_YWKA1EUlYz1IxKPLfAPF55GHruj7WB_SJ",
+        "": "EKQkmJqPPGqfIBOL6-NgbJFn97hYNBNjNp_GEXtAseyq"
+      },
+      "said": "EKQkmJqPPGqfIBOL6-NgbJFn97hYNBNjNp_GEXtAseyq",
+      "compact": "{\"d\":\"EKQkmJqPPGqfIBOL6-NgbJFn97hYNBNjNp_GEXtAseyq\",\"i\":\"EIkK95FWBAaBD_JkybsFFn5seJUPEo3ooOP5ZjoqK1-L\",\"blob\":\"FFfnS240y2_YWKA1EUlYz1IxKPLfAPF55GHruj7WB_SJ\"}"
+    }
+  }
+}

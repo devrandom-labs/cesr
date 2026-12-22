@@ -151,7 +151,7 @@ impl<'a> ParsedBlindable<'a> {
         let start = sc.pos;
         let tail = raw.get(start..).ok_or_else(|| sc.err("version string"))?;
         let (field, _) = VersionField::parse(tail).map_err(VersionGrammarError::from)?;
-        BlindableVersion::check(&field)?;
+        AcdcV2Version::check(&field)?;
         if !usize::try_from(field.size()).is_ok_and(|size| size == raw.len()) {
             return Err(VersionGrammarError::InvalidVersionString(format!(
                 "version string size {} does not match actual size {}",
@@ -279,17 +279,22 @@ impl<'a> ParsedBlindable<'a> {
     }
 }
 
-/// The version-string frame every blindable registry body carries.
-struct BlindableVersion;
+/// The ACDC v2.0 JSON version-string frame: every blindable registry body
+/// and every most-compact-SAID message carries it.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
+)]
+pub(crate) struct AcdcV2Version;
 
-impl BlindableVersion {
+impl AcdcV2Version {
     fn field() -> Result<VersionField, VersionGrammarError> {
         VersionStringV2::new(Protocol::Acdc, 0, 0, SerializationKind::Json, 0)
             .map(VersionField::V2)
             .map_err(VersionGrammarError::from)
     }
 
-    fn check(field: &VersionField) -> Result<(), VersionGrammarError> {
+    pub(crate) fn check(field: &VersionField) -> Result<(), VersionGrammarError> {
         match field {
             VersionField::V2(vs)
                 if vs.proto() == Protocol::Acdc
@@ -325,7 +330,7 @@ impl BlindableBody<'_> {
     /// `buf`.
     fn render(&self, placeholder: &str, buf: &mut Vec<u8>) -> Result<Range<usize>, CodecError> {
         buf.extend_from_slice(b"{\"v\":\"");
-        buf.extend_from_slice(BlindableVersion::field()?.to_str().as_bytes());
+        buf.extend_from_slice(AcdcV2Version::field()?.to_str().as_bytes());
         buf.extend_from_slice(b"\",\"t\":");
         JsonWriter::write_str(buf, self.0.ilk().code());
         buf.extend_from_slice(b",\"d\":\"");
