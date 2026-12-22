@@ -19,14 +19,20 @@
 //! - `rp` and `p` are always present; keripy writes `""` when unset.
 //! - `a` is a field map, or — only for the v1 ESSR form — a bare SAID
 //!   string; it is never independently SAIDified.
+//!
+//! KERI 2.00 (`serdering.py` `Fields[Protocols.keri][Vrsn_2_0][Ilks.exn]`,
+//! `eventing.py: exchange`) renders `v,t,d,i,ri,x,p,dt,r,q,a`: the receiver
+//! moves from `rp` to `ri`, `x` names the exchange (the SAID of its `xip`
+//! inception, `""` when none) and there is no `e`. [`ExnRevision`] carries
+//! the version-specific fields, so a KERI 2.00 envelope cannot hold embeds.
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use cesr::core::matter::code::DigestCode;
-use keri_events::Identifier;
 use keri_events::acdc::SadBlock;
 use keri_events::primitive::Said;
+use keri_events::{Identifier, ProtocolGenusVersion};
 
 /// An exn exchange envelope (keripy `SerderKERI`, ilk `exn`).
 ///
@@ -41,8 +47,8 @@ pub struct Exn<'a> {
     said: ExnSaid<'a>,
     /// Sender identifier (`i`) — required.
     issuer: Identifier<'a>,
-    /// Receiver identifier (`rp`) — keripy's reply-to; `""` on the wire for
-    /// the IPEX factories, so absent here.
+    /// Receiver identifier (`rp` in KERI 1.0, `ri` in KERI 2.00); `""` on
+    /// the wire for the IPEX factories, so absent here.
     reply_to: Option<Identifier<'a>>,
     /// Prior exchange message SAID (`p`) — the conversation chain link;
     /// `""` on the wire when this route starts a conversation.
@@ -58,9 +64,53 @@ pub struct Exn<'a> {
     modifiers: SadBlock<'a>,
     /// Attributes (`a`) — the route's payload map, or the v1 ESSR SAID form.
     attributes: ExnAttributes<'a>,
-    /// Embeds (`e`) — absent, empty, or the SAIDified per-label map.
-    embeds: ExnEmbeds<'a>,
+    /// The protocol version's own fields: KERI 1.0 embeds (`e`) or the
+    /// KERI 2.00 exchange identifier (`x`).
+    revision: ExnRevision<'a>,
 }
+
+/// The protocol-version-specific fields of an exn envelope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExnRevision<'a> {
+    /// KERI 1.0: `v,t,d,i,rp,p,dt,r,q,a,e`.
+    Keri10 {
+        /// Embeds (`e`) — absent, empty, or the SAIDified per-label map.
+        embeds: ExnEmbeds<'a>,
+    },
+    /// KERI 2.00: `v,t,d,i,ri,x,p,dt,r,q,a`.
+    Keri20 {
+        /// The exchange identifier (`x`) — the SAID of the exchange's
+        /// `xip` inception; `None` for the wire `""` form.
+        exchange: Option<Said<'a>>,
+    },
+}
+
+impl ExnRevision<'_> {
+    /// The protocol version this revision's field domain belongs to.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        match self {
+            Self::Keri10 { .. } => ProtocolGenusVersion::Keri10,
+            Self::Keri20 { .. } => ProtocolGenusVersion::Keri20,
+        }
+    }
+
+    /// Detach from the source buffer by owning every borrowed field.
+    #[must_use]
+    pub fn into_static(self) -> ExnRevision<'static> {
+        match self {
+            Self::Keri10 { embeds } => ExnRevision::Keri10 {
+                embeds: embeds.into_static(),
+            },
+            Self::Keri20 { exchange } => ExnRevision::Keri20 {
+                exchange: exchange.map(Said::into_static),
+            },
+        }
+    }
+}
+
+/// The embeds a KERI 2.00 envelope reports: it has no `e` field.
+const NO_EMBEDS: ExnEmbeds<'static> = ExnEmbeds::Absent;
 
 /// The EXN `d` field before and after SAID verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +148,8 @@ impl<'a> Exn<'a> {
         &self.issuer
     }
 
-    /// The receiver identifier (`rp`) — `None` for the wire `""` form.
+    /// The receiver identifier (`rp` in KERI 1.0, `ri` in KERI 2.00) —
+    /// `None` for the wire `""` form.
     #[must_use]
     pub const fn reply_to(&self) -> Option<&Identifier<'a>> {
         self.reply_to.as_ref()
@@ -134,10 +185,35 @@ impl<'a> Exn<'a> {
         &self.attributes
     }
 
-    /// The embeds (`e`) — absent, empty, or the per-label map.
+    /// The embeds (`e`) — absent, empty, or the per-label map. A KERI 2.00
+    /// envelope has no `e` and reports [`ExnEmbeds::Absent`].
     #[must_use]
     pub const fn embeds(&self) -> &ExnEmbeds<'a> {
-        &self.embeds
+        match &self.revision {
+            ExnRevision::Keri10 { embeds } => embeds,
+            ExnRevision::Keri20 { .. } => &NO_EMBEDS,
+        }
+    }
+
+    /// The protocol version's own fields.
+    #[must_use]
+    pub const fn revision(&self) -> &ExnRevision<'a> {
+        &self.revision
+    }
+
+    /// The protocol version the envelope speaks.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        self.revision.protocol()
+    }
+
+    /// The KERI 2.00 exchange identifier (`x`); KERI 1.0 has none.
+    #[must_use]
+    pub const fn exchange(&self) -> Option<&Said<'a>> {
+        match &self.revision {
+            ExnRevision::Keri10 { .. } => None,
+            ExnRevision::Keri20 { exchange } => exchange.as_ref(),
+        }
     }
 
     /// The embedded SAD carried under one `e` label, if the embeds map form
@@ -145,7 +221,7 @@ impl<'a> Exn<'a> {
     /// preserved verbatim.
     #[must_use]
     pub fn embed(&self, label: &str) -> Option<&SadBlock<'a>> {
-        match &self.embeds {
+        match self.embeds() {
             ExnEmbeds::Map { entries, .. } => entries
                 .iter()
                 .find(|(entry_label, _)| entry_label.as_ref() == label)
@@ -169,7 +245,7 @@ impl<'a> Exn<'a> {
             route: Cow::Owned(self.route.into_owned()),
             modifiers: self.modifiers.into_static(),
             attributes: self.attributes.into_static(),
-            embeds: self.embeds.into_static(),
+            revision: self.revision.into_static(),
         }
     }
 
@@ -190,7 +266,7 @@ impl<'a> Exn<'a> {
         route: Cow<'a, str>,
         modifiers: SadBlock<'a>,
         attributes: ExnAttributes<'a>,
-        embeds: ExnEmbeds<'a>,
+        revision: ExnRevision<'a>,
     ) -> Self {
         Self {
             said,
@@ -201,7 +277,7 @@ impl<'a> Exn<'a> {
             route,
             modifiers,
             attributes,
-            embeds,
+            revision,
         }
     }
 }

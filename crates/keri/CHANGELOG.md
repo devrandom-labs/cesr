@@ -78,6 +78,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `EmptyCurrentKeys`, and a non-transferable record with `ncount != 0` fails
   with `NonTransferableNextKeys`.
 
+### Changed (breaking)
+
+- Discovery judges enforce `sender == signer` for KERI 2.00 routed
+  messages. `DiscoveryReply` gains `sender: Option<&Identifier>` (the
+  SAID-bound `i`; `None` for KERI 1.0). When it is present and the attached
+  signer is a different AID, `DiscoveryJudge::reply`/`query` return the new
+  terminal `DiscoveryError::SenderMismatch`. `KeyState::verify_exn` already
+  rejects an exn whose `i` is not the verifying key state, now in both
+  protocol versions.
+
 ## [0.1.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.0.15...keri-rs-v0.1.0) - 2026-10-02
 
 ### Added

@@ -89,7 +89,7 @@ pub use error::{
     InternalError, MessageError, OpaqueScanError, ParsedFrameError, ReceiptMessageError,
     SadCodesError, SaidError, VersionGrammarError,
 };
-pub use exn::{Exn, ExnAttributes, ExnEmbeds};
+pub use exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
 pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };
@@ -98,7 +98,9 @@ pub use message::{
     ParsedCesrFrame, PathedAttachment, ReceiptCouple, ReceiptMessage, RoutedMessage, TelMessage,
     TelSource, TransferableReceipt,
 };
-pub use routed::{DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody};
+pub use routed::{
+    DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody, RoutedDraft, RoutedRevision,
+};
 pub use said::{ParsedSad, SAD_CODES_MAX, SadCodes};
 #[cfg(feature = "std")]
 pub use schema::{SchemaError, VerifiedSchema};

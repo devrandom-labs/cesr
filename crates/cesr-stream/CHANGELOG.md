@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `impl From<FrameWorkLimits> for FrameLimits`: the engine limits the
+  stream scanner enforces for a work policy.
+
 - CESR genus 2.00 in `CesrStreamScanner`: a top-level genus-version counter
   (`-_AAABAA`, `-_AAACAA`, text or binary) is its own frame
   (`FrameKind::GenusSwitch`) and selects the counter table for later frames;

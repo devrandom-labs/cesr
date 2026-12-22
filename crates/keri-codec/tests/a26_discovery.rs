@@ -6,13 +6,23 @@ use cesr::core::matter::code::DigestCode;
 use cesr_stream::FrameLimits;
 use keri::{DiscoveryError, DiscoveryJudge, DiscoveryVerdict, EvidenceKind, KeyStateSnapshot};
 use keri_codec::{
-    Deserialize, JsonLimits, Message, MessageLimits, RoutedBody, RoutedMessage, SadCodes,
+    Deserialize, JsonLimits, Message, MessageLimits, RoutedBody, RoutedDraft, RoutedMessage,
+    RoutedRevision, SadCodes,
 };
 use keri_events::{Identifier, KeriEvent, MessageType};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
 
 const CORPUS: &str = include_str!("corpus/discovery/v1.jsonl");
+
+const fn v1_draft<'s>(datetime: &'s str, route: &'s str, payload: &'s str) -> RoutedDraft<'s> {
+    RoutedDraft {
+        revision: RoutedRevision::Keri10,
+        datetime,
+        route,
+        payload,
+    }
+}
 
 const fn limits() -> MessageLimits {
     MessageLimits::new(
@@ -58,6 +68,7 @@ fn pinned_v1_query_reply_messages_have_typed_routes() -> Fallible<()> {
         };
         assert_eq!(routed.body(), raw.as_bytes());
         assert_eq!(routed.routed().kind(), tag);
+        assert_eq!(routed.routed().revision(), &RoutedRevision::Keri10);
         assert_eq!(routed.routed().route(), route);
         assert_eq!(routed.routed().datetime(), body["dt"].as_str().unwrap());
         let payload = if ilk == "qry" { &body["q"] } else { &body["a"] };
@@ -68,19 +79,23 @@ fn pinned_v1_query_reply_messages_have_typed_routes() -> Fallible<()> {
         if ilk == "qry" {
             assert_eq!(routed.routed().reply_route(), body["rr"].as_str());
             let rebuilt = RoutedBody::write_query(
-                body["dt"].as_str().unwrap(),
-                route,
+                &v1_draft(
+                    body["dt"].as_str().unwrap(),
+                    route,
+                    routed.routed().payload().payload(),
+                ),
                 body["rr"].as_str().unwrap(),
-                routed.routed().payload().payload(),
                 limits().json,
             )?;
             assert_eq!(rebuilt, raw.as_bytes());
         } else {
             assert_eq!(routed.routed().reply_route(), None);
             let rebuilt = RoutedBody::write_reply(
-                body["dt"].as_str().unwrap(),
-                route,
-                routed.routed().payload().payload(),
+                &v1_draft(
+                    body["dt"].as_str().unwrap(),
+                    route,
+                    routed.routed().payload().payload(),
+                ),
                 limits().json,
             )?;
             assert_eq!(rebuilt, raw.as_bytes());
@@ -136,9 +151,15 @@ fn v1_routed_reader_rejects_v2_sender_and_corrupt_body() -> Fallible<()> {
     let tampered = raw.replacen("/end/role/add", "/end/role/cut", 1);
     assert!(RoutedBody::parse(tampered.as_bytes(), limits().json).is_err());
 
-    assert!(RoutedBody::write_reply("bad\"date", "/route", "{}", limits().json).is_err());
     assert!(
-        RoutedBody::write_reply("2026-10-01T00:00:00Z", "/route", "[]", limits().json).is_err()
+        RoutedBody::write_reply(&v1_draft("bad\"date", "/route", "{}"), limits().json).is_err()
+    );
+    assert!(
+        RoutedBody::write_reply(
+            &v1_draft("2026-10-01T00:00:00Z", "/route", "[]"),
+            limits().json
+        )
+        .is_err()
     );
     Ok(())
 }
@@ -266,9 +287,7 @@ fn route_owner_and_signature_must_match_pinned_reply() -> Fallible<()> {
         row["authorizer"].as_str().ok_or("missing owner")?
     );
     let wrong_owner = RoutedBody::write_reply(
-        timestamp,
-        "/end/role/add",
-        &wrong_owner_payload,
+        &v1_draft(timestamp, "/end/role/add", &wrong_owner_payload),
         limits().json,
     )?;
     let wrong_owner_framed = format!("{}{suffix}", std::str::from_utf8(&wrong_owner)?);
@@ -280,9 +299,11 @@ fn route_owner_and_signature_must_match_pinned_reply() -> Fallible<()> {
 
     let same_owner_payload = original_payload["a"].to_string();
     let changed_body = RoutedBody::write_reply(
-        "2026-10-01T00:00:06.000000+00:00",
-        "/end/role/add",
-        &same_owner_payload,
+        &v1_draft(
+            "2026-10-01T00:00:06.000000+00:00",
+            "/end/role/add",
+            &same_owner_payload,
+        ),
         limits().json,
     )?;
     let changed_framed = format!("{}{suffix}", std::str::from_utf8(&changed_body)?);

@@ -28,17 +28,19 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cesr::core::matter::code::{CesrCode, DigestCode};
+use cesr::core::version::CesrVersion;
 use keri_events::Identifier;
 use keri_events::KeriEvent;
+use keri_events::ProtocolGenusVersion;
 use keri_events::acdc::{Acdc, SadBlock};
 use keri_events::primitive::Said;
 use keri_events::tel::TelEvent;
 
 use crate::codec::scanner::Scanner;
 use crate::codec::{Encode, JsonWriter};
-use crate::exn::{Exn, ExnAttributes, ExnEmbeds};
+use crate::exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
 use crate::traits::{Deserialize, JsonLimits};
-use crate::{CodecError, DeserializeError};
+use crate::{CodecError, DeserializeError, VersionGrammarError};
 
 /// The six IPEX routes — the handler paths keripy's `vc/protocoling.py`
 /// factories target.
@@ -354,6 +356,9 @@ impl<'a> IpexMessage<'a> {
     /// underlying strict parse, SAID verification, or typed embed lift
     /// otherwise.
     pub fn parse(exn: &'a Exn<'a>, limits: JsonLimits) -> Result<Self, CodecError> {
+        if exn.protocol() != ProtocolGenusVersion::Keri10 {
+            return Err(VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2).into());
+        }
         let route = IpexRoute::from_route(exn.route())
             .ok_or_else(|| DeserializeError::UnknownRoute(exn.route().to_owned()))?;
         let prior = exn.prior().cloned();
@@ -901,6 +906,6 @@ fn build_envelope(
         Cow::Owned(route.route().to_owned()),
         SadBlock::verbatim(Cow::Owned("{}".to_owned())),
         ExnAttributes::Block(SadBlock::verbatim(Cow::Owned(payload.to_owned()))),
-        embeds,
+        ExnRevision::Keri10 { embeds },
     ))
 }

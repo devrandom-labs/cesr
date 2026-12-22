@@ -25,6 +25,7 @@
 //! attachment frames (nesting is a CESR v2 genus feature), and refusing it
 //! keeps the walk iterative — no recursion over untrusted input.
 
+use alloc::borrow::Cow;
 use core::fmt;
 
 use crate::codec::event::ParsedEvent;
@@ -38,15 +39,20 @@ use crate::traits::{Deserialize, JsonLimits};
     reason = "alloc prelude items; subset used per cfg/feature combination"
 )]
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use cesr::b64::Qb2;
+use cesr::b64::error::Error as Base64Error;
 use cesr::core::matter::Matter;
 use cesr::core::matter::builder::MatterBuilder;
 use cesr::core::matter::code::{DigestCode, LabelerCode, MatterCode, VerKeyCode};
 use cesr::core::primitives::{Cigar, Number, Siger};
 use cesr::core::version::CesrVersion;
+use cesr_stream::FrameRejectReason;
 use cesr_stream::cold::ColdCode;
-use cesr_stream::error::{LimitKind, ParseError};
+use cesr_stream::error::{LimitKind, ParseError, SpanKind};
 use cesr_stream::group::CesrGroup;
-use cesr_stream::{FrameLimits, MessageFramer};
+use cesr_stream::{
+    CesrStreamScanner, FinalStep, FrameDomain, FrameLimits, FrameWorkLimits, MessageFramer,
+};
 use keri_events::{BasicPrefix, Identifier, KeriEvent, MessageType, Receipt, Said, TelEvent};
 
 use crate::Exn;
@@ -113,6 +119,88 @@ fn frame_one(input: &[u8], limits: FrameLimits) -> Result<BodyFrame<'_>, ParseEr
         attachments,
         rest,
     })
+}
+
+/// One message framed by the genus-aware stream scanner: the body the
+/// attached signatures sign, its attachment groups as qb64 text (binary
+/// groups transcoded) and the bytes after the frame.
+struct ScannedFrame<'a> {
+    body: &'a [u8],
+    attachments: Cow<'a, [u8]>,
+    rest: &'a [u8],
+}
+
+/// Why [`ScannedFrame::scan`] found no message body.
+enum ScanFailure {
+    Rejected(FrameRejectReason),
+    Exhausted,
+    BareAttachment,
+    Binary(Base64Error),
+}
+
+impl ScannedFrame<'_> {
+    /// Frame the message at the head of `input` with attachment groups
+    /// counted under `genus`'s code table — the stream's genus, which only
+    /// a genus-version counter changes (keripy `Parser.msgParsator`).
+    fn scan(
+        input: &[u8],
+        work: FrameWorkLimits,
+        genus: CesrVersion,
+    ) -> Result<ScannedFrame<'_>, ScanFailure> {
+        let (offsets, consumed) = match CesrStreamScanner::with_genus(work, genus)
+            .into_eof()
+            .scan(input)
+        {
+            FinalStep::Complete { frame, consumed } => (frame, consumed.get()),
+            FinalStep::Exhausted => return Err(ScanFailure::Exhausted),
+            FinalStep::Malformed(reason) => return Err(ScanFailure::Rejected(reason)),
+        };
+        let body = offsets
+            .body()
+            .and_then(|range| input.get(range))
+            .ok_or(ScanFailure::BareAttachment)?;
+        let region = input
+            .get(offsets.attachments())
+            .ok_or(ScanFailure::Exhausted)?;
+        let attachments = match offsets.attachment_domain() {
+            None | Some(FrameDomain::Text) => Cow::Borrowed(region),
+            Some(FrameDomain::Binary) => {
+                let mut text = Vec::new();
+                Qb2(region)
+                    .encode_into(&mut text)
+                    .map_err(ScanFailure::Binary)?;
+                Cow::Owned(text)
+            }
+        };
+        let rest = input.get(consumed..).ok_or(ScanFailure::Exhausted)?;
+        Ok(ScannedFrame {
+            body,
+            attachments,
+            rest,
+        })
+    }
+}
+
+impl From<ScanFailure> for EventMessageError {
+    fn from(failure: ScanFailure) -> Self {
+        match failure {
+            ScanFailure::Rejected(reason) => Self::Scan(reason),
+            ScanFailure::Exhausted => Self::Frame(ParseError::Truncated { missing: 1 }),
+            ScanFailure::BareAttachment => Self::BareAttachment,
+            ScanFailure::Binary(source) => Self::BinaryAttachments(source),
+        }
+    }
+}
+
+impl From<ScanFailure> for ReceiptMessageError {
+    fn from(failure: ScanFailure) -> Self {
+        match failure {
+            ScanFailure::Rejected(reason) => Self::Scan(reason),
+            ScanFailure::Exhausted => Self::Frame(ParseError::Truncated { missing: 1 }),
+            ScanFailure::BareAttachment => Self::BareAttachment,
+            ScanFailure::Binary(source) => Self::BinaryAttachments(source),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -271,7 +359,7 @@ pub enum Message<'a> {
     /// An exn exchange envelope message (`exn`). Boxed like the event
     /// variant.
     Exn(Box<ExnMessage<'a>>),
-    /// A V1 routed query or reply (`qry`/`rpy`).
+    /// A KERI 1.0 or KERI 2.00 routed query or reply (`qry`/`rpy`).
     Routed(Box<RoutedMessage<'a>>),
 }
 
@@ -326,20 +414,26 @@ impl<'a> Message<'a> {
                 Ok((Self::Tel(Box::new(message)), rest))
             }
             MessageType::Exn => {
-                let message = ExnMessage::from_parts(payload, attachments, limits)
-                    .map_err(MessageError::Exn)?;
+                let message = ExnMessage::from_parts(
+                    payload,
+                    attachments,
+                    limits.json,
+                    ExnAttachmentGrammar::Genus1(limits.frame),
+                )
+                .map_err(MessageError::Exn)?;
                 Ok((Self::Exn(Box::new(message)), rest))
             }
             MessageType::Qry | MessageType::Rpy => {
-                let message = RoutedMessage::from_parts(payload, attachments, limits.json)
-                    .map_err(MessageError::Routed)?;
+                let message =
+                    RoutedMessage::from_parts(payload, attachments, limits.json, CesrVersion::V1)
+                        .map_err(MessageError::Routed)?;
                 Ok((Self::Routed(Box::new(message)), rest))
             }
         }
     }
 }
 
-/// One framed V1 `qry` or `rpy` and its unverified authenticator material.
+/// One framed `qry` or `rpy` and its unverified authenticator material.
 ///
 /// A parsed SAID and present signatures do not establish authorization;
 /// callers must check historical signing state and route bindings.
@@ -373,7 +467,27 @@ impl<'a> RoutedMessage<'a> {
     ) -> Result<(Self, &'a [u8]), ReceiptMessageError> {
         let frame = frame_one(input, limits.frame)?;
         let body = frame.body.ok_or(ReceiptMessageError::BareAttachment)?;
-        let message = Self::from_parts(body, frame.attachments, limits.json)?;
+        let message = Self::from_parts(body, frame.attachments, limits.json, CesrVersion::V1)?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one complete routed message whose attachment groups are
+    /// counted under `genus`'s code table, and return its exact remainder.
+    /// The body may be KERI 1.0 or KERI 2.00 in either genus.
+    ///
+    /// # Errors
+    ///
+    /// [`ReceiptMessageError::Scan`] when the stream scanner rejects the
+    /// frame, [`ReceiptMessageError::BareAttachment`] when it has no body,
+    /// [`ReceiptMessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, or the typed body or attachment error.
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), ReceiptMessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, genus)?;
         Ok((message, frame.rest))
     }
 
@@ -381,6 +495,7 @@ impl<'a> RoutedMessage<'a> {
         body: &'a [u8],
         attachments: &[u8],
         json: JsonLimits,
+        genus: CesrVersion,
     ) -> Result<Self, ReceiptMessageError> {
         let routed = RoutedBody::parse(body, json)?;
         let mut nontransferable = Vec::new();
@@ -388,6 +503,7 @@ impl<'a> RoutedMessage<'a> {
         let mut transferable = Vec::new();
         let rest = consume_receipt_attachments(
             attachments,
+            genus,
             &mut nontransferable,
             &mut witness_sigs,
             &mut transferable,
@@ -410,7 +526,7 @@ impl<'a> RoutedMessage<'a> {
         })
     }
 
-    /// SAID-verified V1 body fields.
+    /// SAID-verified body fields.
     #[must_use]
     pub const fn routed(&self) -> &RoutedBody<'a> {
         &self.routed
@@ -422,13 +538,13 @@ impl<'a> RoutedMessage<'a> {
         self.body
     }
 
-    /// Nontransferable signer couples (`-C`), unverified.
+    /// Nontransferable signer couples (`-C`, genus 2.00 `-M`), unverified.
     #[must_use]
     pub fn nontransferable_signers(&self) -> &[ReceiptCouple<'a>] {
         &self.nontransferable
     }
 
-    /// Transferable signer groups (`-F`) with historical establishment seals,
+    /// Transferable signer groups (`-F`, genus 2.00 `-X`) with historical establishment seals,
     /// unverified until their referenced KEL state is supplied and checked.
     #[must_use]
     pub fn transferable_signers(&self) -> &[TransferableReceipt<'a>] {
@@ -761,19 +877,54 @@ impl<'a> ExnMessage<'a> {
         let Some(payload) = frame.body else {
             return Err(EventMessageError::BareAttachment);
         };
-        let message = Self::from_parts(payload, frame.attachments, limits)?;
+        let message = Self::from_parts(
+            payload,
+            frame.attachments,
+            limits.json,
+            ExnAttachmentGrammar::Genus1(limits.frame),
+        )?;
+        Ok((message, frame.rest))
+    }
+
+    /// Parse one complete exn message whose attachment groups are counted
+    /// under `genus`'s code table, and return its exact remainder. The body
+    /// may be KERI 1.0 or KERI 2.00 in either genus.
+    ///
+    /// The signature budget of `limits.work` is enforced by the stream
+    /// scanner over the whole frame. Pathed material (`-L`) is read in
+    /// genus 1.00 only: a genus 2.00 frame carrying it is
+    /// [`EventMessageError::InvalidPathedMaterial`].
+    ///
+    /// # Errors
+    ///
+    /// [`EventMessageError::Scan`] when the stream scanner rejects the
+    /// frame, [`EventMessageError::BareAttachment`] when it has no body,
+    /// [`EventMessageError::BinaryAttachments`] when binary groups do not
+    /// transcode, or the typed body or attachment error.
+    pub fn parse_with_genus(
+        input: &'a [u8],
+        limits: CesrFrameLimits,
+        genus: CesrVersion,
+    ) -> Result<(Self, &'a [u8]), EventMessageError> {
+        let frame = ScannedFrame::scan(input, limits.work, genus)?;
+        let grammar = match genus {
+            CesrVersion::V1 => ExnAttachmentGrammar::Genus1(limits.work.into()),
+            CesrVersion::V2 => ExnAttachmentGrammar::Genus2,
+        };
+        let message = Self::from_parts(frame.body, &frame.attachments, limits.json, grammar)?;
         Ok((message, frame.rest))
     }
 
     fn from_parts(
         payload: &'a [u8],
         attachments: &[u8],
-        limits: MessageLimits,
+        json: JsonLimits,
+        grammar: ExnAttachmentGrammar,
     ) -> Result<Self, EventMessageError> {
-        let exn = Exn::deserialize(payload, limits.json)?;
+        let exn = Exn::deserialize(payload, json)?;
         let mut sigs = Vec::new();
         let mut pathed = Vec::new();
-        let rest = consume_exn_attachments(attachments, &mut sigs, &mut pathed, limits.frame)?;
+        let rest = consume_exn_attachments(attachments, &mut sigs, &mut pathed, grammar)?;
         if !rest.is_empty() {
             return Err(EventMessageError::UnexpectedGroup {
                 group: "unparsed attachment bytes",
@@ -815,11 +966,21 @@ impl<'a> ExnMessage<'a> {
     }
 }
 
+/// The attachment grammar an exn frame is read under.
+#[derive(Clone, Copy)]
+enum ExnAttachmentGrammar {
+    /// Genus 1.00 groups, with `-L` pathed material bounded by the limits.
+    Genus1(FrameLimits),
+    /// Genus 2.00 groups; the stream scanner already enforced the work
+    /// limits over the whole frame.
+    Genus2,
+}
+
 fn consume_exn_attachments<'a>(
     input: &'a [u8],
     sigs: &mut Vec<Siger<'static>>,
     pathed: &mut Vec<PathedAttachment>,
-    limits: FrameLimits,
+    grammar: ExnAttachmentGrammar,
 ) -> Result<&'a [u8], EventMessageError> {
     let mut rest = input;
     let mut used_signatures = 0;
@@ -830,18 +991,50 @@ fn consume_exn_attachments<'a>(
         ) {
             break;
         }
-        let (group, remainder) = CesrGroup::parse(rest)?;
+        let (group, remainder) = match grammar {
+            ExnAttachmentGrammar::Genus1(_) => CesrGroup::parse(rest)?,
+            ExnAttachmentGrammar::Genus2 => CesrGroup::parse_v2(rest)?,
+        };
+        let mut route = |inner: CesrGroup| match grammar {
+            ExnAttachmentGrammar::Genus1(limits) => {
+                route_exn_group(inner, sigs, pathed, limits, &mut used_signatures)
+            }
+            ExnAttachmentGrammar::Genus2 => route_exn_group_v2(inner, sigs),
+        };
         match group {
             CesrGroup::AttachmentGroup(frame) => {
                 for inner in frame {
-                    route_exn_group(inner?, sigs, pathed, limits, &mut used_signatures)?;
+                    route(inner?)?;
                 }
             }
-            other => route_exn_group(other, sigs, pathed, limits, &mut used_signatures)?,
+            other => route(other)?,
         }
         rest = remainder;
     }
     Ok(rest)
+}
+
+/// Route one genus 2.00 exn group: the sender's controller signatures.
+fn route_exn_group_v2(
+    group: CesrGroup,
+    sigs: &mut Vec<Siger<'static>>,
+) -> Result<(), EventMessageError> {
+    match group {
+        CesrGroup::ControllerIdxSigs(signature_group) => {
+            sigs.extend(
+                signature_group
+                    .into_vec()
+                    .map_err(EventMessageError::Frame)?,
+            );
+            Ok(())
+        }
+        CesrGroup::PathedMaterialCouples(_) => Err(EventMessageError::InvalidPathedMaterial {
+            reason: "genus 2.00 pathed material is not read",
+        }),
+        other => Err(EventMessageError::UnexpectedGroup {
+            group: group_name(&other),
+        }),
+    }
 }
 
 fn route_exn_group(
@@ -856,7 +1049,9 @@ fn route_exn_group(
             let signatures = signature_group
                 .into_vec()
                 .map_err(EventMessageError::Frame)?;
-            let actual = used_signatures.saturating_add(signatures.len());
+            let actual = used_signatures
+                .checked_add(signatures.len())
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
             if actual > limits.max_signatures {
                 return Err(ParseError::LimitExceeded {
                     kind: LimitKind::Signatures,
@@ -877,7 +1072,9 @@ fn route_exn_group(
             }
             let (attachment, nested_signatures) =
                 parse_pathed_material(frame.raw_bytes(), limits, *used_signatures)?;
-            *used_signatures = used_signatures.saturating_add(nested_signatures);
+            *used_signatures = used_signatures
+                .checked_add(nested_signatures)
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
             pathed.push(attachment);
             Ok(())
         }
@@ -1105,8 +1302,13 @@ impl<'a> ReceiptMessage<'a> {
         let mut couples = Vec::new();
         let mut wigs = Vec::new();
         let mut trans_receipts = Vec::new();
-        let rest =
-            consume_receipt_attachments(attachments, &mut couples, &mut wigs, &mut trans_receipts)?;
+        let rest = consume_receipt_attachments(
+            attachments,
+            CesrVersion::V1,
+            &mut couples,
+            &mut wigs,
+            &mut trans_receipts,
+        )?;
         if !rest.is_empty() {
             return Err(ReceiptMessageError::UnexpectedGroup {
                 group: "unparsed attachment bytes",
@@ -1161,6 +1363,7 @@ impl<'a> ReceiptMessage<'a> {
 /// same iterative one as [`consume_attachments`]; only the routing differs.
 fn consume_receipt_attachments<'i>(
     input: &'i [u8],
+    genus: CesrVersion,
     couples: &mut Vec<ReceiptCouple<'static>>,
     wigs: &mut Vec<Siger<'static>>,
     trans_receipts: &mut Vec<TransferableReceipt<'static>>,
@@ -1173,7 +1376,10 @@ fn consume_receipt_attachments<'i>(
         ) {
             break;
         }
-        let (group, remainder) = CesrGroup::parse(rest)?;
+        let (group, remainder) = match genus {
+            CesrVersion::V1 => CesrGroup::parse(rest)?,
+            CesrVersion::V2 => CesrGroup::parse_v2(rest)?,
+        };
         match group {
             CesrGroup::AttachmentGroup(frame) => {
                 for inner in frame {

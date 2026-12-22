@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- KERI 2.00 routed messages. `RoutedBody` parses and writes KERI 1.0 and
+  KERI 2.00 `qry`/`rpy`. `RoutedRevision {Keri10, Keri20 {sender}}` carries
+  the SAID-bound sender `i` that KERI 2.00 inserts after `d`
+  (`RoutedBody::revision`). `Exn` reads and writes the KERI 2.00 order
+  `v,t,d,i,ri,x,p,dt,r,q,a` through `ExnRevision {Keri10 {embeds},
+  Keri20 {exchange}}` (`Exn::revision`/`protocol`/`exchange`), so a
+  KERI 2.00 envelope cannot carry `e`. keripy's KERI 2.00 corpus
+  (`scripts/keripy_keri20_routed_oracle.py`, `tests/corpus/discovery/v2.jsonl`)
+  decodes and re-encodes byte-identically.
+- `RoutedMessage::parse_with_genus` and `ExnMessage::parse_with_genus`
+  frame one message with `CesrStreamScanner` under a chosen stream genus
+  (`CesrFrameLimits`), so genus-2.00 `-X`/`-M`/`-K` attachments route to
+  signers. A genus-2.00 exn frame carrying `-L` pathed material is
+  `EventMessageError::InvalidPathedMaterial`.
+- `SadCodes::saidify`/`verify` accept a 19-byte KERI 2.00 version field
+  and backpatch its size through the version owner.
+
 - KERI 2.00 JSON key events: every KEL reader (`KeriEvent`, `InceptionEvent`,
   `RotationEvent`, `InteractionEvent`, delegated variants) accepts the
   19-byte `KERICAACAAJSON<size>.` version string (protocol 2.00, genus 2.00),
@@ -89,6 +106,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payload is rejected with `BuilderError::InvalidOpaqueAnchor { index, source }`
   (events) or `DeserializeError::NonCanonical` (ACDC blocks) instead of
   emitting bytes the read path would refuse.
+
+### Changed (breaking)
+
+- `RoutedBody::write_query(draft, reply_route, limits)` and
+  `RoutedBody::write_reply(draft, limits)` take a `RoutedDraft
+  {revision, datetime, route, payload}` instead of positional strings.
+  Text fields are written with the canonical JSON escaper, and the strict
+  self-check reader still rejects any value that needs escaping.
+- `EventMessageError` and `ReceiptMessageError` gain `Scan(FrameRejectReason)`
+  and `BinaryAttachments(Base64Error)` for the genus-aware parsers.
+- `IpexMessage::parse` rejects a KERI 2.00 envelope with
+  `VersionGrammarError::UnsupportedCesrVersion(V2)`: the six IPEX shapes are
+  pinned to KERI 1.0.
+- An exn signature tally that overflows `usize` is now
+  `ParseError::Overflow` instead of being capped.
 
 ## [0.10.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.9.0...keri-codec-v0.10.0) - 2026-10-02
 

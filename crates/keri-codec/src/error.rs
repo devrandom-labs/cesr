@@ -679,6 +679,17 @@ pub enum EventMessageError {
     #[error("input is a bare attachment group, not an event message")]
     BareAttachment,
 
+    /// The genus-aware stream scanner rejected the frame
+    /// (`parse_with_genus`): a work limit, a truncated frame, or a
+    /// malformed group under the stream genus's code table.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// Binary-domain attachment groups did not transcode to text
+    /// (`parse_with_genus`).
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
+
     /// An attachment group that cannot belong to a key event message
     /// (anything other than controller/witness indexed signatures, or a
     /// nested attachment frame).
@@ -757,6 +768,17 @@ pub enum ReceiptMessageError {
     /// receipt body to parse.
     #[error("input is a bare attachment group, not a receipt message")]
     BareAttachment,
+
+    /// The genus-aware stream scanner rejected the frame
+    /// (`parse_with_genus`): a work limit, a truncated frame, or a
+    /// malformed group under the stream genus's code table.
+    #[error(transparent)]
+    Scan(#[from] FrameRejectReason),
+
+    /// Binary-domain attachment groups did not transcode to text
+    /// (`parse_with_genus`).
+    #[error(transparent)]
+    BinaryAttachments(#[from] Base64Error),
 
     /// The receipt arrived with no endorsement group at all. A bare receipt
     /// body endorses nothing; keripy's parser drops the same shape

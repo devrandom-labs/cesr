@@ -321,7 +321,7 @@ impl Serialize for Exn<'_> {
             .map_err(|e| InternalError::PlaceholderPrimitive { source: e.into() })?;
 
         let mut buf = Vec::new();
-        let layout = view.render(&placeholder, &mut buf);
+        let layout = view.render(&placeholder, &mut buf)?;
 
         let size = buf.len();
         layout.version.backpatch(&mut buf, size)?;

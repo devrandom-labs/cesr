@@ -34,6 +34,21 @@ pub enum DiscoverySigner<'a> {
     },
 }
 
+impl DiscoverySigner<'_> {
+    /// Whether this attachment signs as `identifier`: a nontransferable
+    /// signer's prefix is its basic identifier.
+    fn signs_as(&self, identifier: &Identifier<'_>) -> bool {
+        match self {
+            Self::Nontransferable { prefix, .. } => {
+                matches!(identifier, Identifier::Basic(basic) if basic == *prefix)
+            }
+            Self::Transferable {
+                identifier: signer, ..
+            } => *signer == identifier,
+        }
+    }
+}
+
 /// A host-asserted association between a parsed reply, route owner and exact
 /// signed body. The optional wire adapter establishes this association from
 /// one `RoutedMessage` without a host assertion.
@@ -41,6 +56,9 @@ pub enum DiscoverySigner<'a> {
 pub struct DiscoveryReply<'a> {
     /// Authorizing owner named by the validated route payload.
     pub owner: &'a Identifier<'a>,
+    /// The sender a KERI 2.00 body names (`i`), bound by its SAID; KERI 1.0
+    /// bodies name none. When present the signer must be this sender.
+    pub sender: Option<&'a Identifier<'a>>,
     /// Exact parsed body bytes covered by the signer attachment.
     pub body: &'a [u8],
     /// Reply timestamp text covered by its verified SAID.
@@ -87,6 +105,9 @@ pub enum DiscoveryError {
     /// The signer AID differs from the route's authorizing owner.
     #[error("discovery signer differs from route owner")]
     WrongSigner,
+    /// The signer AID differs from the sender a KERI 2.00 body names.
+    #[error("discovery signer differs from the body's sender")]
+    SenderMismatch,
     /// The host has not supplied the accepted historical signer KEL state.
     #[error("historical signer state is required")]
     MissingSignerState,
@@ -122,6 +143,7 @@ impl DiscoveryError {
             | Self::UnsupportedRoute
             | Self::AmbiguousSigner
             | Self::WrongSigner
+            | Self::SenderMismatch
             | Self::SignerStateMismatch
             | Self::BadSignature
             | Self::InvalidTimestamp
@@ -146,11 +168,17 @@ impl DiscoveryReply<'_> {
         previous: Option<ReplyVersion>,
     ) -> Result<ReplyVersion, DiscoveryError> {
         let utc_nanos = parse_reply_time(self.datetime)?;
+        if !self.signer.signs_as(self.owner) {
+            return Err(DiscoveryError::WrongSigner);
+        }
+        if self
+            .sender
+            .is_some_and(|sender| !self.signer.signs_as(sender))
+        {
+            return Err(DiscoveryError::SenderMismatch);
+        }
         let establishment_sn = match self.signer {
             DiscoverySigner::Nontransferable { prefix, signature } => {
-                if self.owner != &Identifier::Basic(prefix.clone()) {
-                    return Err(DiscoveryError::WrongSigner);
-                }
                 verify(prefix.as_matter(), self.body, signature)
                     .map_err(|_| DiscoveryError::BadSignature)?;
                 0
@@ -161,9 +189,6 @@ impl DiscoveryReply<'_> {
                 said,
                 signatures,
             } => {
-                if identifier != self.owner {
-                    return Err(DiscoveryError::WrongSigner);
-                }
                 let state = historical.ok_or(DiscoveryError::MissingSignerState)?;
                 if state.prefix() != identifier
                     || state.sn() != sn

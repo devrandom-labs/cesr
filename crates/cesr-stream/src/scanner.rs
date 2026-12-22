@@ -102,6 +102,13 @@ impl FrameWorkLimits {
     }
 }
 
+impl From<FrameWorkLimits> for FrameLimits {
+    /// The engine limits the scanner itself enforces for `work`.
+    fn from(work: FrameWorkLimits) -> Self {
+        work.frame_limits()
+    }
+}
+
 /// The CESR domain of a frame's attachment groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameDomain {

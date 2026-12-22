@@ -34,7 +34,7 @@ use alloc::{
 use cesr::core::matter::code::{CesrCode, DigestCode, MatterCode};
 use cesr::core::matter::error::ValidationError;
 use cesr::core::primitives::Saider;
-use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError, VersionString};
+use cesr::core::version::{SerializationKind, VersionField};
 use core::ops::Range;
 #[cfg(feature = "alloc")]
 use core::str::from_utf8;
@@ -44,6 +44,7 @@ use crate::codec::scanner::{Scanner, Spanned};
 use crate::error::{
     CodecError, DeserializeError, InternalError, SadCodesError, SaidError, VersionGrammarError,
 };
+use crate::serialize::VersionSlot;
 
 /// Byte form of the self-addressing placeholder character
 /// ([`cesr::core::matter::code::DUMMY_CHAR`], the `#` convention) for in-place
@@ -205,11 +206,6 @@ fn fill_span(scratch: &mut [u8], span: &Range<usize>) -> Result<(), CodecError> 
     Ok(())
 }
 
-/// Byte offset of the six-hex-digit size field inside a v1 version string
-/// value: protocol (4) + major (1) + minor (1) + kind (4). Grounded in
-/// [`VersionString::parse`]'s fixed 17-byte frame.
-const VERSION_SIZE_FIELD: Range<usize> = 10..16;
-
 /// The top-level version label. Grammar-owned: the version string is
 /// validated and size-patched by the codec and is never a digest slot.
 const VERSION_LABEL: &str = "v";
@@ -340,17 +336,8 @@ impl SadCodes {
 
         // Patch the version size to the full render length BEFORE digesting —
         // the digests cover the size-corrected bytes (the event writer's law).
-        if let Some((v_span, _)) = &scan.version {
-            let size_u32 = u32::try_from(sad.len())
-                .ok()
-                .filter(|size| *size <= VERSION_SIZE_MAX)
-                .ok_or(VersionGrammarError::Version(VersionError::FieldOverflow {
-                    field: "size",
-                    max: VERSION_SIZE_MAX,
-                }))?;
-            let size_span =
-                v_span.start + VERSION_SIZE_FIELD.start..v_span.start + VERSION_SIZE_FIELD.end;
-            Self::patch_slot(sad, &size_span, format!("{size_u32:06x}").as_bytes())?;
+        if let Some(version) = &scan.version {
+            version.backpatch(sad, sad.len())?;
         }
 
         let fields = scan_fields(self, &scan);
@@ -396,12 +383,12 @@ impl SadCodes {
     pub fn verify<'a>(&self, raw: &'a [u8]) -> Result<ParsedSad<'a>, CodecError> {
         let scan = scan_sad(raw, self)?;
         require_all_configured(self, &scan)?;
-        if let Some((_, version)) = &scan.version
-            && !u32::try_from(raw.len()).is_ok_and(|len| version.size() == len)
+        if let Some(version) = &scan.version
+            && !u32::try_from(raw.len()).is_ok_and(|len| version.field.size() == len)
         {
             return Err(VersionGrammarError::InvalidVersionString(format!(
                 "version string size {} does not match actual size {}",
-                version.size(),
+                version.field.size(),
                 raw.len()
             ))
             .into());
@@ -570,8 +557,9 @@ fn require_slot_widths(sad: &[u8], codes: &SadCodes, scan: &SadScan) -> Result<(
 struct SadScan {
     /// Per configured label: the field value's span in the scanned buffer.
     spans: [Option<Range<usize>>; SAD_CODES_MAX],
-    /// The `v` field's value span and its parsed version string, if present.
-    version: Option<(Range<usize>, VersionString)>,
+    /// The `v` field's value span and its parsed version field (17-byte
+    /// v1 or 19-byte v2 frame), if present.
+    version: Option<VersionSlot>,
 }
 
 /// Scan one canonical-JSON SAD: validate the full structure (top level and
@@ -599,11 +587,12 @@ fn scan_sad(raw: &[u8], codes: &SadCodes) -> Result<SadScan, CodecError> {
             sc.expect(":")?;
             if key.value == VERSION_LABEL {
                 let value = sc.string()?;
-                let (version, rest) = VersionString::parse(value.value.as_bytes())
+                let (version, rest) = VersionField::parse(value.value.as_bytes())
                     .map_err(VersionGrammarError::from)?;
                 if !rest.is_empty() {
                     return Err(VersionGrammarError::InvalidVersionString(format!(
-                        "expected exactly a 17-byte version string, got {} bytes",
+                        "expected exactly a {}-byte version string, got {} bytes",
+                        version.wire_len(),
                         value.value.len()
                     ))
                     .into());
@@ -615,7 +604,10 @@ fn scan_sad(raw: &[u8], codes: &SadCodes) -> Result<SadScan, CodecError> {
                     ))
                     .into());
                 }
-                scan.version = Some((value.span, version));
+                scan.version = Some(VersionSlot {
+                    span: value.span,
+                    field: version,
+                });
             } else if let Some(index) = codes.index_of(key.value) {
                 let value = sc.string()?;
                 scan.spans[index] = Some(value.span);

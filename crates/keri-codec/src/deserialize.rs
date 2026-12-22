@@ -805,7 +805,7 @@ fn deserialize_exn(raw: &[u8], limits: JsonLimits) -> Result<Exn<'_>, CodecError
 
 impl Deserialize for Exn<'static> {
     fn deserialize(raw: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
         deserialize_exn(raw, limits).map(Exn::into_static)
     }
 }

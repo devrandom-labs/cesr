@@ -1,34 +1,89 @@
-//! Strict V1 routed query and reply bodies. These values are SAID-verified
-//! wire data; authorization is a separate protocol decision.
+//! Strict KERI 1.0 and KERI 2.00 routed query and reply bodies. These
+//! values are SAID-verified wire data; authorization is a separate protocol
+//! decision.
 
-use alloc::{boxed::Box, format, vec::Vec};
+use alloc::borrow::Cow;
+use alloc::{boxed::Box, vec::Vec};
 use core::str;
 
 use cesr::core::matter::code::{CesrCode, DigestCode};
-use cesr::core::version::VersionString;
+use cesr::core::primitives::Number;
 use keri_events::acdc::SadBlock;
 use keri_events::{
-    BasicPrefix, ConfigTrait, Digest, Identifier, MessageType, Said, SigningThreshold, Toad,
-    VerifyingKey,
+    BasicPrefix, ConfigTrait, Digest, Identifier, MessageType, ProtocolGenusVersion, Said,
+    SigningThreshold, Toad, VerifyingKey,
 };
 
-use crate::codec::Decode;
-use crate::codec::event::ParsedEvent;
+use crate::codec::event::{EventHead, KeriVersionField, ParsedEvent};
 use crate::codec::field::Field;
 use crate::codec::scanner::Scanner;
 use crate::codec::threshold::{ParsedCount, ParsedTholder};
+use crate::codec::{Decode, Encode, JsonWriter};
 use crate::error::{CodecError, InternalError, VersionGrammarError};
 use crate::said::infer_digest_code;
+use crate::serialize::EventRef;
 use crate::{JsonLimits, SadCodes};
 
-/// The exact V1 `qry` or `rpy` body with a verified self-addressing digest.
+/// The protocol version a routed body speaks, and the sender a KERI 2.00
+/// body names.
 ///
-/// The sender is intentionally absent from this V1 body; it comes from the
-/// authenticator attachment and its historical establishment evidence.
+/// keripy `serdering.py` field domains at the pin: KERI 1.0 `qry` is
+/// `v,t,d,dt,r,rr,q` and `rpy` is `v,t,d,dt,r,a`; KERI 2.00 inserts the
+/// sender `i` after `d` in both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutedRevision<'a> {
+    /// KERI 1.0: the body names no sender; it is the attached
+    /// authenticator and its historical establishment evidence.
+    Keri10,
+    /// KERI 2.00: the SAID binds the named sender, which must also be the
+    /// attached authenticator on every authenticated path.
+    Keri20 {
+        /// The sender identifier (`i`).
+        sender: Identifier<'a>,
+    },
+}
+
+impl<'a> RoutedRevision<'a> {
+    /// The protocol version this revision's field domain belongs to.
+    #[must_use]
+    pub const fn protocol(&self) -> ProtocolGenusVersion {
+        match self {
+            Self::Keri10 => ProtocolGenusVersion::Keri10,
+            Self::Keri20 { .. } => ProtocolGenusVersion::Keri20,
+        }
+    }
+
+    /// The sender a KERI 2.00 body names; KERI 1.0 bodies name none.
+    #[must_use]
+    pub const fn sender(&self) -> Option<&Identifier<'a>> {
+        match self {
+            Self::Keri10 => None,
+            Self::Keri20 { sender } => Some(sender),
+        }
+    }
+}
+
+/// The field values of a new routed body. The protocol version, and so the
+/// version string and the presence of `i`, follows `revision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutedDraft<'s> {
+    /// Protocol version and, for KERI 2.00, the sender.
+    pub revision: RoutedRevision<'s>,
+    /// Timestamp text (`dt`).
+    pub datetime: &'s str,
+    /// Route path (`r`).
+    pub route: &'s str,
+    /// Canonical JSON object: `q` selectors of a query, `a` attributes of a
+    /// reply.
+    pub payload: &'s str,
+}
+
+/// The exact `qry` or `rpy` body with a verified self-addressing digest.
 #[derive(Debug)]
 pub struct RoutedBody<'a> {
     kind: MessageType,
     said: Said<'a>,
+    revision: RoutedRevision<'a>,
     datetime: &'a str,
     route: &'a str,
     reply_route: Option<&'a str>,
@@ -145,7 +200,7 @@ impl<'a> KeyStateNotice<'a> {
         let subject = Field::new("i", sc.string()?.value).decode::<Identifier>()?;
         sc.expect(",\"s\":")?;
         let sn = Field::new("s", sc.string()?.value)
-            .decode::<cesr::core::primitives::Number>()?
+            .decode::<Number>()?
             .value();
         sc.expect(",\"p\":")?;
         sc.string()?;
@@ -194,7 +249,7 @@ impl<'a> KeyStateNotice<'a> {
         let config = Field::each("c", &config_fields).decode::<Vec<ConfigTrait>>()?;
         sc.expect(",\"ee\":{\"s\":")?;
         let last_est_sn = Field::new("ee.s", sc.string()?.value)
-            .decode::<cesr::core::primitives::Number>()?
+            .decode::<Number>()?
             .value();
         sc.expect(",\"d\":")?;
         let last_est_said = Field::new("ee.d", sc.string()?.value).decode::<Said>()?;
@@ -229,15 +284,20 @@ impl<'a> KeyStateNotice<'a> {
 }
 
 impl<'a> RoutedBody<'a> {
-    /// Parse one canonical V1 KERI JSON query or reply and verify its SAID.
+    /// Parse one canonical KERI 1.0 or KERI 2.00 JSON query or reply and
+    /// verify its SAID.
     ///
     /// # Errors
     ///
     /// Rejects an invalid version, field order, payload grammar, primitive,
     /// digest, or work limit with a typed codec error.
     pub fn parse(raw: &'a [u8], limits: JsonLimits) -> Result<Self, CodecError> {
-        VersionGrammarError::check_json_body(raw)?;
-        let (mut sc, tag) = ParsedEvent::head(raw, limits)?;
+        VersionGrammarError::check_serialization_kind(raw)?;
+        let EventHead {
+            scanner: mut sc,
+            message_type: tag,
+            protocol,
+        } = ParsedEvent::versioned_head(raw, limits)?;
         let kind = match tag.value {
             "qry" => MessageType::Qry,
             "rpy" => MessageType::Rpy,
@@ -245,6 +305,15 @@ impl<'a> RoutedBody<'a> {
         };
         sc.expect(",\"d\":")?;
         let said = sc.string()?.value;
+        let revision = match protocol {
+            ProtocolGenusVersion::Keri10 => RoutedRevision::Keri10,
+            ProtocolGenusVersion::Keri20 => {
+                sc.expect(",\"i\":")?;
+                RoutedRevision::Keri20 {
+                    sender: Field::new("i", sc.string()?.value).decode::<Identifier>()?,
+                }
+            }
+        };
         sc.expect(",\"dt\":")?;
         let datetime = sc.string()?.value;
         sc.expect(",\"r\":")?;
@@ -274,72 +343,75 @@ impl<'a> RoutedBody<'a> {
         Ok(Self {
             kind,
             said: Field::new("d", said).decode::<Said>()?,
+            revision,
             datetime,
             route,
             reply_route,
-            payload: SadBlock::verbatim(alloc::borrow::Cow::Borrowed(payload)),
+            payload: SadBlock::verbatim(Cow::Borrowed(payload)),
             payload_text: payload,
         })
     }
 
-    /// Render a new V1 query with its fixed field order and computed SAID.
-    /// `payload` must be a canonical JSON object containing route selectors.
+    /// Render a new query with its fixed field order and computed SAID.
+    /// `draft.payload` must be a canonical JSON object containing route
+    /// selectors.
     ///
     /// # Errors
     ///
     /// Rejects noncanonical input fields or invalid JSON through the same
     /// strict parser used for incoming messages.
     pub fn write_query(
-        datetime: &str,
-        route: &str,
+        draft: &RoutedDraft<'_>,
         reply_route: &str,
-        payload: &str,
         limits: JsonLimits,
     ) -> Result<Vec<u8>, CodecError> {
-        Self::write(
-            (MessageType::Qry, Some(reply_route)),
-            datetime,
-            route,
-            payload,
-            limits,
-        )
+        Self::write(draft, Some(reply_route), limits)
     }
 
-    /// Render a new V1 reply with its fixed field order and computed SAID.
+    /// Render a new reply with its fixed field order and computed SAID.
     ///
     /// # Errors
     ///
     /// Rejects noncanonical input fields or invalid JSON through the same
     /// strict parser used for incoming messages.
-    pub fn write_reply(
-        datetime: &str,
-        route: &str,
-        payload: &str,
-        limits: JsonLimits,
-    ) -> Result<Vec<u8>, CodecError> {
-        Self::write((MessageType::Rpy, None), datetime, route, payload, limits)
+    pub fn write_reply(draft: &RoutedDraft<'_>, limits: JsonLimits) -> Result<Vec<u8>, CodecError> {
+        Self::write(draft, None, limits)
     }
 
     fn write(
-        shape: (MessageType, Option<&str>),
-        datetime: &str,
-        route: &str,
-        payload: &str,
+        draft: &RoutedDraft<'_>,
+        reply_route: Option<&str>,
         limits: JsonLimits,
     ) -> Result<Vec<u8>, CodecError> {
         let code = DigestCode::Blake3_256;
         let slot = code
             .placeholder()
             .map_err(|e| InternalError::PlaceholderPrimitive { source: e.into() })?;
-        let suffix = shape.1.map_or_else(
-            || format!(",\"a\":{payload}"),
-            |rr| format!(",\"rr\":\"{rr}\",\"q\":{payload}"),
+        let kind = reply_route.map_or(MessageType::Rpy, |_| MessageType::Qry);
+        let mut raw = Vec::new();
+        EventRef::write_head(
+            &mut raw,
+            kind,
+            &slot,
+            draft.revision.protocol().version_field()?,
         );
-        let mut raw = format!(
-            "{{\"v\":\"{}\",\"t\":\"{}\",\"d\":\"{}\",\"dt\":\"{datetime}\",\"r\":\"{route}\"{suffix}}}",
-            VersionString::keri_json_v1().to_str(), shape.0.code(), slot
-        )
-        .into_bytes();
+        if let Some(sender) = draft.revision.sender() {
+            raw.extend_from_slice(b",\"i\":");
+            sender.encode(&mut raw);
+        }
+        raw.extend_from_slice(b",\"dt\":");
+        JsonWriter::write_str(&mut raw, draft.datetime);
+        raw.extend_from_slice(b",\"r\":");
+        JsonWriter::write_str(&mut raw, draft.route);
+        if let Some(answer_route) = reply_route {
+            raw.extend_from_slice(b",\"rr\":");
+            JsonWriter::write_str(&mut raw, answer_route);
+            raw.extend_from_slice(b",\"q\":");
+        } else {
+            raw.extend_from_slice(b",\"a\":");
+        }
+        raw.extend_from_slice(draft.payload.as_bytes());
+        raw.push(b'}');
         let codes = SadCodes::from_pairs(&[("d", code)])
             .map_err(|_| InternalError::EventLayout("routed SAID configuration rejected"))?;
         codes.saidify(&mut raw)?;
@@ -357,6 +429,12 @@ impl<'a> RoutedBody<'a> {
     #[must_use]
     pub const fn said(&self) -> &Said<'a> {
         &self.said
+    }
+
+    /// Protocol version and, for KERI 2.00, the SAID-bound sender.
+    #[must_use]
+    pub const fn revision(&self) -> &RoutedRevision<'a> {
+        &self.revision
     }
 
     /// Timestamp text covered by the SAID.
@@ -459,7 +537,7 @@ impl<'a> RoutedBody<'a> {
         let payload = self.payload_text.as_bytes();
         let target = decode_identifier(payload_string_field(payload, "i")?, "i")?;
         let from_sn = Field::new("s", payload_string_field(payload, "s")?)
-            .decode::<cesr::core::primitives::Number>()?
+            .decode::<Number>()?
             .value();
         let reply_route = self
             .reply_route

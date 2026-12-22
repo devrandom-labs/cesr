@@ -104,7 +104,8 @@ impl<'e> From<&'e TransferableReceipt<'e>> for TransferableEndorsement<'e> {
     }
 }
 
-/// Optional wire-edge judgments for selected V1 discovery messages.
+/// Optional wire-edge judgments for selected KERI 1.0 and KERI 2.00
+/// discovery messages.
 pub struct DiscoveryJudge;
 
 impl DiscoveryJudge {
@@ -145,6 +146,7 @@ impl DiscoveryJudge {
         };
         let reply = DiscoveryReply {
             owner: claim.owner(),
+            sender: msg.routed().revision().sender(),
             body: msg.body(),
             datetime: msg.routed().datetime(),
             signer,
@@ -212,6 +214,7 @@ impl DiscoveryJudge {
         };
         DiscoveryReply {
             owner: &requester,
+            sender: msg.routed().revision().sender(),
             body: msg.body(),
             datetime: msg.routed().datetime(),
             signer,
