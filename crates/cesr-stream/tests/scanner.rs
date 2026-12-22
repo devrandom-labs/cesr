@@ -1559,3 +1559,280 @@ fn v2_header_only_declarations_are_rejected_immediately() {
         StreamStep::Malformed(exceeded(LimitKind::AttachmentBytes, 4096, text_actual))
     );
 }
+
+// ── CESR genus 2.00 native enclosures ───────────────────────────────────
+
+/// The six genus 2.00 families that enclose CESR-native material, each
+/// with its big twin.
+const NATIVE_ENCLOSURES: [CounterCodeV2; 12] = [
+    CounterCodeV2::DatagramSegmentGroup,
+    CounterCodeV2::BigDatagramSegmentGroup,
+    CounterCodeV2::ESSRWrapperGroup,
+    CounterCodeV2::BigESSRWrapperGroup,
+    CounterCodeV2::FixBodyGroup,
+    CounterCodeV2::BigFixBodyGroup,
+    CounterCodeV2::MapBodyGroup,
+    CounterCodeV2::BigMapBodyGroup,
+    CounterCodeV2::GenericMapGroup,
+    CounterCodeV2::BigGenericMapGroup,
+    CounterCodeV2::GenericListGroup,
+    CounterCodeV2::BigGenericListGroup,
+];
+
+const DOMAINS: [FrameDomain; 2] = [FrameDomain::Text, FrameDomain::Binary];
+
+fn enclose_v2(code: CounterCodeV2, payload: &[u8]) -> Vec<u8> {
+    assert_eq!(payload.len() % 4, 0);
+    concat(&[&counter_v2(code, payload.len() / 4), payload])
+}
+
+/// A genus 2.00 switch followed by `group`, both in `domain`.
+fn after_v2_switch(group: &[u8], domain: FrameDomain) -> Vec<u8> {
+    match domain {
+        FrameDomain::Text => concat(&[GENUS_V2, group]),
+        FrameDomain::Binary => concat(&[&binary(GENUS_V2), &binary(group)]),
+    }
+}
+
+/// The chunking-independent rejection of `group` under the genus 2.00 table.
+fn reject_v2(group: &[u8], domain: FrameDomain, limits: FrameWorkLimits) -> FrameRejectReason {
+    reject(&after_v2_switch(group, domain), limits)
+}
+
+/// Asserts `group` frames whole under the genus 2.00 table, after its switch.
+fn assert_frames_v2(group: &[u8], domain: FrameDomain, limits: FrameWorkLimits) {
+    let frames = scan_whole(&after_v2_switch(group, domain), limits).unwrap();
+    assert_eq!(frames.len(), 2, "{:?}", String::from_utf8_lossy(group));
+}
+
+/// The scanner's offsets for a buffer holding one genus 2.00 frame.
+fn rebuild_v2(bytes: &[u8]) -> RawFrameOffsets {
+    let mut scanner = CesrStreamScanner::with_genus(LIMITS, CesrVersion::V2).into_eof();
+    let FinalStep::Complete { frame, consumed } = scanner.scan(bytes) else {
+        panic!("single frame did not scan");
+    };
+    assert_eq!(consumed.get(), bytes.len());
+    frame
+}
+
+/// Signatures nested inside a native enclosure count against the frame's
+/// signature budget, for every family and its big twin, in both domains.
+#[test]
+fn native_enclosures_count_nested_signatures() {
+    let nested = signatures_in(CesrVersion::V2, 3);
+    for code in NATIVE_ENCLOSURES {
+        let group = enclose_v2(code, &nested);
+        for domain in DOMAINS {
+            let exact = FrameWorkLimits {
+                max_signatures: 3,
+                ..LIMITS
+            };
+            assert_frames_v2(&group, domain, exact);
+            let fewer = FrameWorkLimits {
+                max_signatures: 2,
+                ..LIMITS
+            };
+            assert_eq!(
+                reject_v2(&group, domain, fewer),
+                exceeded(LimitKind::Signatures, 2, 3),
+                "{code:?} {domain:?}"
+            );
+        }
+    }
+}
+
+/// Signatures inside a native enclosure add to those of the groups before
+/// it in the same frame.
+#[test]
+fn native_enclosure_signatures_add_to_the_frame_total() {
+    let frame = concat(&[
+        &body_v2("ixn"),
+        &signatures_in(CesrVersion::V2, 2),
+        &enclose_v2(
+            CounterCodeV2::ESSRWrapperGroup,
+            &signatures_in(CesrVersion::V2, 2),
+        ),
+    ]);
+    let scan = |max_signatures| {
+        let limits = FrameWorkLimits {
+            max_signatures,
+            ..LIMITS
+        };
+        let mut scanner = CesrStreamScanner::with_genus(limits, CesrVersion::V2).into_eof();
+        scanner.scan(&frame)
+    };
+    let FinalStep::Complete { consumed, .. } = scan(4) else {
+        panic!("frame within its signature budget did not scan");
+    };
+    assert_eq!(consumed.get(), frame.len());
+    assert_eq!(
+        scan(3),
+        FinalStep::Malformed(exceeded(LimitKind::Signatures, 3, 4))
+    );
+}
+
+/// Each native enclosure is one nesting level, so a list nested in a list
+/// inside any family is depth three.
+#[test]
+fn native_enclosures_count_nesting_depth() {
+    let innermost = enclose_v2(CounterCodeV2::GenericListGroup, b"");
+    let middle = enclose_v2(CounterCodeV2::GenericListGroup, &innermost);
+    for code in NATIVE_ENCLOSURES {
+        let group = enclose_v2(code, &middle);
+        for domain in DOMAINS {
+            let exact = FrameWorkLimits {
+                max_nesting_depth: 3,
+                ..LIMITS
+            };
+            assert_frames_v2(&group, domain, exact);
+            let shallower = FrameWorkLimits {
+                max_nesting_depth: 2,
+                ..LIMITS
+            };
+            assert_eq!(
+                reject_v2(&group, domain, shallower),
+                exceeded(LimitKind::NestingDepth, 2, 3),
+                "{code:?} {domain:?}"
+            );
+        }
+    }
+}
+
+/// The groups nested inside a native enclosure are counted against the
+/// nested-group limit.
+#[test]
+fn native_enclosures_count_nested_groups() {
+    let empty_list = enclose_v2(CounterCodeV2::GenericListGroup, b"");
+    let limit = usize::from(LIMITS.max_attachment_groups);
+    for code in NATIVE_ENCLOSURES {
+        for domain in DOMAINS {
+            assert_frames_v2(&enclose_v2(code, &empty_list.repeat(limit)), domain, LIMITS);
+            assert_eq!(
+                reject_v2(
+                    &enclose_v2(code, &empty_list.repeat(limit + 1)),
+                    domain,
+                    LIMITS
+                ),
+                exceeded(LimitKind::NestedGroups, limit, limit + 1),
+                "{code:?} {domain:?}"
+            );
+        }
+    }
+}
+
+/// A body enclosure (`-A`, `-B`) nested in a native enclosure is rejected in
+/// the binary domain, and marks a text frame as not re-encodable in binary.
+#[test]
+fn native_enclosures_carry_body_enclosures_only_in_text() {
+    let primitive = concat(&[b"D", &[b'A'; 43]]);
+    for code in NATIVE_ENCLOSURES {
+        for body_enclosure in [
+            CounterCodeV2::GenericGroup,
+            CounterCodeV2::BodyWithAttachmentGroup,
+        ] {
+            let group = enclose_v2(code, &enclose_v2(body_enclosure, &primitive));
+            assert_eq!(
+                reject_v2(&group, FrameDomain::Binary, LIMITS),
+                FrameRejectReason::Malformed(ParseError::BinaryBodyEnclosure),
+                "{code:?} {body_enclosure:?}"
+            );
+            let offsets = rebuild_v2(&group);
+            assert_eq!(
+                offsets.attachment_content(),
+                AttachmentContent::BodyEnclosures
+            );
+            let mut out = vec![1, 2];
+            assert_eq!(
+                offsets.transcode_into(&group, FrameDomain::Binary, &mut out),
+                Err(TranscodeError::BodyEnclosure)
+            );
+            assert_eq!(out, vec![1, 2]);
+        }
+        let plain = enclose_v2(code, &primitive);
+        assert_eq!(
+            rebuild_v2(&plain).attachment_content(),
+            AttachmentContent::Primitives
+        );
+    }
+}
+
+/// A native enclosure's payload length is fixed by its counter, so a
+/// primitive or nested group that runs past it is malformed at once rather
+/// than a wait for more bytes.
+#[test]
+fn truncated_atom_inside_a_native_enclosure_is_malformed() {
+    let truncated_inside =
+        |missing| FrameRejectReason::Malformed(ParseError::Truncated { missing });
+    let short_group = counter_v2(CounterCodeV2::ControllerIdxSigs, 1);
+    for code in NATIVE_ENCLOSURES {
+        for (payload, text_missing, binary_missing) in
+            [(&b"DAAA"[..], 40, 30), (&short_group[..], 4, 3)]
+        {
+            let group = enclose_v2(code, payload);
+            assert_eq!(
+                reject_v2(&group, FrameDomain::Text, LIMITS),
+                truncated_inside(text_missing),
+                "{code:?}"
+            );
+            assert_eq!(
+                reject_v2(&group, FrameDomain::Binary, LIMITS),
+                truncated_inside(binary_missing),
+                "{code:?}"
+            );
+        }
+    }
+}
+
+/// Native enclosures admit CESR primitives and nested groups; a serialized
+/// body must be wrapped, and they take no genus-version override.
+#[test]
+fn native_enclosures_admit_only_their_grammar() {
+    let json = body_v2("native");
+    let primitive = concat(&[b"D", &[b'A'; 43]]);
+    let mixed = concat(&[
+        &primitive,
+        &enclose_v2(CounterCodeV2::GenericMapGroup, &primitive),
+        &signatures_in(CesrVersion::V2, 1),
+    ]);
+    for code in NATIVE_ENCLOSURES {
+        assert_eq!(
+            reject_v2(&enclose_v2(code, &json), FrameDomain::Text, LIMITS),
+            FrameRejectReason::Malformed(ParseError::EnclosedContent {
+                enclosure: EnclosureKind::NativeMaterial,
+                found: ColdCode::Json,
+            }),
+            "{code:?}"
+        );
+        for domain in DOMAINS {
+            assert_eq!(
+                reject_v2(&enclose_v2(code, GENUS_V1), domain, LIMITS),
+                FrameRejectReason::Malformed(ParseError::GenusVersionNotAGroup),
+                "{code:?} {domain:?}"
+            );
+            assert_frames_v2(&enclose_v2(code, &mixed), domain, LIMITS);
+        }
+    }
+}
+
+/// A genus-version counter whose soft field is not Base64 is malformed as a
+/// selector, before any group budget is charged, as its binary form is.
+#[test]
+fn a_genus_switch_with_a_malformed_soft_field_is_rejected_as_a_selector() {
+    let no_groups = FrameWorkLimits {
+        max_attachment_groups: 0,
+        ..LIMITS
+    };
+    let rejection = reject(b"-_AAA***", no_groups);
+    assert_eq!(
+        rejection,
+        FrameRejectReason::Malformed(ParseError::Base64(Base64Error::InvalidBase64Char('*')))
+    );
+    assert_eq!(
+        reject(&binary(b"-_AAADAA"), no_groups),
+        FrameRejectReason::Malformed(ParseError::UnsupportedGenusVersion { major: 3 })
+    );
+    assert_eq!(
+        reject(&concat(&[&body("icp"), b"-_AAA***"]), no_groups),
+        rejection
+    );
+}

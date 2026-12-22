@@ -65,6 +65,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (JSON/CBOR/MessagePack) are admitted only inside `-T`/`-U`; `-L` admits
   CESR primitives and nested groups; `-V` admits nested groups only.
 
+- `group::EnclosureKind::NativeMaterial`: the six genus 2.00 families that
+  enclose CESR-native material — `-D` datagram segment, `-E` ESSR wrapper,
+  `-F`/`-G` native message body, `-I` generic map, `-J` generic list, and
+  their `--` big twins — are now scanned as enclosures. Their payloads admit
+  CESR primitives and nested groups, and the scanner applies
+  `max_signatures`, `max_nesting_depth`, the nested-group limit,
+  `ParseError::BinaryBodyEnclosure` and `ParseError::Truncated` inside them
+  exactly as it does inside `-C`/`-P`. A frame carrying a nested `-A`/`-B`
+  reports `AttachmentContent::BodyEnclosures`. They take no genus-version
+  override (keripy admits it only in `-A`/`-B`/`-C`): a selector inside is
+  `ParseError::GenusVersionNotAGroup`. Previously these payloads were not
+  inspected and reported no signatures or nesting.
+- A text `-_AAA` genus-version counter whose soft field is not Base64 is
+  rejected as a selector with `ParseError::Base64`, matching the binary
+  domain; it no longer falls through to the group reader after being
+  charged against the group budget.
+
 - Removed the `async` feature, the `codec` module (`CesrCodec`,
   `MessageCodec`), and the `tokio-util`/`futures-core` dependencies. The crate
   is sans-I/O only; drive `CesrStreamScanner` from any runtime.

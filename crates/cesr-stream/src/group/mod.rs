@@ -869,6 +869,11 @@ pub enum EnclosureKind {
     Bodies,
     /// Pathed material (`-L`): CESR primitives and nested groups.
     PathedMaterial,
+    /// CESR-native material — a datagram segment (`-D`), ESSR wrapper
+    /// (`-E`), native message body (`-F`, `-G`), generic map (`-I`) or
+    /// generic list (`-J`): CESR primitives and nested groups, read with the
+    /// enclosing counter table.
+    NativeMaterial,
 }
 
 impl EnclosureKind {
@@ -878,7 +883,7 @@ impl EnclosureKind {
         match self {
             Self::AttachmentEnvelope => false,
             Self::Bodies => true,
-            Self::PathedMaterial => matches!(cold, ColdCode::CesrBase64),
+            Self::PathedMaterial | Self::NativeMaterial => matches!(cold, ColdCode::CesrBase64),
         }
     }
 }
@@ -1331,6 +1336,18 @@ impl GroupFrameCursor {
             CounterCodeV2::PathedMaterialCouples | CounterCodeV2::BigPathedMaterialCouples => {
                 Some(EnclosureKind::PathedMaterial)
             }
+            CounterCodeV2::DatagramSegmentGroup
+            | CounterCodeV2::BigDatagramSegmentGroup
+            | CounterCodeV2::ESSRWrapperGroup
+            | CounterCodeV2::BigESSRWrapperGroup
+            | CounterCodeV2::FixBodyGroup
+            | CounterCodeV2::BigFixBodyGroup
+            | CounterCodeV2::MapBodyGroup
+            | CounterCodeV2::BigMapBodyGroup
+            | CounterCodeV2::GenericMapGroup
+            | CounterCodeV2::BigGenericMapGroup
+            | CounterCodeV2::GenericListGroup
+            | CounterCodeV2::BigGenericListGroup => Some(EnclosureKind::NativeMaterial),
             _ => None,
         };
         Ok(Self { enclosure, ..frame })

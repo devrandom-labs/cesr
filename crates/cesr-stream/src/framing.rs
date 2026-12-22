@@ -36,12 +36,21 @@ struct EnclosureLevel<'a> {
 impl<'a> EnclosureLevel<'a> {
     /// The first position of `payload`, past any leading genus-version
     /// selector, which sets the counter version inside it.
+    ///
+    /// Native material takes no selector: keripy's
+    /// `SpecialUniversalCodex_2_0` admits the override only in `-A`, `-B`
+    /// and `-C`, so a selector there is left to the group reader to reject.
     fn enter(
         payload: EnclosedPayload<'a>,
         depth: usize,
         outer: CesrVersion,
     ) -> Result<Self, ParseError> {
-        let (version, cursor) = FrameLimits::enclosed_version(payload.bytes, outer)?;
+        let (version, cursor) = match payload.kind {
+            EnclosureKind::NativeMaterial => (outer, 0),
+            EnclosureKind::AttachmentEnvelope
+            | EnclosureKind::Bodies
+            | EnclosureKind::PathedMaterial => FrameLimits::enclosed_version(payload.bytes, outer)?,
+        };
         Ok(Self {
             payload,
             cursor,
