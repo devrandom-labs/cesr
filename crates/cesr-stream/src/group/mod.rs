@@ -1026,6 +1026,14 @@ impl GroupFrameCursor {
         Ok(Self { enclosure, ..frame })
     }
 
+    /// The group at the head of `input`, read with `version`'s counter table.
+    pub(crate) fn new(version: CesrVersion, input: &[u8]) -> Result<Self, ParseError> {
+        match version {
+            CesrVersion::V1 => Self::new_v1(input),
+            CesrVersion::V2 => Self::new_v2(input),
+        }
+    }
+
     pub(crate) fn new_v2(input: &[u8]) -> Result<Self, ParseError> {
         let mut ts = TextStream::new(input);
         let (code, count) = ts.read_counter_v2()?;

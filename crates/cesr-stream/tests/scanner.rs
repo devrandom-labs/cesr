@@ -12,13 +12,14 @@ use core::ops::Range;
 
 use cesr::b64::Qb64;
 use cesr::b64::error::Error as Base64Error;
-use cesr::core::counter::CounterCodeV1;
+use cesr::core::counter::{CounterCodeV1, CounterCodeV2};
 use cesr::core::indexer::IndexerBuilder;
 use cesr::core::indexer::code::IndexedSigCode;
 use cesr::core::indexer::error::IndexerParseError;
+use cesr::core::version::{CesrVersion, Protocol, SerializationKind, VersionStringV2};
 use cesr_stream::scanner::{
-    AttachmentContent, CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameRejectReason,
-    FrameWorkLimits, OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
+    AttachmentContent, CesrStreamScanner, EndOfInput, FinalStep, FrameDomain, FrameKind,
+    FrameRejectReason, FrameWorkLimits, OpenStream, RawFrameOffsets, StreamStep, TranscodeError,
 };
 use cesr_stream::{ColdCode, EnclosureKind, LimitKind, ParseError};
 use proptest::prelude::*;
@@ -744,8 +745,9 @@ fn assert_cold_start(byte: u8, step: &StreamStep<RawFrameOffsets>) {
 
 /// Exhaustive over every byte, at a frame start and after each frame shape
 /// whose end depends on the next byte: a counter of the frame's domain
-/// extends it, a counter of the other domain is a mixed frame, and any other
-/// byte ends the frame intact and is judged as the next cold start.
+/// extends it, a counter of the other domain is a mixed frame (once it cannot
+/// be a stream genus switch), and any other byte ends the frame intact and
+/// is judged as the next cold start.
 #[test]
 fn every_byte_at_a_frame_start_and_after_an_open_frame() {
     let body_only = body("icp");
@@ -777,14 +779,34 @@ fn every_byte_at_a_frame_start_and_after_an_open_frame() {
                     assert_eq!(frame.attachment_domain(), domain);
                     assert_cold_start(byte, &scanner.scan(&[byte]));
                 }
-                (Some(expected), Some(found)) if expected != found => assert_eq!(
-                    step,
-                    StreamStep::Malformed(FrameRejectReason::MixedAttachmentDomains {
+                (Some(expected), Some(found)) if expected != found => {
+                    let mixed = StreamStep::Malformed(FrameRejectReason::MixedAttachmentDomains {
                         expected,
-                        found
-                    }),
-                    "{byte:#04x}"
-                ),
+                        found,
+                    });
+                    if matches!(byte, b'-' | 0xfb) {
+                        assert_eq!(
+                            step,
+                            StreamStep::Incomplete {
+                                min_additional_bytes: NonZeroUsize::new(if byte == b'-' {
+                                    3
+                                } else {
+                                    2
+                                })
+                                .unwrap()
+                            },
+                            "{byte:#04x} may open a stream genus switch"
+                        );
+                        let other_group = concat(&[&stream, &[0]]);
+                        assert_eq!(
+                            CesrStreamScanner::new(LIMITS).scan(&other_group),
+                            mixed,
+                            "{byte:#04x}"
+                        );
+                    } else {
+                        assert_eq!(step, mixed, "{byte:#04x}");
+                    }
+                }
                 (_, Some(_)) => assert!(
                     matches!(step, StreamStep::Incomplete { .. }),
                     "{byte:#04x} after {domain:?}: {step:?}"
@@ -1133,4 +1155,405 @@ fn enclosures_admit_only_their_grammar() {
     ] {
         assert_eq!(scan_whole(&admitted, LIMITS).unwrap().len(), 1);
     }
+}
+
+// ── CESR genus 2.00 ─────────────────────────────────────────────────────
+
+const GENUS_V1: &[u8] = b"-_AAABAA";
+const GENUS_V2: &[u8] = b"-_AAACAA";
+
+fn counter_v2(code: CounterCodeV2, count: usize) -> Vec<u8> {
+    let soft = cesr::b64::encode_int(
+        u32::try_from(count).unwrap(),
+        NonZeroUsize::new(code.soft_size()).unwrap(),
+    );
+    format!("{}{soft}", code.as_str()).into_bytes()
+}
+
+fn signatures_in(genus: CesrVersion, count: usize) -> Vec<u8> {
+    let group = signatures(count);
+    match genus {
+        CesrVersion::V1 => group,
+        CesrVersion::V2 => concat(&[
+            &counter_v2(CounterCodeV2::ControllerIdxSigs, count),
+            &group[4..],
+        ]),
+    }
+}
+
+fn envelope_in(genus: CesrVersion, payload: &[u8]) -> Vec<u8> {
+    assert_eq!(payload.len() % 4, 0);
+    let counter = match genus {
+        CesrVersion::V1 => counter(CounterCodeV1::AttachmentGroup, payload.len() / 4),
+        CesrVersion::V2 => counter_v2(CounterCodeV2::AttachmentGroup, payload.len() / 4),
+    };
+    concat(&[&counter, payload])
+}
+
+fn body_v2(tag: &str) -> Vec<u8> {
+    let placeholder = VersionStringV2::new(Protocol::Keri, 0, 0, SerializationKind::Json, 0)
+        .unwrap()
+        .to_str();
+    let mut bytes = format!("{{\"v\":\"{placeholder}\",\"t\":\"{tag}\"}}").into_bytes();
+    let sized = VersionStringV2::new(
+        Protocol::Keri,
+        0,
+        0,
+        SerializationKind::Json,
+        u32::try_from(bytes.len()).unwrap(),
+    )
+    .unwrap()
+    .to_str();
+    bytes[6..25].copy_from_slice(sized.as_bytes());
+    bytes
+}
+
+const fn selector(genus: CesrVersion) -> &'static [u8] {
+    match genus {
+        CesrVersion::V1 => GENUS_V1,
+        CesrVersion::V2 => GENUS_V2,
+    }
+}
+
+/// One frame of a genus-mixed stream as built, with the kind and counter
+/// table the scanner must report for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GenusFrame {
+    kind: FrameKind,
+    genus: CesrVersion,
+    layout: Layout,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GenusSegment {
+    genus: CesrVersion,
+    domain: FrameDomain,
+    shape: Shape,
+    signatures: usize,
+}
+
+/// Builds a stream that starts in V1, inserting a genus switch (in the
+/// segment's domain) whenever a segment changes the counter table.
+fn compose_genus(segments: &[GenusSegment]) -> (Vec<u8>, Vec<GenusFrame>) {
+    let mut genus = CesrVersion::V1;
+    let mut previous_open = false;
+    let mut frames = Vec::new();
+    for (ordinal, segment) in segments.iter().enumerate() {
+        let encode = |text: &[u8]| match segment.domain {
+            FrameDomain::Text => text.to_vec(),
+            FrameDomain::Binary => binary(text),
+        };
+        if segment.genus != genus {
+            genus = segment.genus;
+            let bytes = encode(selector(genus));
+            frames.push(GenusFrame {
+                kind: FrameKind::GenusSwitch,
+                genus,
+                layout: (None, 0..bytes.len(), Some(segment.domain)),
+                bytes,
+            });
+            previous_open = false;
+        }
+        let shape = match segment.shape {
+            Shape::Standalone if previous_open => Shape::Enveloped,
+            shape => shape,
+        };
+        previous_open = shape.open_ended();
+        let sigs = signatures_in(genus, segment.signatures);
+        let groups = match shape {
+            Shape::BodyOnly => Vec::new(),
+            Shape::Unenclosed(count) => sigs.repeat(count),
+            Shape::Enveloped => envelope_in(genus, &sigs),
+            Shape::Standalone => sigs,
+        };
+        let attachments = encode(&groups);
+        let head = match (shape, genus) {
+            (Shape::Standalone, _) => Vec::new(),
+            (_, CesrVersion::V1) => body(&format!("e{ordinal}")),
+            (_, CesrVersion::V2) => body_v2(&format!("e{ordinal}")),
+        };
+        let end = head.len() + attachments.len();
+        frames.push(GenusFrame {
+            kind: if shape == Shape::Standalone {
+                FrameKind::Group
+            } else {
+                FrameKind::Message
+            },
+            genus,
+            layout: (
+                (shape != Shape::Standalone).then_some(0..head.len()),
+                head.len()..end,
+                (!attachments.is_empty()).then_some(segment.domain),
+            ),
+            bytes: concat(&[&head, &attachments]),
+        });
+    }
+    let stream = frames
+        .iter()
+        .flat_map(|frame| frame.bytes.clone())
+        .collect();
+    (stream, frames)
+}
+
+/// Scans `stream` delivered in `cuts`, recording each frame's kind and table.
+fn scan_genus(
+    stream: &[u8],
+    cuts: impl IntoIterator<Item = usize>,
+) -> Result<Vec<GenusFrame>, FrameRejectReason> {
+    let mut scanner = CesrStreamScanner::new(LIMITS);
+    let mut buffer = Vec::new();
+    let mut frames = Vec::new();
+    let mut take = |held: &mut Vec<u8>, frame: RawFrameOffsets, consumed: usize| {
+        frames.push(GenusFrame {
+            kind: frame.kind(),
+            genus: frame.genus(),
+            layout: layout(&frame),
+            bytes: held.drain(..consumed).collect(),
+        });
+    };
+    let mut rest = stream;
+    for size in cuts.into_iter().chain([stream.len()]) {
+        let (chunk, tail) = rest.split_at(size.min(rest.len()));
+        rest = tail;
+        buffer.extend_from_slice(chunk);
+        loop {
+            match scanner.scan(&buffer) {
+                StreamStep::Complete { frame, consumed } => {
+                    take(&mut buffer, frame, consumed.get());
+                }
+                StreamStep::Incomplete { .. } => break,
+                StreamStep::Malformed(reason) => return Err(reason),
+            }
+        }
+    }
+    let mut last = scanner.into_eof();
+    loop {
+        match last.scan(&buffer) {
+            FinalStep::Complete { frame, consumed } => take(&mut buffer, frame, consumed.get()),
+            FinalStep::Exhausted => return Ok(frames),
+            FinalStep::Malformed(reason) => return Err(reason),
+        }
+    }
+}
+
+fn genus_segments() -> Vec<GenusSegment> {
+    let mut segments = Vec::new();
+    for domain in [FrameDomain::Text, FrameDomain::Binary] {
+        for genus in [CesrVersion::V1, CesrVersion::V2, CesrVersion::V1] {
+            for shape in [Shape::Enveloped, Shape::Standalone, Shape::Unenclosed(2)] {
+                segments.push(GenusSegment {
+                    genus,
+                    domain,
+                    shape,
+                    signatures: 2,
+                });
+            }
+        }
+    }
+    segments
+}
+
+/// A genus switch is its own frame and selects the counter table for the
+/// frames after it, in both domains and across every two-chunk split.
+#[test]
+fn genus_switches_select_the_counter_table_for_later_frames() {
+    let (stream, expected) = compose_genus(&genus_segments());
+    let switches = expected
+        .iter()
+        .filter(|frame| frame.kind == FrameKind::GenusSwitch)
+        .count();
+    assert_eq!(switches, 4);
+    assert_eq!(scan_genus(&stream, []).unwrap(), expected);
+    for split in 1..stream.len() {
+        assert_eq!(
+            scan_genus(&stream, [split]).unwrap(),
+            expected,
+            "split {split}"
+        );
+    }
+    for size in [1, 2, 3, 7] {
+        let cuts = core::iter::repeat_n(size, stream.len());
+        assert_eq!(scan_genus(&stream, cuts).unwrap(), expected, "chunk {size}");
+    }
+}
+
+/// The same V2 bytes frame differently under each table: `-C` is the V2
+/// attachment envelope but V1 non-transferable receipt couples.
+#[test]
+fn the_initial_genus_decides_how_groups_frame() {
+    let stream = concat(&[
+        &body_v2("icp"),
+        &envelope_in(CesrVersion::V2, &signatures_in(CesrVersion::V2, 1)),
+    ]);
+    let mut v2 = CesrStreamScanner::with_genus(LIMITS, CesrVersion::V2);
+    assert_eq!(v2.genus(), CesrVersion::V2);
+    let StreamStep::Complete { frame, consumed } = v2.scan(&stream) else {
+        panic!("V2 frame did not complete");
+    };
+    assert_eq!(consumed.get(), stream.len());
+    assert_eq!(
+        (frame.kind(), frame.genus()),
+        (FrameKind::Message, CesrVersion::V2)
+    );
+    assert_ne!(
+        CesrStreamScanner::new(LIMITS).scan(&stream),
+        StreamStep::Complete { frame, consumed }
+    );
+}
+
+/// A genus-version counter at top level ends the open frame before it, so
+/// the unenclosed groups of the earlier table are not read with the new one.
+#[test]
+fn a_genus_switch_ends_an_unenclosed_frame() {
+    for domain in [FrameDomain::Text, FrameDomain::Binary] {
+        let encode = |text: &[u8]| match domain {
+            FrameDomain::Text => text.to_vec(),
+            FrameDomain::Binary => binary(text),
+        };
+        let first = concat(&[&body("icp"), &encode(&signatures(1))]);
+        let switch = encode(GENUS_V2);
+        let stream = concat(&[&first, &switch]);
+        let mut scanner = CesrStreamScanner::new(LIMITS);
+        let StreamStep::Complete { frame, consumed } = scanner.scan(&stream) else {
+            panic!("{domain:?}: unenclosed frame did not end at the switch");
+        };
+        assert_eq!(consumed.get(), first.len());
+        assert_eq!(frame.kind(), FrameKind::Message);
+        let StreamStep::Complete {
+            frame: switch_frame,
+            consumed: switch_len,
+        } = scanner.scan(&switch)
+        else {
+            panic!("{domain:?}: switch did not frame");
+        };
+        assert_eq!(switch_len.get(), switch.len());
+        assert_eq!(
+            (
+                switch_frame.kind(),
+                switch_frame.genus(),
+                switch_frame.attachment_domain()
+            ),
+            (FrameKind::GenusSwitch, CesrVersion::V2, Some(domain))
+        );
+        assert_eq!(scanner.genus(), CesrVersion::V2);
+    }
+}
+
+#[test]
+fn malformed_genus_switches_are_rejected_with_their_reason() {
+    for domain in [FrameDomain::Text, FrameDomain::Binary] {
+        let encode = |text: &[u8]| match domain {
+            FrameDomain::Text => text.to_vec(),
+            FrameDomain::Binary => binary(text),
+        };
+        assert_eq!(
+            reject(&encode(b"-_AAADAA"), LIMITS),
+            FrameRejectReason::Malformed(ParseError::UnsupportedGenusVersion { major: 3 })
+        );
+        assert_eq!(
+            reject(&encode(b"-_AAAAAA"), LIMITS),
+            FrameRejectReason::Malformed(ParseError::UnsupportedGenusVersion { major: 0 })
+        );
+    }
+    assert_eq!(reject(b"-_AAA", LIMITS), truncated(3));
+    assert_eq!(reject(&binary(GENUS_V2)[..4], LIMITS), truncated(2));
+    assert_eq!(
+        reject(&concat(&[&body("icp"), b"-_"]), LIMITS),
+        truncated(6)
+    );
+}
+
+fn genus_segment_strategy() -> impl Strategy<Value = GenusSegment> {
+    (
+        prop_oneof![Just(CesrVersion::V1), Just(CesrVersion::V2)],
+        prop_oneof![Just(FrameDomain::Text), Just(FrameDomain::Binary)],
+        prop_oneof![
+            Just(Shape::BodyOnly),
+            (1usize..=3).prop_map(Shape::Unenclosed),
+            Just(Shape::Enveloped),
+            Just(Shape::Standalone),
+        ],
+        1usize..=3,
+    )
+        .prop_map(|(genus, domain, shape, signatures)| GenusSegment {
+            genus,
+            domain,
+            shape,
+            signatures,
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Genus-mixed streams frame the same under any chunking, and every
+    /// frame (genus switches included) transcodes T→B→T to itself.
+    #[test]
+    fn genus_mixed_streams_are_chunking_independent_and_transcode(
+        segments in prop::collection::vec(genus_segment_strategy(), 1..10),
+        cuts in prop::collection::vec(1usize..=48, 0..256),
+    ) {
+        let (stream, expected) = compose_genus(&segments);
+        prop_assert_eq!(&scan_genus(&stream, cuts).unwrap(), &expected);
+        let mut scanner = CesrStreamScanner::new(LIMITS).into_eof();
+        let mut rest = stream.as_slice();
+        let mut binary_stream = Vec::new();
+        let mut text_stream = Vec::new();
+        for frame in &expected {
+            let FinalStep::Complete { frame: offsets, consumed } = scanner.scan(rest) else {
+                panic!("frame did not scan");
+            };
+            let (bytes, tail) = rest.split_at(consumed.get());
+            rest = tail;
+            prop_assert_eq!(bytes, frame.bytes.as_slice());
+            let mut binary_frame = Vec::new();
+            offsets.transcode_into(bytes, FrameDomain::Binary, &mut binary_frame).unwrap();
+            let mut text_frame = Vec::new();
+            offsets.transcode_into(bytes, FrameDomain::Text, &mut text_frame).unwrap();
+            binary_stream.extend_from_slice(&binary_frame);
+            text_stream.extend_from_slice(&text_frame);
+        }
+        let all_text: Vec<GenusSegment> = segments
+            .iter()
+            .map(|segment| GenusSegment { domain: FrameDomain::Text, ..*segment })
+            .collect();
+        let all_binary: Vec<GenusSegment> = segments
+            .iter()
+            .map(|segment| GenusSegment { domain: FrameDomain::Binary, ..*segment })
+            .collect();
+        prop_assert_eq!(text_stream, compose_genus(&all_text).0);
+        prop_assert_eq!(binary_stream.clone(), compose_genus(&all_binary).0);
+        let reframed = scan_genus(&binary_stream, []).unwrap();
+        prop_assert_eq!(reframed.len(), expected.len());
+    }
+}
+
+/// Under the V2 table a hostile big attachment envelope (`--C`) is rejected
+/// from its header alone, in both domains and after a V2 genus switch.
+#[test]
+fn v2_header_only_declarations_are_rejected_immediately() {
+    let huge = b"--C_____".to_vec();
+    let text_actual = 8 + 4 * 1_073_741_823;
+    let binary_actual = 6 + 3 * 1_073_741_823;
+    for (header, actual) in [
+        (huge.clone(), text_actual),
+        (binary(&huge), binary_actual),
+        (concat(&[&body_v2("icp"), &huge]), text_actual),
+    ] {
+        let mut scanner = CesrStreamScanner::with_genus(LIMITS, CesrVersion::V2);
+        assert_eq!(
+            scanner.scan(&header),
+            StreamStep::Malformed(exceeded(LimitKind::AttachmentBytes, 4096, actual))
+        );
+    }
+    let mut switched = CesrStreamScanner::new(LIMITS);
+    let StreamStep::Complete { consumed, .. } = switched.scan(GENUS_V2) else {
+        panic!("switch did not frame");
+    };
+    assert_eq!(consumed.get(), GENUS_V2.len());
+    assert_eq!(
+        switched.scan(&huge),
+        StreamStep::Malformed(exceeded(LimitKind::AttachmentBytes, 4096, text_actual))
+    );
 }

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CESR genus 2.00 in `CesrStreamScanner`: a top-level genus-version counter
+  (`-_AAABAA`, `-_AAACAA`, text or binary) is its own frame
+  (`FrameKind::GenusSwitch`) and selects the counter table for later frames;
+  it also ends an open unenclosed frame. `CesrStreamScanner::with_genus`
+  starts a stream in a chosen table (`new` stays V1), `genus()` reports the
+  active table, and `RawFrameOffsets::{kind, genus}` describe each frame.
+  V2 bodies (19-byte `VersionStringV2`, JSON/CBOR/MessagePack) are sized by
+  the scanner; `MessageFramer` still accepts V1 bodies only.
+
 - `scanner`: `CesrStreamScanner<OpenStream | EndOfInput>`, a typestate sans-I/O
   stream framer. `scan` returns a `#[must_use]` `StreamStep` (`Complete` with a
   `NonZeroUsize` consumed count, `Incomplete` with a `NonZeroUsize` lower
@@ -26,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   composes over concatenation.
 
 ### Changed (breaking)
+
+- `RawFrameOffsets` gains `kind` and `genus`. After a body whose attachments
+  are in one domain, a lone `-` (text) or `0xFB` (binary) of the other domain
+  now waits for a second byte, since it may open a stream genus switch,
+  before rejecting `MixedAttachmentDomains`.
 
 - `ParseError::EnclosedContent { enclosure, found }` and the public
   `group::EnclosureKind` (`AttachmentEnvelope`, `Bodies`, `PathedMaterial`):

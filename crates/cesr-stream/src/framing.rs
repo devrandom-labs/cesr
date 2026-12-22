@@ -8,7 +8,7 @@
 use crate::cold::ColdCode;
 use crate::error::{LimitKind, ParseError, SpanKind};
 use crate::group::{EnclosedPayload, EnclosureKind, GroupFrameCursor, UnwrapGeneric};
-use crate::message::JsonVersionHead;
+use crate::message::{DeclaredBody, JsonVersionHead};
 use crate::parse::TextStream;
 use crate::scanner::FrameDomain;
 use alloc::vec;
@@ -203,11 +203,7 @@ impl FrameLimits {
         version: CesrVersion,
         domain: FrameDomain,
     ) -> Result<GroupFrameCursor, ParseError> {
-        let next = match version {
-            CesrVersion::V1 => GroupFrameCursor::new_v1(tail),
-            CesrVersion::V2 => GroupFrameCursor::new_v2(tail),
-        };
-        let group = next.map_err(Self::complete)?;
+        let group = GroupFrameCursor::new(version, tail).map_err(Self::complete)?;
         if domain == FrameDomain::Binary && group.is_body_enclosure() {
             return Err(ParseError::BinaryBodyEnclosure);
         }
@@ -253,7 +249,7 @@ impl FrameLimits {
     ) -> Result<(usize, usize), ParseError> {
         match cold {
             ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack => {
-                let size = JsonVersionHead::event_size(input, cold)?;
+                let size = JsonVersionHead::event_size(input, cold)?.size;
                 if size > self.max_body_bytes {
                     return Err(ParseError::LimitExceeded {
                         kind: LimitKind::BodyBytes,
@@ -448,7 +444,8 @@ impl MessageFramer {
                         .and_then(|offset| JsonVersionHead::event_size_at(input, offset, cold))
                 } else {
                     JsonVersionHead::event_size(input, cold)
-                };
+                }
+                .and_then(DeclaredBody::v1_size);
                 let body_len = match declared {
                     Ok(size) => size,
                     Err(ParseError::NeedBytes(missing))

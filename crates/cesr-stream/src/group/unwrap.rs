@@ -125,6 +125,17 @@ impl UnwrapGeneric {
         Err(e)
     }
 
+    /// The counter table a genus-version counter's 18-bit soft value selects:
+    /// keripy reads it as `(value >> 12, value & 0xFFF)` = `(major, minor)`,
+    /// and only the major chooses the table.
+    pub(crate) const fn genus_of_soft_value(value: u32) -> Result<CesrVersion, ParseError> {
+        match value >> 12 {
+            1 => Ok(CesrVersion::V1),
+            2 => Ok(CesrVersion::V2),
+            major => Err(ParseError::UnsupportedGenusVersion { major }),
+        }
+    }
+
     /// Check an enclosed payload's optional genus-version selector. Return
     /// the active table and bytes consumed by the selector.
     pub(crate) fn check_genus_version_offset(
@@ -168,12 +179,7 @@ fn decode_genus_version(soft: &[u8]) -> Result<CesrVersion, ParseError> {
         source,
     })?;
     let value: u32 = cesr::b64::decode_int(soft_str)?;
-    let major = value >> 12;
-    match major {
-        1 => Ok(CesrVersion::V1),
-        2 => Ok(CesrVersion::V2),
-        _ => Err(ParseError::UnsupportedGenusVersion { major }),
-    }
+    UnwrapGeneric::genus_of_soft_value(value)
 }
 
 #[cfg(test)]

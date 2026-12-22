@@ -132,11 +132,16 @@ fn check_frame(frame: &RawFrameOffsets, bytes: &[u8]) {
         ..SCAN_LIMITS
     };
     let FinalStep::Complete { frame: rescanned, consumed } =
-        CesrStreamScanner::new(rescan_limits).into_eof().scan(&there)
+        CesrStreamScanner::with_genus(rescan_limits, frame.genus()).into_eof().scan(&there)
     else {
         panic!("a transcoded frame must rescan in its new domain");
     };
     assert_eq!(consumed.get(), there.len(), "a transcoded frame rescans whole");
+    assert_eq!(
+        (rescanned.kind(), rescanned.genus()),
+        (frame.kind(), frame.genus()),
+        "a transcoded frame keeps its kind and counter table"
+    );
     let mut back = Vec::new();
     let Ok(()) = rescanned.transcode_into(&there, domain, &mut back) else {
         panic!("a rescanned frame must transcode back");

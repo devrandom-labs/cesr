@@ -31,7 +31,7 @@ use thiserror::Error as ThisError;
 use crate::cold::ColdCode;
 use crate::error::{LimitKind, ParseError, SpanKind};
 use crate::framing::{EnclosureScan, FrameLimits};
-use crate::group::GroupFrameCursor;
+use crate::group::{GroupFrameCursor, UnwrapGeneric};
 use crate::message::JsonVersionHead;
 
 /// Scanner mode: the stream is open and more bytes may follow the buffer.
@@ -136,6 +136,18 @@ pub enum AttachmentContent {
     BodyEnclosures,
 }
 
+/// What one scanned frame holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameKind {
+    /// A serialized body and the attachment groups after it.
+    Message,
+    /// One attachment group with no body.
+    Group,
+    /// A stream-level genus-version counter (`-_AAABAA`, `-_AAACAA`) that
+    /// selects the counter table for the frames after it.
+    GenusSwitch,
+}
+
 /// The validated layout of one frame, relative to the start of the buffer
 /// passed to the scan that produced it.
 ///
@@ -143,6 +155,8 @@ pub enum AttachmentContent {
 /// ends; together they cover exactly the frame's consumed bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawFrameOffsets {
+    kind: FrameKind,
+    genus: CesrVersion,
     body: Option<Range<usize>>,
     attachments: Range<usize>,
     attachment_domain: Option<FrameDomain>,
@@ -150,6 +164,19 @@ pub struct RawFrameOffsets {
 }
 
 impl RawFrameOffsets {
+    /// What the frame holds.
+    #[must_use]
+    pub const fn kind(&self) -> FrameKind {
+        self.kind
+    }
+
+    /// The counter table of the frame: the one its attachment groups were
+    /// framed under, or for a [`FrameKind::GenusSwitch`] the one it selects.
+    #[must_use]
+    pub const fn genus(&self) -> CesrVersion {
+        self.genus
+    }
+
     /// The serialized body, or `None` for a standalone attachment group.
     #[must_use]
     pub fn body(&self) -> Option<Range<usize>> {
@@ -375,11 +402,19 @@ pub struct CesrStreamScanner<Mode> {
 }
 
 impl CesrStreamScanner<OpenStream> {
-    /// A scanner at the start of an open stream.
+    /// A scanner at the start of an open stream whose attachment groups use
+    /// the CESR 1.0 counter table until a genus-version counter switches it.
     #[must_use]
     pub fn new(limits: FrameWorkLimits) -> Self {
+        Self::with_genus(limits, CesrVersion::V1)
+    }
+
+    /// A scanner at the start of an open stream whose attachment groups use
+    /// `genus`'s counter table until a genus-version counter switches it.
+    #[must_use]
+    pub fn with_genus(limits: FrameWorkLimits, genus: CesrVersion) -> Self {
         Self {
-            engine: Engine::new(limits),
+            engine: Engine::new(limits, genus),
             _mode: PhantomData,
         }
     }
@@ -433,6 +468,12 @@ impl<Mode> CesrStreamScanner<Mode> {
     #[must_use]
     pub const fn limits(&self) -> FrameWorkLimits {
         self.engine.work
+    }
+
+    /// The counter table the next frame's attachment groups will use.
+    #[must_use]
+    pub const fn genus(&self) -> CesrVersion {
+        self.engine.genus
     }
 }
 
@@ -518,6 +559,7 @@ const fn limit(kind: LimitKind, limit: usize, actual: usize) -> Halt {
 struct Engine {
     work: FrameWorkLimits,
     limits: FrameLimits,
+    genus: CesrVersion,
     frame: Option<FrameProgress>,
     json_head: JsonVersionHead,
     seen: usize,
@@ -527,10 +569,11 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(work: FrameWorkLimits) -> Self {
+    fn new(work: FrameWorkLimits, genus: CesrVersion) -> Self {
         Self {
             work,
             limits: work.frame_limits(),
+            genus,
             frame: None,
             json_head: JsonVersionHead::new(),
             seen: 0,
@@ -606,6 +649,11 @@ impl Engine {
             let Some(&first) = input.first() else {
                 return boundary.at_empty();
             };
+            if let Some(domain) = FrameDomain::of_counter_lead(first)
+                && let Some(switch) = GenusSwitch::at_head(input, domain)?
+            {
+                return Ok(Some(switch.offsets(domain)));
+            }
             self.frame = Some(self.start(input, first)?);
         }
         let limits = self.limits;
@@ -617,14 +665,14 @@ impl Engine {
 
     fn start(&mut self, input: &[u8], first: u8) -> Result<FrameProgress, Halt> {
         match ColdCode::detect(first)? {
-            cold @ (ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack) => {
-                Ok(FrameProgress::new(Some(self.body_size(input, cold)?)))
-            }
+            cold @ (ColdCode::Json | ColdCode::Cbor | ColdCode::MessagePack) => Ok(
+                FrameProgress::new(Some(self.body_size(input, cold)?), self.genus),
+            ),
             ColdCode::CesrBase64 | ColdCode::CesrBinary => {
                 let domain = FrameDomain::of_counter_lead(first).ok_or(Halt::Reject(
                     FrameRejectReason::InvalidColdStart { byte: first },
                 ))?;
-                FrameProgress::standalone(domain, self.limits)
+                FrameProgress::standalone(domain, self.limits, self.genus)
             }
         }
     }
@@ -639,7 +687,7 @@ impl Engine {
         } else {
             JsonVersionHead::event_size(head, cold)
         };
-        match declared {
+        match declared.map(|body| body.size) {
             Ok(size) if size > max => Err(limit(LimitKind::BodyBytes, max, size)),
             Ok(size) => Ok(size),
             Err(ParseError::NeedBytes(missing)) if head.len() == max => {
@@ -667,12 +715,16 @@ impl Engine {
         self.wait_until = 0;
         self.frame = None;
         self.json_head = JsonVersionHead::new();
+        if frame.kind == FrameKind::GenusSwitch {
+            self.genus = frame.genus;
+        }
         Ok(Advance::Frame(frame, consumed))
     }
 }
 
 /// Progress through one frame: an optional body and the groups after it.
 struct FrameProgress {
+    genus: CesrVersion,
     body: Option<usize>,
     cursor: usize,
     groups: usize,
@@ -700,12 +752,13 @@ struct Budget {
 }
 
 impl FrameProgress {
-    const fn new(body: Option<usize>) -> Self {
+    const fn new(body: Option<usize>, genus: CesrVersion) -> Self {
         let cursor = match body {
             Some(len) => len,
             None => 0,
         };
         Self {
+            genus,
             body,
             cursor,
             groups: 0,
@@ -716,8 +769,12 @@ impl FrameProgress {
         }
     }
 
-    fn standalone(domain: FrameDomain, limits: FrameLimits) -> Result<Self, Halt> {
-        let mut frame = Self::new(None);
+    fn standalone(
+        domain: FrameDomain,
+        limits: FrameLimits,
+        genus: CesrVersion,
+    ) -> Result<Self, Halt> {
+        let mut frame = Self::new(None, genus);
         frame.begin(domain, limits)?;
         Ok(frame)
     }
@@ -747,6 +804,14 @@ impl FrameProgress {
             let Some(domain) = FrameDomain::of_counter_lead(next) else {
                 return Ok(self.offsets());
             };
+            // A genus-version counter at top level belongs to the stream, not
+            // to this message: it ends the frame like the next cold start.
+            let tail = input
+                .get(self.cursor..)
+                .ok_or(overflow(SpanKind::GroupStart))?;
+            if GenusSwitch::opens(tail, domain)? {
+                return Ok(self.offsets());
+            }
             self.begin(domain, limits)?;
         }
     }
@@ -754,6 +819,12 @@ impl FrameProgress {
     fn offsets(&self) -> RawFrameOffsets {
         let start = self.body.unwrap_or_default();
         RawFrameOffsets {
+            kind: if self.body.is_some() {
+                FrameKind::Message
+            } else {
+                FrameKind::Group
+            },
+            genus: self.genus,
             body: self.body.map(|len| 0..len),
             attachments: start..self.cursor,
             attachment_domain: self.domain,
@@ -816,7 +887,7 @@ impl FrameProgress {
         let Some(group) = self.group.as_mut() else {
             return Ok(false);
         };
-        let end = group.scan(tail, budget, limits)?;
+        let end = group.scan(tail, budget, limits, self.genus)?;
         self.signatures = checked_sum(self.signatures, end.signatures)?;
         self.body_enclosures = checked_sum(self.body_enclosures, end.body_enclosures)?;
         self.cursor = checked_sum(self.cursor, end.len)?;
@@ -832,12 +903,29 @@ enum GroupScan {
 }
 
 impl GroupScan {
-    fn scan(&mut self, tail: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupEnd, Halt> {
+    fn scan(
+        &mut self,
+        tail: &[u8],
+        budget: Budget,
+        limits: FrameLimits,
+        genus: CesrVersion,
+    ) -> Result<GroupEnd, Halt> {
+        let table = Table {
+            domain: FrameDomain::Text,
+            genus,
+        };
         match self {
-            Self::Text(cursor) => walk(cursor, tail, budget, limits, FrameDomain::Text),
-            Self::Binary(group) => group.scan(tail, budget, limits),
+            Self::Text(cursor) => walk(cursor, tail, budget, limits, table),
+            Self::Binary(group) => group.scan(tail, budget, limits, genus),
         }
     }
+}
+
+/// The domain and counter table one group is framed in.
+#[derive(Clone, Copy)]
+struct Table {
+    domain: FrameDomain,
+    genus: CesrVersion,
 }
 
 /// Walks one text-domain group (`text` starts at its counter) to its end.
@@ -846,11 +934,11 @@ fn walk(
     text: &[u8],
     budget: Budget,
     limits: FrameLimits,
-    domain: FrameDomain,
+    table: Table,
 ) -> Result<GroupEnd, Halt> {
     let cursor = match slot {
         Some(cursor) => cursor,
-        None => slot.insert(open_group(text, budget, limits, domain)?),
+        None => slot.insert(open_group(text, budget, limits, table)?),
     };
     let signature_room = limits
         .max_signatures
@@ -873,7 +961,7 @@ fn walk(
     let direct = cursor.signature_count();
     let prior = checked_sum(budget.prior_signatures, direct)?;
     let nested = match cursor.enclosing_payload(text)? {
-        Some(payload) => limits.scan_enclosure(payload, prior, CesrVersion::V1, domain)?,
+        Some(payload) => limits.scan_enclosure(payload, prior, table.genus, table.domain)?,
         None => EnclosureScan {
             signatures: 0,
             body_enclosures: 0,
@@ -918,21 +1006,91 @@ fn open_group(
     text: &[u8],
     budget: Budget,
     limits: FrameLimits,
-    domain: FrameDomain,
+    table: Table,
 ) -> Result<GroupFrameCursor, Halt> {
     let counter = text.get(..budget.remaining).unwrap_or(text);
-    let cursor = match GroupFrameCursor::new_v1(counter) {
+    let cursor = match GroupFrameCursor::new(table.genus, counter) {
         Err(ParseError::NeedBytes(missing)) => {
             limits.check_pending_attachment(budget.used, counter.len(), missing)?;
             return Err(Halt::Need(missing));
         }
         other => other?,
     };
-    if domain == FrameDomain::Binary && cursor.is_body_enclosure() {
+    if table.domain == FrameDomain::Binary && cursor.is_body_enclosure() {
         return Err(ParseError::BinaryBodyEnclosure.into());
     }
     limits.check_elements(&cursor)?;
     Ok(cursor)
+}
+
+/// A stream-level genus-version counter at the head of a frame.
+#[derive(Debug, Clone, Copy)]
+struct GenusSwitch {
+    genus: CesrVersion,
+    len: usize,
+}
+
+impl GenusSwitch {
+    const TEXT_LEN: usize = 8;
+    const BINARY_LEN: usize = 6;
+    /// The hard part `-_AAA`: the value of the top 30 of the counter's 48 bits.
+    const BINARY_HARD: u64 = (62 << 24) | (63 << 18);
+
+    /// Whether `input` opens with the genus-version counter's `-_` selector.
+    /// A lone `-` (binary `0xFB`) may still become one; every counter is at
+    /// least one quadlet (one triplet in binary), so it waits for the rest.
+    fn opens(input: &[u8], domain: FrameDomain) -> Result<bool, Halt> {
+        match (domain, input) {
+            (FrameDomain::Text, [b'-', b'_', ..]) => Ok(true),
+            (FrameDomain::Binary, [0xfb, second, ..]) => Ok(second >> 4 == 0xf),
+            (FrameDomain::Text, [b'-']) => Err(Halt::Need(3)),
+            (FrameDomain::Binary, [0xfb]) => Err(Halt::Need(2)),
+            _ => Ok(false),
+        }
+    }
+
+    /// The genus switch at the head of `input`, or `None` when it opens
+    /// another counter. A `-_` selector of an unknown genus is left to the
+    /// group reader, which rejects it.
+    fn at_head(input: &[u8], domain: FrameDomain) -> Result<Option<Self>, Halt> {
+        if !Self::opens(input, domain)? {
+            return Ok(None);
+        }
+        match domain {
+            FrameDomain::Text => {
+                let (genus, len) =
+                    UnwrapGeneric::check_genus_version_offset(input, CesrVersion::V1)?;
+                Ok((len == Self::TEXT_LEN).then_some(Self { genus, len }))
+            }
+            FrameDomain::Binary => {
+                let Some(&[b0, b1, b2, b3, b4, b5]) = input.get(..Self::BINARY_LEN) else {
+                    return Err(Halt::Need(Self::BINARY_LEN - input.len()));
+                };
+                let bits = u64::from_be_bytes([0, 0, b0, b1, b2, b3, b4, b5]);
+                if bits >> 18 != Self::BINARY_HARD {
+                    return Ok(None);
+                }
+                let soft = u32::try_from(bits & 0x3_ffff)
+                    .map_err(|_| overflow(SpanKind::CounterSoftSize))?;
+                let genus = UnwrapGeneric::genus_of_soft_value(soft)?;
+                Ok(Some(Self {
+                    genus,
+                    len: Self::BINARY_LEN,
+                }))
+            }
+        }
+    }
+
+    const fn offsets(self, domain: FrameDomain) -> RawFrameOffsets {
+        RawFrameOffsets {
+            kind: FrameKind::GenusSwitch,
+            genus: self.genus,
+            body: None,
+            attachments: 0..self.len,
+            attachment_domain: Some(domain),
+            content: AttachmentContent::Primitives,
+        }
+    }
 }
 
 /// A binary-domain group, framed over its text transcoding. The text window
@@ -951,7 +1109,13 @@ impl BinaryGroup {
     /// overflowing it.
     const TRANSCODABLE: usize = usize::MAX / 4 * 3;
 
-    fn scan(&mut self, tail: &[u8], budget: Budget, limits: FrameLimits) -> Result<GroupEnd, Halt> {
+    fn scan(
+        &mut self,
+        tail: &[u8],
+        budget: Budget,
+        limits: FrameLimits,
+        genus: CesrVersion,
+    ) -> Result<GroupEnd, Halt> {
         let text_budget = Self::text_budget(budget, Self::TRANSCODABLE)?;
         let text_limits = FrameLimits {
             max_attachment_bytes: checked_sum(text_budget.used, text_budget.remaining)?,
@@ -963,7 +1127,10 @@ impl BinaryGroup {
                 &self.text,
                 text_budget,
                 text_limits,
-                FrameDomain::Binary,
+                Table {
+                    domain: FrameDomain::Binary,
+                    genus,
+                },
             ) {
                 Ok(end) => return Self::binary_end(end),
                 Err(Halt::Need(missing)) => self.extend(tail, missing, budget, limits)?,
