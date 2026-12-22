@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Labeler::from_text` and `Labeler::text`: keripy `Labeler(text=...)` /
+  `.text` (`core/coring.py:3409-3447`, pin `de59bc7d`). Empty text is
+  `1AAP`, 1-11 Base64 characters a tag, longer Base64 text a `StrB64`
+  value with keripy's `A` prepad and `-` escape, other text its UTF-8 bytes
+  (`Label1`, `Label2`, `Bytes`), promoting to the big codes past 4095
+  quadlets. `LabelerTextError` (`TooLong`, `ShortBase64Text`, `NotUtf8`,
+  `Build`, `Code`, `Base64`).
+
 - `Number::to_matter` encodes a number as its CESR primitive, matching
   keripy `Number.qb64` (`MAAA`, `MAAB`, `MAEA`,
   `UAD_____________________` for `u128::MAX`). `TryFrom<&Matter<NumberCode>>

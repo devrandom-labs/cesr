@@ -6,6 +6,8 @@
 use alloc::vec;
 /// ISO-8601 datetime primitive encoded as CESR Matter.
 pub mod dater;
+/// Text values encoded with the most compact labeler code.
+mod labeler;
 /// Unsigned integer primitive with automatic CESR code selection.
 pub mod number;
 /// The ordinal-whole-number contract shared by `cesr` integer primitives.
@@ -21,6 +23,7 @@ use crate::core::matter::code::{
 use crate::core::matter::matter::Matter;
 
 pub use dater::Dater;
+pub use labeler::LabelerTextError;
 pub use number::{Number, NumberError};
 pub use ordinal::Ordinal;
 pub use seqner::Seqner;
