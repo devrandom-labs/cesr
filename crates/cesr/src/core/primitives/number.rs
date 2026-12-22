@@ -1,7 +1,33 @@
-use core::fmt;
+use alloc::vec::Vec;
+use core::{fmt, iter};
 
-use crate::core::matter::code::NumberCode;
+use crate::core::matter::Matter;
+use crate::core::matter::builder::MatterBuilder;
+use crate::core::matter::code::{CesrCode, NumberCode};
+use crate::core::matter::error::{MatterBuildError, ValidationError};
 use crate::core::primitives::ordinal::Ordinal;
+
+/// A [`Number`] does not convert to or from its CESR primitive.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NumberError {
+    /// The value needs more raw bytes than its code carries.
+    #[error("value {value} does not fit number code {code:?}")]
+    ValueExceedsCode {
+        /// The number's code.
+        code: NumberCode,
+        /// The value that does not fit.
+        value: u128,
+    },
+    /// A primitive's raw bytes hold a value above `u128::MAX`.
+    #[error("number primitive exceeds u128")]
+    ExceedsU128,
+    /// The code's raw size is unknown.
+    #[error(transparent)]
+    Code(#[from] ValidationError),
+    /// The primitive did not build.
+    #[error(transparent)]
+    Build(#[from] MatterBuildError),
+}
 
 /// An unsigned integer with an automatically selected CESR number code.
 ///
@@ -38,6 +64,54 @@ impl Number {
     #[must_use]
     pub const fn value(&self) -> u128 {
         self.value
+    }
+}
+
+impl Number {
+    /// The CESR primitive (keripy `Number.qb64b`): the value big-endian in
+    /// exactly the code's raw size.
+    ///
+    /// # Errors
+    ///
+    /// [`NumberError::ValueExceedsCode`] when a [`Number::with_code`] value
+    /// needs more bytes than its code carries.
+    pub fn to_matter(&self) -> Result<Matter<'static, NumberCode>, NumberError> {
+        let size = self.code.raw_size()?;
+        let be = self.value.to_be_bytes();
+        let significant = be.iter().skip_while(|byte| **byte == 0).count();
+        if significant > size {
+            return Err(NumberError::ValueExceedsCode {
+                code: self.code,
+                value: self.value,
+            });
+        }
+        let raw: Vec<u8> = size.checked_sub(be.len()).map_or_else(
+            || be.iter().rev().take(size).rev().copied().collect(),
+            |pad| iter::repeat_n(0u8, pad).chain(be).collect(),
+        );
+        Ok(MatterBuilder::new()
+            .with_code(self.code)
+            .with_raw(raw)
+            .map_err(MatterBuildError::from)?
+            .build()?)
+    }
+}
+
+impl TryFrom<&Matter<'_, NumberCode>> for Number {
+    type Error = NumberError;
+
+    /// Lift a number primitive, keeping its code.
+    fn try_from(matter: &Matter<'_, NumberCode>) -> Result<Self, Self::Error> {
+        let value = matter
+            .raw()
+            .iter()
+            .try_fold(0u128, |value, byte| {
+                value
+                    .checked_mul(256)
+                    .map(|shifted| shifted | u128::from(*byte))
+            })
+            .ok_or(NumberError::ExceedsU128)?;
+        Ok(Self::with_code(*matter.code(), value))
     }
 }
 
@@ -88,6 +162,61 @@ mod tests {
         assert_eq!(format!("{n:x}"), "ff");
         assert_eq!(Number::new(0).numh().to_string(), "0");
         assert_eq!(Number::new(u128::MAX).num(), u128::MAX);
+    }
+
+    #[test]
+    fn every_code_round_trips_its_extremes_through_qb64() {
+        for code in [
+            NumberCode::Short,
+            NumberCode::Long,
+            NumberCode::Tall,
+            NumberCode::Big,
+            NumberCode::Large,
+            NumberCode::Great,
+            NumberCode::Vast,
+        ] {
+            let max = code.max_value().unwrap();
+            for value in [0, 1, max - 1, max] {
+                let number = Number::with_code(code, value);
+                let matter = number.to_matter().unwrap();
+                assert_eq!(Number::try_from(&matter), Ok(number), "{code:?} {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn keripy_number_qb64_matches() {
+        // keripy `Number(num=0).qb64`, `Number(num=1).qb64`,
+        // `Number(num=256).qb64`, `Number(num=2**128-1).qb64`.
+        assert_eq!(Number::new(0).to_matter().unwrap().to_qb64(), "MAAA");
+        assert_eq!(Number::new(1).to_matter().unwrap().to_qb64(), "MAAB");
+        assert_eq!(Number::new(256).to_matter().unwrap().to_qb64(), "MAEA");
+        assert_eq!(
+            Number::new(u128::MAX).to_matter().unwrap().to_qb64(),
+            "UAD_____________________"
+        );
+    }
+
+    #[test]
+    fn a_value_beyond_its_code_is_rejected() {
+        assert_eq!(
+            Number::with_code(NumberCode::Short, 0x1_0000).to_matter(),
+            Err(NumberError::ValueExceedsCode {
+                code: NumberCode::Short,
+                value: 0x1_0000
+            })
+        );
+    }
+
+    #[test]
+    fn a_vast_primitive_above_u128_is_rejected() {
+        let matter = MatterBuilder::new()
+            .with_code(NumberCode::Vast)
+            .with_raw(alloc::vec![1u8; 17])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(Number::try_from(&matter), Err(NumberError::ExceedsU128));
     }
 
     #[test]

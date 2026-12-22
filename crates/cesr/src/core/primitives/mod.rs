@@ -21,7 +21,7 @@ use crate::core::matter::code::{
 use crate::core::matter::matter::Matter;
 
 pub use dater::Dater;
-pub use number::Number;
+pub use number::{Number, NumberError};
 pub use ordinal::Ordinal;
 pub use seqner::Seqner;
 pub use siger::Siger;

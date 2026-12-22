@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Number::to_matter` encodes a number as its CESR primitive, matching
+  keripy `Number.qb64` (`MAAA`, `MAAB`, `MAEA`,
+  `UAD_____________________` for `u128::MAX`). `TryFrom<&Matter<NumberCode>>
+  for Number` lifts one with checked accumulation. `NumberError`
+  (`ValueExceedsCode`, `ExceedsU128`, `Code`, `Build`).
+
 - `core::version::VersionField` (`V1(VersionString)` | `V2(VersionStringV2)`):
   the `v` field of a body in either frame, with `parse` (V1 first, reporting
   the V1 error when neither frame parses), `cesr_version`, `wire_len`,
