@@ -14,8 +14,8 @@
 use cesr::core::indexer::code::IndexMode;
 use cesr::crypto::salt::{Salt, Tier};
 use keri::{
-    Custodian, CustodyPhase, KeySpec, PathConvention, SaltyCustodian, SaltyStretcher,
-    Transferability,
+    Custodian, CustodyPhase, InceptionKeySpec, PathConvention, RotationKeySpec, SaltyCustodian,
+    SaltyStretcher, Transferability,
 };
 use serde::Deserialize;
 
@@ -46,14 +46,17 @@ fn keripy_custody_sequence_matches_vectors() {
         SaltyCustodian::new(SaltyStretcher::new(salt, Tier::Low, PathConvention::Keripy));
 
     for (n, step) in v.steps.iter().enumerate() {
-        let spec = KeySpec {
-            count: step.count,
-            ncount: step.ncount,
-            transferability: Transferability::Transferable,
-        };
         let out = match step.op.as_str() {
-            "incept" => custodian.incept(spec).unwrap(),
-            "rotate" => custodian.rotate(spec).unwrap(),
+            "incept" => custodian
+                .incept(InceptionKeySpec::new(
+                    step.count,
+                    step.ncount,
+                    Transferability::Transferable,
+                ))
+                .unwrap(),
+            "rotate" => custodian
+                .rotate(RotationKeySpec::new(step.count, step.ncount))
+                .unwrap(),
             other => panic!("unknown op {other:?}"),
         };
         let verkeys: Vec<String> = out.verkeys.iter().map(|k| k.to_qb64()).collect();

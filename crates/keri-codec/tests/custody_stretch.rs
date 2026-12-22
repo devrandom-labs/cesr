@@ -14,10 +14,12 @@ use core::cell::Cell;
 use std::alloc::{GlobalAlloc, Layout, System};
 
 use cesr::core::indexer::code::IndexMode;
+use cesr::core::matter::code::DigestCode;
 use cesr::crypto::salt::{Salt, Tier};
+use cesr::crypto::{MlDsaParameterSet, SignatureAlgorithm};
 use keri::{
-    Custodian, CustodyPhase, KeySpec, PathConvention, SaltyCustodian, SaltyStretcher,
-    Transferability,
+    Custodian, CustodyPhase, InceptionKeySpec, KeySuite, PathConvention, RotationKeySpec,
+    SaltyCustodian, SaltyStretcher, Transferability,
 };
 
 thread_local! {
@@ -51,11 +53,9 @@ const LOW_TIER_ARGON2_BYTES: usize = 64 * 1024 * 1024;
 
 const SALT: &[u8; 16] = b"0123456789abcdef";
 
-const SPEC: KeySpec = KeySpec {
-    count: 3,
-    ncount: 3,
-    transferability: Transferability::Transferable,
-};
+const SPEC: InceptionKeySpec = InceptionKeySpec::new(3, 3, Transferability::Transferable);
+
+const ROTATE: RotationKeySpec = RotationKeySpec::new(3, 3);
 
 fn requested_by<T>(operation: impl FnOnce() -> T) -> (T, usize) {
     let before = REQUESTED_BYTES.with(Cell::get);
@@ -73,7 +73,11 @@ fn stretcher() -> SaltyStretcher {
 
 #[test]
 fn one_stretch_requests_the_argon2_memory_matrix() {
-    let (key, bytes) = requested_by(|| stretcher().stretch(0, 0).unwrap());
+    let (key, bytes) = requested_by(|| {
+        stretcher()
+            .stretch(0, 0, SignatureAlgorithm::Ed25519)
+            .unwrap()
+    });
     drop(key);
     assert!(
         (LOW_TIER_ARGON2_BYTES..2 * LOW_TIER_ARGON2_BYTES).contains(&bytes),
@@ -113,7 +117,7 @@ fn signing_many_events_runs_no_argon2id() {
 fn rotation_stretches_only_the_fresh_next_set() {
     let mut custodian = SaltyCustodian::new(stretcher());
     custodian.incept(SPEC).unwrap();
-    let (rotated, rotate_bytes) = requested_by(|| custodian.rotate(SPEC));
+    let (rotated, rotate_bytes) = requested_by(|| custodian.rotate(ROTATE));
     rotated.unwrap();
     assert!(
         (3 * LOW_TIER_ARGON2_BYTES..4 * LOW_TIER_ARGON2_BYTES).contains(&rotate_bytes),
@@ -126,7 +130,7 @@ fn signatures_from_stretched_keys_equal_fresh_stretches() -> Result<(), Box<dyn 
 {
     let mut custodian = SaltyCustodian::new(stretcher());
     custodian.incept(SPEC).unwrap();
-    custodian.rotate(SPEC).unwrap();
+    custodian.rotate(ROTATE).unwrap();
     let CustodyPhase::Incepted { coordinates } = custodian.params().phase else {
         return Err("rotated custodian is not incepted".into());
     };
@@ -146,4 +150,55 @@ fn signatures_from_stretched_keys_equal_fresh_stretches() -> Result<(), Box<dyn 
         .collect::<Vec<_>>();
     assert_eq!(held, fresh);
     Ok(())
+}
+
+/// C15: resuming an incepted custodian stretches its current and committed
+/// next sets exactly once each; resuming a fresh one stretches nothing.
+#[test]
+fn resume_stretches_each_held_key_exactly_once() {
+    let mut custodian = SaltyCustodian::new(stretcher());
+    custodian.incept(SPEC).unwrap();
+    custodian.rotate(ROTATE).unwrap();
+    let params = custodian.params();
+    let (resume_result, resume_bytes) =
+        requested_by(|| SaltyCustodian::resume(Salt::from_raw(SALT).unwrap(), params.clone()));
+    let resumed = resume_result.unwrap();
+    assert!(
+        (6 * LOW_TIER_ARGON2_BYTES..7 * LOW_TIER_ARGON2_BYTES).contains(&resume_bytes),
+        "resume stretches 3 current + 3 next keys: {resume_bytes} bytes"
+    );
+    assert_eq!(resumed.params(), params);
+
+    let fresh = SaltyCustodian::new(stretcher()).params();
+    let (resumed_fresh, fresh_bytes) =
+        requested_by(|| SaltyCustodian::resume(Salt::from_raw(SALT).unwrap(), fresh));
+    resumed_fresh.unwrap();
+    assert!(
+        fresh_bytes < LOW_TIER_ARGON2_BYTES / 64,
+        "a fresh resume stretches nothing: {fresh_bytes} bytes"
+    );
+}
+
+/// Post-quantum custody also stretches once per key: an ML-DSA-65
+/// custodian's signatures request no Argon2id memory.
+#[test]
+fn post_quantum_signing_runs_no_argon2id() {
+    let suite = KeySuite {
+        algorithm: SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa65),
+        next_digest: DigestCode::Blake3_512,
+    };
+    let mut custodian = SaltyCustodian::new(stretcher());
+    custodian
+        .incept(InceptionKeySpec::new(1, 1, Transferability::Transferable).with_suite(suite))
+        .unwrap();
+    let (signed, sign_bytes) = requested_by(|| {
+        (0..8_u8)
+            .map(|n| custodian.sign(&[n; 64], None))
+            .collect::<Result<Vec<_>, _>>()
+    });
+    assert_eq!(signed.unwrap().len(), 8);
+    assert!(
+        sign_bytes < LOW_TIER_ARGON2_BYTES / 64,
+        "8 ML-DSA-65 signatures requested {sign_bytes} bytes"
+    );
 }

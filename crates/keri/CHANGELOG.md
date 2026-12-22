@@ -55,6 +55,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Incepted { coordinates: KeyCoordinates }`).
   - New `CustodyError::IndexWidth(TryFromIntError)` for key positions that
     do not fit their index width.
+- [**breaking**] Salty custody is algorithm-agile. Before, it hard-coded
+  Ed25519 keys and Blake3-256 commitments.
+  - `KeySpec` is split into `InceptionKeySpec { count, ncount,
+    transferability, suite }` and `RotationKeySpec { count, ncount, suite }`
+    (a rotation cannot change transferability). Both take a `KeySuite
+    { algorithm, next_digest }` through `with_suite`; the default suite,
+    `KeySuite::KERIPY`, is Ed25519 with Blake3-256.
+  - Each set is stretched to its algorithm's seed length, so ECDSA
+    (secp256k1, secp256r1) and post-quantum (ML-DSA-65/87,
+    SLH-DSA-SHAKE-128s/192s/256s) keys incept, sign and rotate. Next-key
+    commitments use the suite's digest code (for example Blake3-512).
+    A rotation's suite sets the algorithm of the new next set, so an
+    identifier can move from Ed25519 to ML-DSA over two rotations.
+  - `KeyCoordinates` records `algorithm` and `next_algorithm`.
+    `SaltyStretcher::stretch` takes the algorithm. `StretchedKey` wraps
+    `cesr::crypto::SigningKeyMaterial` and exposes `algorithm()`.
+  - `CustodyError::Salt` is replaced by `CustodyError::Stretch(SaltKeyError)`.
+  - `SaltyStretcher::with_pidx` selects the account index (path stem).
+- [**breaking**] `SaltyCustodian::resume` checks persisted coordinates the
+  same way `incept` checks a spec: `count == 0` fails with
+  `EmptyCurrentKeys`, and a non-transferable record with `ncount != 0` fails
+  with `NonTransferableNextKeys`.
 
 ## [0.1.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.0.15...keri-rs-v0.1.0) - 2026-10-02
 

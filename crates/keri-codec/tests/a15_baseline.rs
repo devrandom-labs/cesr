@@ -26,7 +26,7 @@ use cesr_stream::group::{ControllerIdxSigs, WitnessIdxSigs};
 use cesr_stream::version::{CesrEncode, V1};
 use cesr_stream::{FrameLimits, MessageFramer};
 use keri::{
-    CredentialState, CredentialStatus, Custodian, KeySpec, KeyState, KeyStateSnapshot,
+    CredentialState, CredentialStatus, Custodian, InceptionKeySpec, KeyState, KeyStateSnapshot,
     PathConvention, RegistryRejection, RegistryState, Rejection, SaltyCustodian, SaltyStretcher,
     SameSnVerdict, Signed, SignedTel, TelEvidence, Transferability,
 };
@@ -1188,11 +1188,7 @@ fn salty_custody_argon2_and_signing_separated() {
     ));
     let path = custodian.stretcher().derivation_path(0, 0);
     custodian
-        .incept(KeySpec {
-            count: 1,
-            ncount: 1,
-            transferability: Transferability::Transferable,
-        })
+        .incept(InceptionKeySpec::new(1, 1, Transferability::Transferable))
         .expect("low-tier single-key custodian inception");
     let prederived = salt
         .key_pair(&path, Tier::Low)
@@ -1216,11 +1212,7 @@ fn salty_custody_argon2_and_signing_separated() {
                 PathConvention::Keripy,
             ));
             fresh
-                .incept(KeySpec {
-                    count: 1,
-                    ncount: 1,
-                    transferability: Transferability::Transferable,
-                })
+                .incept(InceptionKeySpec::new(1, 1, Transferability::Transferable))
                 .expect("low-tier current and next derivation")
         },
     );

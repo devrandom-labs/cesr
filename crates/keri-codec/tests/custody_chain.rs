@@ -11,7 +11,8 @@ mod common;
 use cesr::crypto::salt::{Salt, Tier};
 use common::Event;
 use keri::{
-    Custodian, KeySpec, KeyState, PathConvention, SaltyCustodian, SaltyStretcher, Transferability,
+    Custodian, InceptionKeySpec, KeyState, PathConvention, RotationKeySpec, SaltyCustodian,
+    SaltyStretcher, Transferability,
 };
 use keri_codec::{InceptionBuilder, RotationBuilder};
 
@@ -21,12 +22,9 @@ fn salty_custodian_drives_icp_rot_chain() {
     let mut custodian =
         SaltyCustodian::new(SaltyStretcher::new(salt, Tier::Low, PathConvention::Keripy));
 
-    let spec = KeySpec {
-        count: 1,
-        ncount: 1,
-        transferability: Transferability::Transferable,
-    };
-    let icp_keys = custodian.incept(spec).unwrap();
+    let icp_keys = custodian
+        .incept(InceptionKeySpec::new(1, 1, Transferability::Transferable))
+        .unwrap();
 
     let icp_ser = InceptionBuilder::new()
         .keys(icp_keys.verkeys.clone())
@@ -44,7 +42,7 @@ fn salty_custodian_drives_icp_rot_chain() {
     let state = KeyState::incept(&icp.signed(custodian.sign(&icp.bytes, None).unwrap())).unwrap();
     assert_eq!(state.keys()[0].raw(), icp_keys.verkeys[0].raw());
 
-    let rot_keys = custodian.rotate(spec).unwrap();
+    let rot_keys = custodian.rotate(RotationKeySpec::new(1, 1)).unwrap();
     let rot_ser = RotationBuilder::new()
         .prefix(prefix)
         .prior_event_said(icp.said.clone())

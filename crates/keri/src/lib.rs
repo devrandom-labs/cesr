@@ -122,8 +122,9 @@ pub use credential_wire::{
     ChainCredential, CredentialEvidence, CredentialVerificationError, CredentialVerificationLimits,
 };
 pub use custody::{
-    Custodian, CustodyError, CustodyPhase, KeyCommitment, KeyCoordinates, KeySpec, PathConvention,
-    SaltyCustodian, SaltyParams, SaltyStretcher, StretchedKey,
+    Custodian, CustodyError, CustodyPhase, InceptionKeySpec, KeyCommitment, KeyCoordinates,
+    KeySuite, PathConvention, RotationKeySpec, SaltyCustodian, SaltyParams, SaltyStretcher,
+    StretchedKey,
 };
 pub use delegation::{AnchoredDelegation, DelegationEvidence};
 pub use discovery::{
