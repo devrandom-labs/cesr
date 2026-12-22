@@ -1,6 +1,10 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; cesr never enables the AVX-512 backend (stable 1.95 / serial / fiat / AVX2 are unaffected). Remove once ed25519-dalek updates curve25519-dalek." },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via RustCrypto p256 0.13 / k256 0.13; remove once RustCrypto releases p256/k256 on patched crypto-bigint." },
+]
 
 [licenses]
 allow = [

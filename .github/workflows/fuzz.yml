@@ -226,7 +226,7 @@ jobs:
           path: |
             ~/.cargo/bin
             ~/.local/share/afl.rs
-          key: afl-0.18-v2-${{ runner.os }} # "v2" busts the partial entry saved by the run that exposed the glob bug
+          key: afl-0.18-v3-${{ runner.os }}-${{ env.ImageOS }}
 
       - name: Install cargo-afl (skipped on cache hit)
         # Pin to the 0.18.x series matching the `afl` lib dep in fuzz-afl/Cargo.toml.
@@ -242,14 +242,12 @@ jobs:
         # cargo-afl vendors AFL++; the runtime object lands at a rustc-versioned
         # path under the XDG data dir — `Artifacts written to
         # ~/.local/share/afl.rs/rustc-<ver-hash>/afl.rs-<ver>/` — restored by the
-        # cache step. When one is present for the active toolchain, skip the
-        # rebuild. Otherwise REINSTALL first: the vendored AFL++ source this build
-        # copies from lives in the cargo registry, which a cache-hit runner never
-        # populated (skipped install). `--force` rebuilds unconditionally, also
-        # covering the "already built" panic case after a fresh `cargo install`.
+        # cache step. Verify both the runtime object and that afl-fuzz dynamically
+        # links on the current runner image (so an ubuntu-latest OS bump self-heals).
         run: |
-          if ls ~/.local/share/afl.rs/rustc-*/afl.rs-0.18*/afl-llvm/afl-compiler-rt.o >/dev/null 2>&1; then
-            echo "AFL++ runtime already built — skipping rebuild"
+          if ls ~/.local/share/afl.rs/rustc-*/afl.rs-0.18*/afl-llvm/afl-compiler-rt.o >/dev/null 2>&1 \
+            && cargo afl fuzz --version >/dev/null 2>&1; then
+            echo "AFL++ runtime already built and runnable — skipping rebuild"
           else
             cargo install cargo-afl --version '^0.18' --locked --force
             cargo afl config --build --force
