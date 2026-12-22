@@ -34,6 +34,8 @@ use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
 
 /// ACDC v1.1 credential SAD model.
 pub mod acdc;
+/// Blindable registry vocabulary (ACDC v2 `rip`/`bup`/`upd` and BLIDs).
+pub mod blindable;
 /// Configuration traits constraining identifier behavior.
 pub mod config;
 /// Error types for KERI domain operations.
@@ -66,6 +68,11 @@ pub mod threshold_form;
 pub mod toad;
 
 pub use acdc::{Acdc, AcdcAttributes, AcdcField, AcdcFields, SadBlock};
+pub use blindable::{
+    BlidAttributeBlock, BlindableIlk, BlindableRegistryInception, BlindableTelEvent,
+    BlindedStateUpdate, EmptyTransactionState, InceptionSequenceError, KeyStateBinding,
+    RegistryUpdateHeader, StateUpdate, TransactionDisclosure, TransactionState,
+};
 pub use config::ConfigTrait;
 pub use error::{
     DelegatedPrefixError, InceptionError, InceptionIdentityError, KeriError, RotationError,

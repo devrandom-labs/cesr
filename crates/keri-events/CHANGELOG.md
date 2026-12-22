@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `blindable`: the ACDC protocol v2 blindable-registry vocabulary (keripy
+  `acdc/messaging.py` `regcept`/`blindate`/`update`, `core/structing.py`
+  `Blinder`, pin `de59bc7d`). `BlindableTelEvent` (`Inception` /
+  `BlindedUpdate` / `Update`) over `BlindableRegistryInception` (`rip`),
+  `BlindedStateUpdate` (`bup`, with its BLID) and `StateUpdate` (`upd`);
+  `RegistryUpdateHeader`; `BlidAttributeBlock` (uuid, `TransactionDisclosure`,
+  optional `KeyStateBinding`) with no SAID field, since `keri-codec` derives
+  the BLID; `TransactionState` (non-empty, `EmptyTransactionState`);
+  `BlindableIlk`. Updates reject sequence number 0
+  (`InceptionSequenceError`); `new_unchecked` exists only under `test-utils`.
+
 - `ProtocolGenusVersion` (`Keri10` default | `Keri20`): the protocol and
   genus version an event serializes in. `InceptionEvent` and
   `InteractionEvent` gain `with_protocol` / `protocol`; `KeriEvent::protocol`
