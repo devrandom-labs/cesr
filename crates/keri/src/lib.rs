@@ -85,6 +85,7 @@ extern crate alloc;
 extern crate std;
 
 mod authority;
+mod blindable_registry;
 /// Credential issuer, registry and TEL-status judgments.
 pub mod credential;
 #[cfg(feature = "credential-verification")]
@@ -118,6 +119,9 @@ mod wire;
 pub use wire::{AuthenticatedLogsQuery, DiscoveryJudge};
 
 pub use authority::{Authority, Commitment, Establishment, Verified, Witnessing};
+pub use blindable_registry::{
+    BlindableRegistryRejection, BlindableRegistryState, RegistryHeadState,
+};
 pub use credential::{CredentialError, CredentialVerifier};
 #[cfg(feature = "credential-verification")]
 pub use credential_wire::{

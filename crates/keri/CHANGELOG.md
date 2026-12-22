@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BlindableRegistryState`: the pure, monotonic fold over an ACDC v2
+  blindable registry. `incept` seeds it from a `rip`; `ingest` returns the
+  next state for a `bup` / `upd` at exactly the next sequence number whose
+  prior names the head and whose issuer KEL anchor seals
+  `{i: registry, s: sn, d: SAID}`. `RegistryHeadState` records `Incepted`,
+  `Blinded { blid }` (nothing disclosed) or `Disclosed`. Under `wire`,
+  `reveal` checks a `BlidAttributeBlock` against the head BLID.
+  `BlindableRegistryRejection` with `disposition()`: a missing anchor
+  awaits `KelAnchor`, a re-inception is contested, and every other
+  rejection (stale, gap, wrong prior, wrong registry, foreign or unsealing
+  anchor, BLID mismatch) is terminal.
+
 - `KeyStateSnapshot::to_bytes` / `from_bytes`: a versioned (format 1) byte
   form. It is a qb64 stream of CESR primitives (prefix, keys, digests,
   witnesses, SAIDs), with every count, tag and integer a CESR `Number`, so
