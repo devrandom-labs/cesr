@@ -1198,7 +1198,10 @@ fn salty_custody_argon2_and_signing_separated() {
     let signing_only_signature = prederived
         .sign_indexed(message, 0, IndexMode::Both)
         .expect("signing-only signature");
-    assert_eq!(custody_signature.as_slice(), &[signing_only_signature]);
+    // Custody sigers carry no verfer (it is not on the wire); compare the
+    // wire form.
+    let custody_wire: Vec<String> = custody_signature.iter().map(Siger::to_qb64).collect();
+    assert_eq!(custody_wire, [signing_only_signature.to_qb64()]);
 
     report_case_with_protocol(
         "salty_custodian_low_incept_one_current_one_next",

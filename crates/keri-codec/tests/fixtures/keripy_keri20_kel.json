@@ -27,5 +27,26 @@
     "keys_qb64": [
       "DMxtSmD6daPse5BrOvYNt_we0V0nbWNjxgXAmQgHSW_f"
     ]
+  },
+  "nested": {
+    "message": "{\"v\":\"KERICAACAAJSONAADN.\",\"t\":\"ixn\",\"d\":\"ECNVESdLogLi_UQWByczvDkU3_zyyfk7GqNwaB59l6nV\",\"i\":\"EKS1NRGvngbzFNl82l39yAQmb8mqMX7AycpIyJkQHLe9\",\"s\":\"2\",\"p\":\"EHCLRUar-eficAQnC6-rFTB7yuUv0nydM_nv4tzt4fy3\",\"a\":[]}-CCf-XAuEKS1NRGvngbzFNl82l39yAQmb8mqMX7AycpIyJkQHLe9MAABEHCLRUar-eficAQnC6-rFTB7yuUv0nydM_nv4tzt4fy3-KAWAABZwwC_aYLosfEbXDUlFyXJX62WHUCcv69ZpqDBaTykAu5lzVPPZOXIpUi7jHb4z9nmUtOhIfKP9U2HonKqxeoO-LAsAAD80HwbofJqXGwnh-jKCaVcrgBxKvsxFQAuZjBeQFOqlXajMXiXjv_3wgmd8pSroYVDestvSCh3X_m2t78Nk3EDABBX-B13JGbSJHazd2mgn-gEJbC5sTHfIIEz1co10Tq7DT5o3lG6GrjthC3LdrtVNWF1dPKoAa9gQJtoVb6rJbgE-MBCBMqcdy0MGEzCtLzr1GB5karrMfDTqW3GgoG8GJYSSSqf0BD80HwbofJqXGwnh-jKCaVcrgBxKvsxFQAuZjBeQFOqlXajMXiXjv_3wgmd8pSroYVDestvSCh3X_m2t78Nk3EDBEqwMqZ1C-OP4pzuUtq-ysd-1GX1Muw-8RxRW3GqHT8s0BBX-B13JGbSJHazd2mgn-gEJbC5sTHfIIEz1co10Tq7DT5o3lG6GrjthC3LdrtVNWF1dPKoAa9gQJtoVb6rJbgE",
+    "endorser": {
+      "prefix_qb64": "EKS1NRGvngbzFNl82l39yAQmb8mqMX7AycpIyJkQHLe9",
+      "said_qb64": "EHCLRUar-eficAQnC6-rFTB7yuUv0nydM_nv4tzt4fy3"
+    },
+    "witness_signatures": [
+      "AAD80HwbofJqXGwnh-jKCaVcrgBxKvsxFQAuZjBeQFOqlXajMXiXjv_3wgmd8pSroYVDestvSCh3X_m2t78Nk3ED",
+      "ABBX-B13JGbSJHazd2mgn-gEJbC5sTHfIIEz1co10Tq7DT5o3lG6GrjthC3LdrtVNWF1dPKoAa9gQJtoVb6rJbgE"
+    ],
+    "receipt_couples": [
+      [
+        "BMqcdy0MGEzCtLzr1GB5karrMfDTqW3GgoG8GJYSSSqf",
+        "0BD80HwbofJqXGwnh-jKCaVcrgBxKvsxFQAuZjBeQFOqlXajMXiXjv_3wgmd8pSroYVDestvSCh3X_m2t78Nk3ED"
+      ],
+      [
+        "BEqwMqZ1C-OP4pzuUtq-ysd-1GX1Muw-8RxRW3GqHT8s",
+        "0BBX-B13JGbSJHazd2mgn-gEJbC5sTHfIIEz1co10Tq7DT5o3lG6GrjthC3LdrtVNWF1dPKoAa9gQJtoVb6rJbgE"
+      ]
+    ]
   }
 }

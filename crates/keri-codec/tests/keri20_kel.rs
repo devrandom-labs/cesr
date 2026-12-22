@@ -19,9 +19,10 @@
 use std::error::Error;
 use std::sync::LazyLock;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use cesr::core::matter::MatterPart;
 use cesr::core::matter::error::ParsingError;
+use cesr::core::primitives::Siger;
 use cesr::core::version::{
     CesrVersion, Protocol, SerializationKind, VersionError, VersionString, VersionStringV2,
 };
@@ -29,6 +30,7 @@ use cesr_stream::error::ParseError;
 use cesr_stream::scanner::{
     CesrStreamScanner, FinalStep, FrameKind, FrameRejectReason, FrameWorkLimits,
 };
+use cesr_stream::{CesrEncode, CesrGroup, V2};
 use keri::{KeyState, Signed};
 use keri_codec::{
     CesrFrameLimits, CodecError, Deserialize, DeserializeError, InceptionBuilder,
@@ -205,7 +207,6 @@ fn the_said_commits_to_the_protocol_version() -> Fallible<()> {
 }
 
 #[test]
-#[ignore = "bug probe: cesr-stream counts CESR 2.00 groups in elements; keripy sizes every V2 group in quadlets (parsing.py `_ControllerIdxSigs2` uses `ctr.byteCount`)"]
 fn keripy_keri20_kel_frames_in_genus_2_and_folds_to_keripy_key_state() -> Fallible<()> {
     let frames = split_genus_2_frames(KERIPY_KERI20_KEL)?
         .into_iter()
@@ -226,11 +227,7 @@ fn keripy_keri20_kel_frames_in_genus_2_and_folds_to_keripy_key_state() -> Fallib
         assert_eq!(frame.protocol(), ProtocolGenusVersion::Keri20);
         assert_eq!(frame.genus(), CesrVersion::V2);
         assert_eq!(frame.body(), body.as_bytes());
-        let sigs: Vec<String> = frame
-            .controller_sigs()
-            .iter()
-            .map(cesr::core::primitives::Siger::to_qb64)
-            .collect();
+        let sigs: Vec<String> = frame.controller_sigs().iter().map(Siger::to_qb64).collect();
         assert_eq!(sigs, [signature(sn)]);
         assert!(frame.witness_sigs().is_empty());
     }
@@ -248,6 +245,73 @@ fn keripy_keri20_kel_frames_in_genus_2_and_folds_to_keripy_key_state() -> Fallib
     assert_eq!(state.latest_said().to_qb64(), said_qb64(2));
     let keys: Vec<String> = state.keys().iter().map(|key| key.to_qb64()).collect();
     assert_eq!(keys, [keripy_str("/final_state/keys_qb64/0")]);
+    Ok(())
+}
+
+/// Every nested attachment shape keripy's `messagize` emits in genus 2.00
+/// — `-X` enclosing an endorser seal and a nested `-K`, `-L` witness sigs,
+/// `-M` receipt couples — each counted in quadlets, parsed to keripy's
+/// exact elements and re-encoded byte-identically.
+#[test]
+fn keripy_keri20_nested_attachment_groups_count_quadlets() -> Fallible<()> {
+    let message = keripy_str("/nested/message").as_bytes();
+    let attachments = message
+        .get(ixn_body().len()..)
+        .ok_or("nested frame shorter than its body")?;
+    assert_eq!(attachments.get(..4), Some(&b"-CCf"[..]));
+
+    let (CesrGroup::AttachmentGroup(frame), rest) = CesrGroup::parse_v2(attachments)? else {
+        return Err("expected an attachment group".into());
+    };
+    assert!(rest.is_empty());
+    assert_eq!(frame.quadlet_count(), 0x9f);
+
+    let mut inner = frame.into_iter();
+    let Some(CesrGroup::TransIdxSigGroups(endorsed)) = inner.next().transpose()? else {
+        return Err("expected TransIdxSigGroups first".into());
+    };
+    let Some(CesrGroup::WitnessIdxSigs(witnessed)) = inner.next().transpose()? else {
+        return Err("expected WitnessIdxSigs second".into());
+    };
+    let Some(CesrGroup::NonTransReceiptCouples(receipted)) = inner.next().transpose()? else {
+        return Err("expected NonTransReceiptCouples third".into());
+    };
+    assert!(inner.next().is_none());
+
+    let mut reencoded = BytesMut::new();
+    CesrEncode::<V2>::encode_cesr(&endorsed, &mut reencoded)?;
+    CesrEncode::<V2>::encode_cesr(&witnessed, &mut reencoded)?;
+    CesrEncode::<V2>::encode_cesr(&receipted, &mut reencoded)?;
+    assert_eq!(attachments.get(4..), Some(&reencoded[..]));
+
+    assert_eq!(endorsed.count(), 1);
+    let [(prefix, sn, said, sigs)] =
+        <[_; 1]>::try_from(endorsed.into_vec()?).map_err(|_| "expected one endorsement")?;
+    assert_eq!(prefix.to_qb64(), keripy_str("/nested/endorser/prefix_qb64"));
+    assert_eq!(sn.to_qb64(), "MAAB");
+    assert_eq!(said.to_qb64(), keripy_str("/nested/endorser/said_qb64"));
+    let endorser_sigs: Vec<String> = sigs.into_vec()?.iter().map(Siger::to_qb64).collect();
+    assert_eq!(endorser_sigs, [signature(2)]);
+
+    let witness_sigs: Vec<String> = witnessed.into_vec()?.iter().map(Siger::to_qb64).collect();
+    assert_eq!(
+        witness_sigs,
+        [
+            keripy_str("/nested/witness_signatures/0"),
+            keripy_str("/nested/witness_signatures/1"),
+        ]
+    );
+
+    let couples: Vec<[String; 2]> = receipted
+        .into_vec()?
+        .iter()
+        .map(|(verfer, cigar)| [verfer.to_qb64(), cigar.to_qb64()])
+        .collect();
+    let expected: Vec<[String; 2]> = (0..2)
+        .map(|i| [0, 1].map(|j| keripy_str(&format!("/nested/receipt_couples/{i}/{j}")).to_owned()))
+        .collect();
+    assert_eq!(couples, expected);
+
     Ok(())
 }
 

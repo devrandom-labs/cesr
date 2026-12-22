@@ -36,6 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- CESR 2.00 group counters count payload quadlets, as keripy does (every
+  `Parser._*2` extractor sizes its group with `Counter.byteCount`), not
+  elements. This applies to every V2 element group, including the nested `-K`
+  inside `-X`/`-Y` transferable signature groups. Parsing locates the
+  declared payload first and its elements must tile it exactly: an element
+  crossing the boundary is `ParseError::Truncated`, and a payload not yet
+  buffered is `NeedBytes`. `Group::count()` still reports elements.
+  `CesrEncode<V2>` writes the payload's quadlet count. V2 groups encoded by
+  earlier releases (element-counted) no longer parse. keripy's genus-2.00
+  KEL and its nested `-X`/`-L`/`-M` attachments now parse and re-encode
+  byte-identically.
+- The signature and element limits are enforced while a V2 payload is
+  walked, nested signatures included. Counts that don't fit `usize` are
+  `ParseError::Overflow` rather than being capped at `usize::MAX`.
+
 - `RawFrameOffsets` gains `kind` and `genus`. After a body whose attachments
   are in one domain, a lone `-` (text) or `0xFB` (binary) of the other domain
   now waits for a second byte, since it may open a stream genus switch,

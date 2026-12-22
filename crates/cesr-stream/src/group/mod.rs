@@ -198,22 +198,32 @@ impl<K: GroupKind> Group<K> {
         count: u32,
         version: CesrVersion,
     ) -> Result<(Self, Bytes), ParseError> {
-        let mut offset = 0;
         let base = buf
             .get(start..)
             .ok_or(ParseError::Overflow(SpanKind::GroupStart))?;
-        for _ in 0..count {
-            let size = K::skip(&base[offset..], version)?;
-            offset = offset
-                .checked_add(size)
-                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
-        }
+        let (offset, elements) = match version {
+            CesrVersion::V1 => {
+                let mut offset = 0_usize;
+                for _ in 0..count {
+                    let size = K::skip(&base[offset..], version)?;
+                    offset = offset
+                        .checked_add(size)
+                        .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
+                }
+                (offset, count)
+            }
+            CesrVersion::V2 => {
+                let payload = QuadletPayload::at(base, count)?;
+                let elements = payload.elements(|element| K::skip(element, version))?;
+                (payload.bytes.len(), elements)
+            }
+        };
         let end = start
             .checked_add(offset)
             .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
         let raw = buf.slice(start..end);
         let rest = buf.slice(end..);
-        Ok((Self::new(raw, count, version), rest))
+        Ok((Self::new(raw, elements, version), rest))
     }
 
     /// Returns a lazy iterator over the elements in this group.
@@ -601,6 +611,70 @@ pub enum CesrGroup {
 
 // ── Parsing entry points and dispatch ────────────────────────────────────
 
+/// The payload of a CESR 2.00 group. Every genus 2.00 counter declares its
+/// payload size in quadlets (keripy `Counter.byteCount`, used by every
+/// `Parser._*2` group extractor), so the payload is located before any
+/// element is read and the elements must tile it exactly.
+pub(crate) struct QuadletPayload<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> QuadletPayload<'a> {
+    /// The `quadlets`-sized payload at the head of `input`.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::NeedBytes`] when `input` is shorter than the payload,
+    /// or [`ParseError::Overflow`] when the declared size overflows.
+    pub(crate) fn at(input: &'a [u8], quadlets: u32) -> Result<Self, ParseError> {
+        let len = Self::span(quadlets)?;
+        input
+            .get(..len)
+            .map(|bytes| Self { bytes })
+            .ok_or_else(|| ParseError::NeedBytes(len - input.len()))
+    }
+
+    /// Byte length of a `quadlets`-sized text payload.
+    pub(crate) fn span(quadlets: u32) -> Result<usize, ParseError> {
+        usize::try_from(quadlets)
+            .ok()
+            .and_then(|count| count.checked_mul(4))
+            .ok_or(ParseError::Overflow(SpanKind::QuadletSpan))
+    }
+
+    /// Count the elements tiling the payload, each measured by `skip`. The
+    /// payload is complete, so an element that needs more bytes crosses the
+    /// declared boundary: [`ParseError::Truncated`].
+    pub(crate) fn elements(
+        &self,
+        mut skip: impl FnMut(&[u8]) -> Result<usize, ParseError>,
+    ) -> Result<u32, ParseError> {
+        let mut offset = 0_usize;
+        let mut elements = 0_u32;
+        while let Some(rest) = self.bytes.get(offset..).filter(|rest| !rest.is_empty()) {
+            let size = skip(rest).map_err(|error| match error {
+                ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
+                other => other,
+            })?;
+            if size == 0 {
+                return Err(ParseError::Overflow(SpanKind::ElementSpan));
+            }
+            offset = offset
+                .checked_add(size)
+                .ok_or(ParseError::Overflow(SpanKind::ElementSpan))?;
+            elements = elements
+                .checked_add(1)
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+        }
+        Ok(elements)
+    }
+
+    /// The payload bytes.
+    pub(crate) const fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+}
+
 /// Framing position for one group. Completed elements are never revisited
 /// when the caller extends the same prefix with more bytes.
 type SkipElement = fn(&[u8], CesrVersion) -> Result<usize, ParseError>;
@@ -665,55 +739,7 @@ impl NestedSigCursor {
             self.matters_left -= 1;
         }
         if self.sigs_left.is_none() {
-            let tail = input
-                .get(self.pos..)
-                .ok_or_else(|| ParseError::NeedBytes(self.pos - input.len()))?;
-            let mut ts = TextStream::new(tail);
-            let count = match version {
-                CesrVersion::V1 => {
-                    let (code, count) = ts.read_counter_v1()?;
-                    if code != CounterCodeV1::ControllerIdxSigs {
-                        return Err(ParseError::NestedCounterMismatch {
-                            outer: self.outer_v1,
-                            expected: "-A",
-                            got: code.as_str(),
-                        });
-                    }
-                    count
-                }
-                CesrVersion::V2 => {
-                    let (code, count) = ts.read_counter_v2()?;
-                    if code != CounterCodeV2::ControllerIdxSigs {
-                        return Err(ParseError::NestedCounterMismatch {
-                            outer: self.outer_v2,
-                            expected: "-K",
-                            got: code.as_str(),
-                        });
-                    }
-                    count
-                }
-            };
-            let actual = usize::try_from(count).unwrap_or(usize::MAX);
-            if actual > max_group_elements {
-                return Err(ParseError::LimitExceeded {
-                    kind: LimitKind::GroupElements,
-                    limit: max_group_elements,
-                    actual,
-                });
-            }
-            if actual > max_signatures {
-                return Err(ParseError::LimitExceeded {
-                    kind: LimitKind::Signatures,
-                    limit: max_signatures,
-                    actual,
-                });
-            }
-            self.pos = self
-                .pos
-                .checked_add(ts.offset())
-                .ok_or(ParseError::Overflow(SpanKind::ElementSpan))?;
-            self.sigs_left = Some(count);
-            self.declared_sigs = Some(count);
+            self.read_nested_counter(input, version, max_group_elements, max_signatures)?;
         }
         while let Some(left @ 1..) = self.sigs_left {
             let tail = input
@@ -729,6 +755,84 @@ impl NestedSigCursor {
         }
         Ok(self.pos)
     }
+
+    /// Read the nested controller-signature counter. V1 counts signatures;
+    /// V2 counts payload quadlets, so the signatures are tallied over the
+    /// complete payload up front and the cursor steps past it.
+    fn read_nested_counter(
+        &mut self,
+        input: &[u8],
+        version: CesrVersion,
+        max_group_elements: usize,
+        max_signatures: usize,
+    ) -> Result<(), ParseError> {
+        let tail = input
+            .get(self.pos..)
+            .ok_or_else(|| ParseError::NeedBytes(self.pos - input.len()))?;
+        let mut ts = TextStream::new(tail);
+        let (count, payload_len) = match version {
+            CesrVersion::V1 => {
+                let (code, count) = ts.read_counter_v1()?;
+                if code != CounterCodeV1::ControllerIdxSigs {
+                    return Err(ParseError::NestedCounterMismatch {
+                        outer: self.outer_v1,
+                        expected: "-A",
+                        got: code.as_str(),
+                    });
+                }
+                (count, None)
+            }
+            CesrVersion::V2 => {
+                let (code, quadlets) = ts.read_counter_v2()?;
+                if code != CounterCodeV2::ControllerIdxSigs {
+                    return Err(ParseError::NestedCounterMismatch {
+                        outer: self.outer_v2,
+                        expected: "-K",
+                        got: code.as_str(),
+                    });
+                }
+                let payload = QuadletPayload::at(ts.remaining(), quadlets)?;
+                let count = payload.elements(|sig| {
+                    let mut sig_stream = TextStream::new(sig);
+                    sig_stream.skip_indexer()?;
+                    Ok(sig_stream.offset())
+                })?;
+                (count, Some(payload.bytes().len()))
+            }
+        };
+        let actual =
+            usize::try_from(count).map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+        if actual > max_group_elements {
+            return Err(ParseError::LimitExceeded {
+                kind: LimitKind::GroupElements,
+                limit: max_group_elements,
+                actual,
+            });
+        }
+        if actual > max_signatures {
+            return Err(ParseError::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: max_signatures,
+                actual,
+            });
+        }
+        self.pos = self
+            .pos
+            .checked_add(ts.offset())
+            .ok_or(ParseError::Overflow(SpanKind::ElementSpan))?;
+        self.declared_sigs = Some(count);
+        self.sigs_left = match payload_len {
+            None => Some(count),
+            Some(len) => {
+                self.pos = self
+                    .pos
+                    .checked_add(len)
+                    .ok_or(ParseError::Overflow(SpanKind::ElementSpan))?;
+                Some(0)
+            }
+        };
+        Ok(())
+    }
 }
 
 pub(crate) struct GroupFrameCursor {
@@ -742,6 +846,15 @@ pub(crate) struct GroupFrameCursor {
     version: CesrVersion,
     enclosure: Option<EnclosureKind>,
     payload_start: Option<usize>,
+    quadlet_bound: Option<QuadletBound>,
+}
+
+/// Where a CESR 2.00 element group's payload ends, and how many signatures
+/// each of its elements carries outside a nested signature list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QuadletBound {
+    end: usize,
+    signatures_per_element: usize,
 }
 
 /// How a group's payload relates to the groups and bodies inside it. A
@@ -795,7 +908,34 @@ impl GroupFrameCursor {
             version,
             enclosure: None,
             payload_start: None,
+            quadlet_bound: None,
         }
+    }
+
+    /// A CESR 2.00 element group: the payload size is declared, the element
+    /// count is discovered by walking the payload.
+    fn quadlet_elements<K: GroupKind>(start: usize, quadlets: u32) -> Result<Self, ParseError> {
+        let end = start
+            .checked_add(QuadletPayload::span(quadlets)?)
+            .ok_or(ParseError::Overflow(SpanKind::QuadletSpan))?;
+        let nested =
+            K::nested_sig_grammar().map(|(matters, v1, v2)| NestedSigCursor::new(matters, v1, v2));
+        Ok(Self {
+            end: start,
+            count: 0,
+            remaining: 0,
+            skip: Some(K::skip),
+            nested,
+            nested_counted: false,
+            signature_total: 0,
+            version: CesrVersion::V2,
+            enclosure: None,
+            payload_start: None,
+            quadlet_bound: Some(QuadletBound {
+                end,
+                signatures_per_element: K::SIGNATURES_PER_ELEMENT,
+            }),
+        })
     }
 
     fn quadlets(start: usize, count: u32, version: CesrVersion) -> Result<Self, ParseError> {
@@ -817,11 +957,12 @@ impl GroupFrameCursor {
             version,
             enclosure: None,
             payload_start: Some(start),
+            quadlet_bound: None,
         })
     }
 
     pub(crate) const fn element_count(&self) -> Option<u32> {
-        if self.skip.is_some() {
+        if self.skip.is_some() && self.quadlet_bound.is_none() {
             Some(self.count)
         } else {
             None
@@ -886,6 +1027,35 @@ impl GroupFrameCursor {
                 actual: self.signature_total,
             });
         }
+        if let Some(bound) = self.quadlet_bound {
+            if bound.end > max_bytes {
+                return Err(ParseError::LimitExceeded {
+                    kind: LimitKind::AttachmentBytes,
+                    limit: max_bytes,
+                    actual: bound.end,
+                });
+            }
+            let payload = input
+                .get(..bound.end)
+                .ok_or_else(|| ParseError::NeedBytes(bound.end - input.len()))?;
+            return self.advance_quadlet_elements(
+                payload,
+                bound.signatures_per_element,
+                max_group_elements,
+                max_signatures,
+            );
+        }
+        self.advance_counted_elements(input, max_bytes, max_group_elements, max_signatures)
+    }
+
+    /// Walk a CESR 1.00 group whose counter declares its element count.
+    fn advance_counted_elements(
+        &mut self,
+        input: &[u8],
+        max_bytes: usize,
+        max_group_elements: usize,
+        max_signatures: usize,
+    ) -> Result<usize, ParseError> {
         if self.end > max_bytes {
             return Err(ParseError::LimitExceeded {
                 kind: LimitKind::AttachmentBytes,
@@ -911,10 +1081,12 @@ impl GroupFrameCursor {
                         if !self.nested_counted
                             && let Some(count) = nested.declared_sigs
                         {
-                            self.signature_total = self
-                                .signature_total
-                                .checked_add(usize::try_from(count).unwrap_or(usize::MAX))
-                                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+                            self.signature_total =
+                                self.signature_total
+                                    .checked_add(usize::try_from(count).map_err(|_| {
+                                        ParseError::Overflow(SpanKind::ElementCount)
+                                    })?)
+                                    .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
                             self.nested_counted = true;
                         }
                         outcome
@@ -958,6 +1130,86 @@ impl GroupFrameCursor {
             return Err(ParseError::NeedBytes(self.end - input.len()));
         }
         Ok(self.end)
+    }
+
+    /// Walk the complete payload of a CESR 2.00 element group: its size is
+    /// declared, so the elements must tile it exactly, and the element and
+    /// signature limits are enforced as elements are counted.
+    fn advance_quadlet_elements(
+        &mut self,
+        payload: &[u8],
+        signatures_per_element: usize,
+        max_group_elements: usize,
+        max_signatures: usize,
+    ) -> Result<usize, ParseError> {
+        let skip = self
+            .skip
+            .ok_or(ParseError::Overflow(SpanKind::ElementSpan))?;
+        while let Some(tail) = payload.get(self.end..).filter(|tail| !tail.is_empty()) {
+            let signatures_left = max_signatures.checked_sub(self.signature_total).ok_or(
+                ParseError::LimitExceeded {
+                    kind: LimitKind::Signatures,
+                    limit: max_signatures,
+                    actual: self.signature_total,
+                },
+            )?;
+            let (outcome, tally) = match self.nested.as_mut() {
+                Some(nested) => {
+                    nested.reset();
+                    let outcome = nested.advance_bounded(
+                        tail,
+                        self.version,
+                        max_group_elements,
+                        signatures_left,
+                    );
+                    let declared = nested
+                        .declared_sigs
+                        .map(usize::try_from)
+                        .transpose()
+                        .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+                    (outcome, declared)
+                }
+                None => (skip(tail, self.version), Some(signatures_per_element)),
+            };
+            let size = outcome.map_err(|error| match error {
+                ParseError::NeedBytes(missing) => ParseError::Truncated { missing },
+                other => other,
+            })?;
+            if size == 0 {
+                return Err(ParseError::Overflow(SpanKind::ElementSpan));
+            }
+            self.end = self
+                .end
+                .checked_add(size)
+                .ok_or(ParseError::Overflow(SpanKind::GroupSpan))?;
+            self.count = self
+                .count
+                .checked_add(1)
+                .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+            if let Some(signatures) = tally {
+                self.signature_total = self
+                    .signature_total
+                    .checked_add(signatures)
+                    .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
+            }
+            let elements = usize::try_from(self.count)
+                .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+            if elements > max_group_elements {
+                return Err(ParseError::LimitExceeded {
+                    kind: LimitKind::GroupElements,
+                    limit: max_group_elements,
+                    actual: elements,
+                });
+            }
+            if self.signature_total > max_signatures {
+                return Err(ParseError::LimitExceeded {
+                    kind: LimitKind::Signatures,
+                    limit: max_signatures,
+                    actual: self.signature_total,
+                });
+            }
+        }
+        Ok(payload.len())
     }
 }
 
@@ -1066,7 +1318,7 @@ impl GroupFrameCursor {
             | CounterCodeV2::BigGenericListGroup => Self::quadlets(start, count, version),
             CounterCodeV2::KERIACDCGenusVersion => Err(ParseError::GenusVersionNotAGroup),
             _ => Self::v2_elements(code, start, count)
-                .ok_or(ParseError::NotAnAttachmentGroup { got: code.as_str() }),
+                .ok_or(ParseError::NotAnAttachmentGroup { got: code.as_str() })?,
         }?;
         let enclosure = match code {
             CounterCodeV2::AttachmentGroup | CounterCodeV2::BigAttachmentGroup => {
@@ -1084,73 +1336,74 @@ impl GroupFrameCursor {
         Ok(Self { enclosure, ..frame })
     }
 
-    fn v2_elements(code: CounterCodeV2, start: usize, count: u32) -> Option<Self> {
+    fn v2_elements(
+        code: CounterCodeV2,
+        start: usize,
+        count: u32,
+    ) -> Option<Result<Self, ParseError>> {
         use kinds as k;
-        let version = CesrVersion::V2;
         match code {
             CounterCodeV2::ControllerIdxSigs | CounterCodeV2::BigControllerIdxSigs => {
-                Some(Self::elements::<k::ControllerIdxSig>(start, count, version))
+                Some(Self::quadlet_elements::<k::ControllerIdxSig>(start, count))
             }
             CounterCodeV2::WitnessIdxSigs | CounterCodeV2::BigWitnessIdxSigs => {
-                Some(Self::elements::<k::WitnessIdxSig>(start, count, version))
+                Some(Self::quadlet_elements::<k::WitnessIdxSig>(start, count))
             }
             CounterCodeV2::NonTransReceiptCouples | CounterCodeV2::BigNonTransReceiptCouples => {
-                Some(Self::elements::<k::NonTransReceiptCouple>(
-                    start, count, version,
+                Some(Self::quadlet_elements::<k::NonTransReceiptCouple>(
+                    start, count,
                 ))
             }
             CounterCodeV2::TransReceiptQuadruples | CounterCodeV2::BigTransReceiptQuadruples => {
-                Some(Self::elements::<k::TransReceiptQuadruple>(
-                    start, count, version,
+                Some(Self::quadlet_elements::<k::TransReceiptQuadruple>(
+                    start, count,
                 ))
             }
             CounterCodeV2::FirstSeenReplayCouples | CounterCodeV2::BigFirstSeenReplayCouples => {
-                Some(Self::elements::<k::FirstSeenReplayCouple>(
-                    start, count, version,
+                Some(Self::quadlet_elements::<k::FirstSeenReplayCouple>(
+                    start, count,
                 ))
             }
             CounterCodeV2::TransIdxSigGroups | CounterCodeV2::BigTransIdxSigGroups => {
-                Some(Self::elements::<k::TransIdxSigGroup>(start, count, version))
+                Some(Self::quadlet_elements::<k::TransIdxSigGroup>(start, count))
             }
             CounterCodeV2::SealSourceCouples | CounterCodeV2::BigSealSourceCouples => {
-                Some(Self::elements::<k::SealSourceCouple>(start, count, version))
+                Some(Self::quadlet_elements::<k::SealSourceCouple>(start, count))
             }
             CounterCodeV2::TransLastIdxSigGroups | CounterCodeV2::BigTransLastIdxSigGroups => Some(
-                Self::elements::<k::TransLastIdxSigGroup>(start, count, version),
+                Self::quadlet_elements::<k::TransLastIdxSigGroup>(start, count),
             ),
             CounterCodeV2::SealSourceTriples | CounterCodeV2::BigSealSourceTriples => {
-                Some(Self::elements::<k::SealSourceTriple>(start, count, version))
+                Some(Self::quadlet_elements::<k::SealSourceTriple>(start, count))
             }
             CounterCodeV2::DigestSealSingles | CounterCodeV2::BigDigestSealSingles => {
-                Some(Self::elements::<k::DigestSealSingle>(start, count, version))
+                Some(Self::quadlet_elements::<k::DigestSealSingle>(start, count))
             }
             CounterCodeV2::MerkleRootSealSingles | CounterCodeV2::BigMerkleRootSealSingles => Some(
-                Self::elements::<k::MerkleRootSealSingle>(start, count, version),
+                Self::quadlet_elements::<k::MerkleRootSealSingle>(start, count),
             ),
             CounterCodeV2::SealSourceLastSingles | CounterCodeV2::BigSealSourceLastSingles => Some(
-                Self::elements::<k::SealSourceLastSingle>(start, count, version),
+                Self::quadlet_elements::<k::SealSourceLastSingle>(start, count),
             ),
             CounterCodeV2::BackerRegistrarSealCouples
-            | CounterCodeV2::BigBackerRegistrarSealCouples => {
-                Some(Self::elements::<k::BackerRegistrarSealCouple>(
-                    start, count, version,
-                ))
-            }
+            | CounterCodeV2::BigBackerRegistrarSealCouples => Some(Self::quadlet_elements::<
+                k::BackerRegistrarSealCouple,
+            >(start, count)),
             CounterCodeV2::TypedDigestSealCouples | CounterCodeV2::BigTypedDigestSealCouples => {
-                Some(Self::elements::<k::TypedDigestSealCouple>(
-                    start, count, version,
+                Some(Self::quadlet_elements::<k::TypedDigestSealCouple>(
+                    start, count,
                 ))
             }
             CounterCodeV2::BlindedStateQuadruples | CounterCodeV2::BigBlindedStateQuadruples => {
-                Some(Self::elements::<k::BlindedStateQuadruple>(
-                    start, count, version,
+                Some(Self::quadlet_elements::<k::BlindedStateQuadruple>(
+                    start, count,
                 ))
             }
             CounterCodeV2::BoundStateSextuples | CounterCodeV2::BigBoundStateSextuples => Some(
-                Self::elements::<k::BoundStateSextuple>(start, count, version),
+                Self::quadlet_elements::<k::BoundStateSextuple>(start, count),
             ),
             CounterCodeV2::TypedMediaQuadruples | CounterCodeV2::BigTypedMediaQuadruples => Some(
-                Self::elements::<k::TypedMediaQuadruple>(start, count, version),
+                Self::quadlet_elements::<k::TypedMediaQuadruple>(start, count),
             ),
             _ => None,
         }
@@ -1564,7 +1817,7 @@ impl<K: V1GroupKind> CesrEncode<V1> for Group<K> {
 
 impl<K: GroupKind> CesrEncode<V2> for Group<K> {
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError> {
-        K::CODE_V2.encode_count_into(self.count(), dst)?;
+        K::CODE_V2.encode_count_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
         dst.extend_from_slice(self.raw_bytes());
         Ok(())
     }
@@ -1881,10 +2134,10 @@ mod tests {
     #[test]
     fn groups_generic_v2_matches_old_groupsv2_behavior() {
         let mut input = Vec::new();
-        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 2));
+        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44));
         input.extend_from_slice(&build_siger_qb64(0));
         input.extend_from_slice(&build_siger_qb64(1));
-        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::WitnessIdxSigs, 1));
+        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::WitnessIdxSigs, 22));
         input.extend_from_slice(&build_siger_qb64(0));
 
         let out: Vec<CesrGroup> = Groups::<V2>::over(&input)
@@ -1961,7 +2214,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_digest_seal_singles() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::DigestSealSingles, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::DigestSealSingles, 11);
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
         assert!(matches!(group, CesrGroup::DigestSealSingles(_)));
@@ -1970,7 +2223,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_merkle_root_seal_singles() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::MerkleRootSealSingles, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::MerkleRootSealSingles, 11);
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
         assert!(matches!(group, CesrGroup::MerkleRootSealSingles(_)));
@@ -1979,7 +2232,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_seal_source_last_singles() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceLastSingles, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceLastSingles, 11);
         input.extend_from_slice(&build_ed25519_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
         assert!(matches!(group, CesrGroup::SealSourceLastSingles(_)));
@@ -1988,7 +2241,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_backer_registrar_seal_couples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BackerRegistrarSealCouples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BackerRegistrarSealCouples, 22);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
@@ -2000,7 +2253,7 @@ mod tests {
 
     #[test]
     fn digest_seal_singles_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::DigestSealSingles, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::DigestSealSingles, 22);
         for _ in 0..2 {
             input.extend_from_slice(&build_blake3_256_qb64());
         }
@@ -2024,7 +2277,7 @@ mod tests {
 
     #[test]
     fn merkle_root_seal_singles_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::MerkleRootSealSingles, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::MerkleRootSealSingles, 22);
         for _ in 0..2 {
             input.extend_from_slice(&build_blake3_256_qb64());
         }
@@ -2048,7 +2301,7 @@ mod tests {
 
     #[test]
     fn seal_source_last_singles_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceLastSingles, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceLastSingles, 22);
         for _ in 0..2 {
             input.extend_from_slice(&build_ed25519_qb64());
         }
@@ -2072,7 +2325,7 @@ mod tests {
 
     #[test]
     fn backer_registrar_seal_couples_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BackerRegistrarSealCouples, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BackerRegistrarSealCouples, 44);
         for _ in 0..2 {
             input.extend_from_slice(&build_ed25519_qb64());
             input.extend_from_slice(&build_blake3_256_qb64());
@@ -2123,7 +2376,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_typed_digest_seal_couples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedDigestSealCouples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedDigestSealCouples, 13);
         input.extend_from_slice(&build_tag7_verser_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
@@ -2133,7 +2386,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_blinded_state_quadruples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BlindedStateQuadruples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BlindedStateQuadruples, 34);
         input.extend_from_slice(&build_blake3_256_qb64()); // diger
         input.extend_from_slice(&build_blake3_256_qb64()); // noncer1
         input.extend_from_slice(&build_blake3_256_qb64()); // noncer2
@@ -2145,7 +2398,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_bound_state_sextuples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BoundStateSextuples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BoundStateSextuples, 46);
         input.extend_from_slice(&build_blake3_256_qb64()); // diger
         input.extend_from_slice(&build_blake3_256_qb64()); // noncer1
         input.extend_from_slice(&build_blake3_256_qb64()); // noncer2
@@ -2159,7 +2412,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_typed_media_quadruples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedMediaQuadruples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedMediaQuadruples, 26);
         input.extend_from_slice(&build_blake3_256_qb64()); // diger
         input.extend_from_slice(&build_blake3_256_qb64()); // noncer
         input.extend_from_slice(&build_tag3_labeler_qb64()); // labeler
@@ -2173,7 +2426,7 @@ mod tests {
 
     #[test]
     fn typed_digest_seal_couples_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedDigestSealCouples, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedDigestSealCouples, 26);
         for _ in 0..2 {
             input.extend_from_slice(&build_tag7_verser_qb64());
             input.extend_from_slice(&build_blake3_256_qb64());
@@ -2201,7 +2454,7 @@ mod tests {
 
     #[test]
     fn blinded_state_quadruples_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BlindedStateQuadruples, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BlindedStateQuadruples, 68);
         for _ in 0..2 {
             input.extend_from_slice(&build_blake3_256_qb64());
             input.extend_from_slice(&build_blake3_256_qb64());
@@ -2233,7 +2486,7 @@ mod tests {
 
     #[test]
     fn bound_state_sextuples_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::BoundStateSextuples, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::BoundStateSextuples, 92);
         for _ in 0..2 {
             input.extend_from_slice(&build_blake3_256_qb64());
             input.extend_from_slice(&build_blake3_256_qb64());
@@ -2269,7 +2522,7 @@ mod tests {
 
     #[test]
     fn typed_media_quadruples_roundtrip_v2() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedMediaQuadruples, 2);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TypedMediaQuadruples, 52);
         for _ in 0..2 {
             input.extend_from_slice(&build_blake3_256_qb64());
             input.extend_from_slice(&build_blake3_256_qb64());
@@ -2315,10 +2568,10 @@ mod tests {
     #[test]
     fn groups_v2_iterator_multiple_groups() {
         let mut input = Vec::new();
-        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 2));
+        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44));
         input.extend_from_slice(&build_siger_qb64(0));
         input.extend_from_slice(&build_siger_qb64(1));
-        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::WitnessIdxSigs, 1));
+        input.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::WitnessIdxSigs, 22));
         input.extend_from_slice(&build_siger_qb64(0));
 
         let results: Vec<_> = Groups::<V2>::over(&input).collect();
@@ -2343,7 +2596,7 @@ mod tests {
 
     #[test]
     fn groups_v2_iterator_stops_on_error() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         input.extend_from_slice(&build_siger_qb64(0));
         input.extend_from_slice(b"INVALID");
 
@@ -2359,9 +2612,9 @@ mod tests {
 
     #[test]
     fn groups_v2_owns_each_framed_group() {
-        let counter0 = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let counter0 = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         let sig0 = build_siger_qb64(0);
-        let counter1 = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let counter1 = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         let sig1 = build_siger_qb64(1);
 
         let mut stream = Vec::new();
@@ -2485,7 +2738,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_non_trans_receipt_couples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::NonTransReceiptCouples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::NonTransReceiptCouples, 22);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
@@ -2495,7 +2748,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_trans_receipt_quadruples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::TransReceiptQuadruples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TransReceiptQuadruples, 55);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
@@ -2507,7 +2760,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_first_seen_replay_couples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::FirstSeenReplayCouples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::FirstSeenReplayCouples, 22);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
@@ -2517,7 +2770,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_seal_source_couples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceCouples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceCouples, 22);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
@@ -2527,7 +2780,7 @@ mod tests {
 
     #[test]
     fn dispatch_v2_seal_source_triples() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceTriples, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::SealSourceTriples, 33);
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_ed25519_qb64());
         input.extend_from_slice(&build_blake3_256_qb64());
@@ -2559,12 +2812,132 @@ mod tests {
 
     #[test]
     fn parse_group_v2_returns_exact_trailing_remainder() {
-        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         input.extend_from_slice(&build_siger_qb64(0));
         input.extend_from_slice(b"TRAILING_V2");
         let (group, rest) = CesrGroup::parse_v2(&input).unwrap();
         assert!(matches!(group, CesrGroup::ControllerIdxSigs(_)));
         assert_eq!(rest, b"TRAILING_V2");
+    }
+
+    // ── CESR 2.00 quadlet payloads: elements must tile the declared size ───
+
+    #[test]
+    fn v2_element_crossing_the_declared_payload_is_truncated() {
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 21);
+        input.extend_from_slice(&build_siger_qb64(0));
+        assert_eq!(
+            CesrGroup::parse_v2(&input).unwrap_err(),
+            ParseError::Truncated { missing: 4 }
+        );
+        assert_eq!(
+            CesrGroup::frame_len_v2(&input).unwrap_err(),
+            ParseError::Truncated { missing: 4 }
+        );
+    }
+
+    #[test]
+    fn v2_payload_shorter_than_declared_needs_the_missing_bytes() {
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44);
+        input.extend_from_slice(&build_siger_qb64(0));
+        assert_eq!(
+            CesrGroup::parse_v2(&input).unwrap_err(),
+            ParseError::NeedBytes(88)
+        );
+    }
+
+    #[test]
+    fn v2_nested_sigs_crossing_the_outer_payload_are_truncated() {
+        let mut element = build_ed25519_qb64();
+        element.extend_from_slice(b"MAAB");
+        element.extend_from_slice(&build_blake3_256_qb64());
+        element.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22));
+        element.extend_from_slice(&build_siger_qb64(0));
+        let quadlets = u32::try_from(element.len() / 4 - 1).unwrap();
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TransIdxSigGroups, quadlets);
+        input.extend_from_slice(&element);
+        assert_eq!(
+            CesrGroup::parse_v2(&input).unwrap_err(),
+            ParseError::Truncated { missing: 4 }
+        );
+    }
+
+    #[test]
+    fn v2_walk_counts_signatures_and_elements_against_the_limits() {
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44);
+        input.extend_from_slice(&build_siger_qb64(0));
+        input.extend_from_slice(&build_siger_qb64(1));
+        let advance = |elements, signatures| {
+            GroupFrameCursor::new_v2(&input).unwrap().advance_limited(
+                &input,
+                input.len(),
+                elements,
+                signatures,
+            )
+        };
+        assert_eq!(advance(2, 2), Ok(input.len()));
+        assert_eq!(
+            advance(2, 1),
+            Err(ParseError::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: 1,
+                actual: 2,
+            })
+        );
+        assert_eq!(
+            advance(1, 2),
+            Err(ParseError::LimitExceeded {
+                kind: LimitKind::GroupElements,
+                limit: 1,
+                actual: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn v2_nested_signatures_count_against_the_signature_limit() {
+        let mut element = build_ed25519_qb64();
+        element.extend_from_slice(b"MAAB");
+        element.extend_from_slice(&build_blake3_256_qb64());
+        element.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44));
+        element.extend_from_slice(&build_siger_qb64(0));
+        element.extend_from_slice(&build_siger_qb64(1));
+        let quadlets = u32::try_from(element.len() / 4).unwrap();
+        let mut input = build_counter_v2_qb64(CounterCodeV2::TransIdxSigGroups, quadlets);
+        input.extend_from_slice(&element);
+        let advance = |signatures| {
+            GroupFrameCursor::new_v2(&input).unwrap().advance_limited(
+                &input,
+                input.len(),
+                8,
+                signatures,
+            )
+        };
+        assert_eq!(advance(2), Ok(input.len()));
+        assert_eq!(
+            advance(1),
+            Err(ParseError::LimitExceeded {
+                kind: LimitKind::Signatures,
+                limit: 1,
+                actual: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn v2_group_reencodes_its_quadlet_count() {
+        let mut input = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 44);
+        input.extend_from_slice(&build_siger_qb64(0));
+        input.extend_from_slice(&build_siger_qb64(1));
+        let (CesrGroup::ControllerIdxSigs(group), rest) = CesrGroup::parse_v2(&input).unwrap()
+        else {
+            panic!("expected ControllerIdxSigs");
+        };
+        assert!(rest.is_empty());
+        assert_eq!(group.count(), 2);
+        let mut encoded = BytesMut::new();
+        CesrEncode::<V2>::encode_cesr(&group, &mut encoded).unwrap();
+        assert_eq!(&encoded[..], &input[..]);
     }
 
     // ── Elements iterator (carrier behavior) ────────────────────────────────

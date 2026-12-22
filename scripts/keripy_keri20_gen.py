@@ -13,6 +13,11 @@ between ``ba`` and ``a``.
 
   * ``keripy_keri20_kel.json`` — each body, each messagized frame, and
     keripy's folded key state, read by ``crates/keri-codec/tests/keri20_kel.rs``.
+    ``nested`` carries the ixn messagized in genus 2.00 with every nested
+    attachment shape ``messagize`` emits: a transferable indexed-sig group
+    (``-X`` enclosing the endorser seal and a nested ``-K``), witness
+    indexed sigs (``-L``) and non-transferable receipt couples (``-M``).
+    Every V2 group counter there counts quadlets (``Counter.enclose``).
 
 Deterministic: fixed salt, no wall-clock, no OS randomness.
 
@@ -43,6 +48,7 @@ def main():
     from keri.core.counting import Vrsn_2_0
     from keri.core.eventing import Kever, incept, interact, messagize, rotate
     from keri.core.signing import Salter
+    from keri.core.structing import SealEvent
     from keri.db.basing import openDB
 
     salt = b"keri20-fixture01"
@@ -70,6 +76,21 @@ def main():
         kever.update(serder=ixn, sigers=ixn_sigs)
         ixn_msg = bytes(messagize(ixn, sigers=ixn_sigs, gvrsn=Vrsn_2_0))
 
+        witnesses = Salter(raw=b"keri20-witness01").signers(
+            count=2, transferable=False, temp=True)
+        wigers = [w.sign(ixn.raw, index=i) for i, w in enumerate(witnesses)]
+        cigars = [w.sign(ixn.raw) for w in witnesses]
+        endorser = SealEvent(i=pre, s=f"{rot.sn:x}", d=rot.said)
+        nested_msg = bytes(messagize(ixn, sigers=ixn_sigs, source=endorser,
+                                     wigers=wigers, cigars=cigars,
+                                     gvrsn=Vrsn_2_0))
+        nested = {
+            "message": nested_msg.decode(),
+            "endorser": {"prefix_qb64": pre, "said_qb64": rot.said},
+            "witness_signatures": [w.qb64 for w in wigers],
+            "receipt_couples": [[c.verfer.qb64, c.qb64] for c in cigars],
+        }
+
         final_state = {
             "prefix_qb64": kever.prefixer.qb64,
             "sn": kever.sner.num,
@@ -88,6 +109,7 @@ def main():
         "signatures": [sigs[0].qb64 for sigs in (icp_sigs, rot_sigs, ixn_sigs)],
         "messages": [msg.decode() for msg in (icp_msg, rot_msg, ixn_msg)],
         "final_state": final_state,
+        "nested": nested,
     }
     with (args.out_dir / "keripy_keri20_kel.json").open("w") as out:
         json.dump(summary, out, indent=2)

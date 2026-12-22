@@ -920,7 +920,7 @@ mod tests {
     fn generic_pipeline_with_genus_switch_cannot_hide_signatures() {
         let signature = signatures();
         let mut inner = b"-_AAACAA".to_vec();
-        inner.extend_from_slice(&counter_v2(CounterCodeV2::ControllerIdxSigs, 2));
+        inner.extend_from_slice(&counter_v2(CounterCodeV2::ControllerIdxSigs, 44));
         inner.extend_from_slice(&signature[4..]);
         inner.extend_from_slice(&signature[4..]);
         let mut pipeline = counter(

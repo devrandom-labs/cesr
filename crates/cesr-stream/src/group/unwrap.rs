@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn unwrap_v2_mode() {
-        let mut inner = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut inner = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         inner.extend_from_slice(&build_siger_qb64(0));
         let group_bytes = Bytes::copy_from_slice(&inner);
         let group = QuadletGroup::new(group_bytes, CesrGroup::parse_bytes_v2);
@@ -375,7 +375,7 @@ mod tests {
         // Build inner content that starts with a KERIACDCGenusVersion counter
         // indicating V2, followed by a V2-encoded ControllerIdxSigs group.
         let genus_counter = build_genus_version_counter(2, 0);
-        let mut v2_group = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1);
+        let mut v2_group = build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22);
         v2_group.extend_from_slice(&build_siger_qb64(0));
 
         // Wrap genus counter + V2 group inside a GenericGroup counter (V1)

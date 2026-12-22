@@ -134,7 +134,7 @@ fn build_controller_idx_sigs_stream(k: u32) -> Vec<u8> {
 fn build_controller_idx_sigs_stream_v2(k: u32) -> Vec<u8> {
     let mut stream = Vec::new();
     for i in 0..k {
-        stream.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 1));
+        stream.extend_from_slice(&build_counter_v2_qb64(CounterCodeV2::ControllerIdxSigs, 22));
         stream.extend_from_slice(&build_siger_qb64(i % 2));
     }
     stream

@@ -1174,8 +1174,10 @@ fn signatures_in(genus: CesrVersion, count: usize) -> Vec<u8> {
     let group = signatures(count);
     match genus {
         CesrVersion::V1 => group,
+        // A genus 2.00 counter declares the payload's quadlets, not its
+        // signature count (keripy `Parser._ControllerIdxSigs2`).
         CesrVersion::V2 => concat(&[
-            &counter_v2(CounterCodeV2::ControllerIdxSigs, count),
+            &counter_v2(CounterCodeV2::ControllerIdxSigs, group[4..].len() / 4),
             &group[4..],
         ]),
     }
