@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.8.0...cesr-stream-v0.9.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add Pather, V1/V2 Seqner wire projection, write-spine attachment groups, external ECDSA/JWK codecs, and Said URNs ([#317](https://github.com/devrandom-labs/cesr/pull/317))
+
 ### Changed (breaking)
 
 - `Group` and `Frame` know the CESR version their payload is written in
