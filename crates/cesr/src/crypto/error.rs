@@ -29,8 +29,9 @@ pub enum SignatureError {
     /// mistake a forgery for a valid signature.
     #[error("signature is invalid: does not match key and data")]
     Invalid,
-    /// Verification could not be attempted because the verifying key material
-    /// is malformed (e.g. wrong length or not a valid curve point).
+    /// Verification could not be attempted because the verifying key or
+    /// signature material is malformed (e.g. not a valid curve point, or an
+    /// ECDSA scalar out of range).
     #[error("verification failed: {0}")]
     VerificationFailed(String),
     /// The signature's CESR code does not belong to the verifying key pair's

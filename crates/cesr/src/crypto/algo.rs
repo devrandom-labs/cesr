@@ -6,10 +6,9 @@
 use alloc::{format, string::ToString};
 
 use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey as Ed25519VerifyingKey};
-use k256::ecdsa::{Signature as K256Signature, VerifyingKey as K256VerifyingKey};
-use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256VerifyingKey};
 use signature::Verifier as _;
 
+use crate::core::indexer::IndexerBuilder;
 use crate::core::indexer::code::{IndexMode, IndexedSigCode};
 use crate::core::layout::{
     Ed25519KeySpec, Ed25519SigSpec, MlDsa65KeySpec, MlDsa65SigSpec, MlDsa87KeySpec, MlDsa87SigSpec,
@@ -18,8 +17,10 @@ use crate::core::layout::{
     SlhDsaShake192sKeySpec, SlhDsaShake192sSeedSpec, SlhDsaShake192sSigSpec,
     SlhDsaShake256sKeySpec, SlhDsaShake256sSeedSpec, SlhDsaShake256sSigSpec,
 };
+use crate::core::matter::builder::MatterBuilder;
 use crate::core::matter::code::{SeedCode, SignatureCode, VerKeyCode};
-use crate::crypto::error::SignatureError;
+use crate::core::primitives::{Cigar, Siger, Verfer};
+use crate::crypto::error::{KeyError, MaterialLengthError, SignatureError};
 
 mod private {
     pub trait Sealed {}
@@ -119,17 +120,8 @@ impl Algorithm for Secp256k1 {
     const SIGNATURE_SIZE: usize = Secp256k1SigSpec::RAW_BYTES;
 
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-        let key = K256VerifyingKey::from_sec1_bytes(
-            pubkey.public_key_array::<{ Secp256k1KeySpec::RAW_BYTES }>()?,
-        )
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-        let signature =
-            K256Signature::from_slice(sig.signature_array::<{ Secp256k1SigSpec::RAW_BYTES }>()?)
-                .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-        if signature.normalize_s().is_some() {
-            return Err(SignatureError::HighS);
-        }
-        key.verify(data, &signature)
+        Self::parse_compressed_key(pubkey)?
+            .verify(data, &Self::parse_low_s(sig)?)
             .map_err(|_| SignatureError::Invalid)
     }
 }
@@ -152,17 +144,8 @@ impl Algorithm for Secp256r1 {
     const SIGNATURE_SIZE: usize = Secp256r1SigSpec::RAW_BYTES;
 
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
-        let key = P256VerifyingKey::from_sec1_bytes(
-            pubkey.public_key_array::<{ Secp256r1KeySpec::RAW_BYTES }>()?,
-        )
-        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-        let signature =
-            P256Signature::from_slice(sig.signature_array::<{ Secp256r1SigSpec::RAW_BYTES }>()?)
-                .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
-        if signature.normalize_s().is_some() {
-            return Err(SignatureError::HighS);
-        }
-        key.verify(data, &signature)
+        Self::parse_compressed_key(pubkey)?
+            .verify(data, &Self::parse_low_s(sig)?)
             .map_err(|_| SignatureError::Invalid)
     }
 }
@@ -271,6 +254,16 @@ impl SlhDsaParameterSet {
             Self::Shake256s => SlhDsaShake256sSigSpec::RAW_BYTES,
         }
     }
+}
+
+/// Whether the identifier a verification key controls can rotate to another
+/// key. CESR spells the choice in the key's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyTransferability {
+    /// The key can be rotated.
+    Transferable,
+    /// The key is fixed for the identifier's lifetime.
+    NonTransferable,
 }
 
 /// Runtime tag naming the signature scheme of a key or signature value.
@@ -524,6 +517,111 @@ impl SignatureAlgorithm {
             Self::SlhDsa(set) => set.verify(key, message, signature),
         }
     }
+
+    /// Wraps raw signature bytes from an external signer as a non-indexed
+    /// signature.
+    ///
+    /// # Errors
+    ///
+    /// [`SignatureError::InvalidSignatureLength`] when `raw_signature` is not
+    /// [`signature_len`](Self::signature_len) bytes. For ECDSA also
+    /// [`SignatureError::HighS`] for a high-S signature, which
+    /// `normalize_signature_low_s` on the curve type corrects, and
+    /// [`SignatureError::VerificationFailed`] for a scalar out of range.
+    pub fn cigar_from_raw(self, raw_signature: &[u8]) -> Result<Cigar<'static>, SignatureError> {
+        self.validate_signature(raw_signature)?;
+        MatterBuilder::new()
+            .with_code(self.signature_code())
+            .with_raw(raw_signature.to_vec())
+            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
+            .build()
+            .map_err(|e| SignatureError::SigningFailed(e.to_string()))
+    }
+
+    /// Wraps raw signature bytes from an external signer as the indexed
+    /// signature of the key at `index`.
+    ///
+    /// # Errors
+    ///
+    /// See [`cigar_from_raw`](Self::cigar_from_raw); also
+    /// [`SignatureError::SigningFailed`] when no indexed code holds `index`.
+    pub fn siger_from_raw(
+        self,
+        raw_signature: &[u8],
+        index: u32,
+        mode: IndexMode,
+    ) -> Result<Siger<'static>, SignatureError> {
+        self.validate_signature(raw_signature)?;
+        IndexerBuilder::new()
+            .with_code(self.indexed_code(mode).for_index(index))
+            .with_index(index)
+            .map_err(|e| SignatureError::SigningFailed(e.to_string()))?
+            .with_raw(raw_signature.to_vec())
+            .map(Siger::new)
+            .map_err(|e| SignatureError::SigningFailed(e.to_string()))
+    }
+
+    /// Wraps raw public key bytes (compressed SEC 1 points for ECDSA) as a
+    /// verification key.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::InvalidPublicKey`] when `raw_public_key` is not
+    /// [`public_key_len`](Self::public_key_len) bytes, or is not a point on
+    /// the algorithm's curve.
+    pub fn verfer_from_raw(
+        self,
+        raw_public_key: &[u8],
+        transferability: KeyTransferability,
+    ) -> Result<Verfer<'static>, KeyError> {
+        self.validate_public_key(raw_public_key)?;
+        let code = match transferability {
+            KeyTransferability::Transferable => self.verkey_code(),
+            KeyTransferability::NonTransferable => self.nontransferable_verkey_code(),
+        };
+        MatterBuilder::new()
+            .with_code(code)
+            .with_raw(raw_public_key.to_vec())
+            .map_err(|e| KeyError::BuildFailed(e.to_string()))?
+            .build()
+            .map_err(|e| KeyError::BuildFailed(e.to_string()))
+    }
+
+    /// Checks the length of `raw` and, for the curve algorithms, that it is
+    /// a point on the curve. Every ML-DSA and SLH-DSA key of the right
+    /// length decodes.
+    pub(crate) fn validate_public_key(self, raw: &[u8]) -> Result<(), KeyError> {
+        if raw.len() != self.public_key_len() {
+            let error = MaterialLengthError {
+                algorithm: self,
+                expected: self.public_key_len(),
+                actual: raw.len(),
+            };
+            return Err(KeyError::InvalidPublicKey(error.to_string()));
+        }
+        match self {
+            Self::Ed25519 => Ed25519VerifyingKey::try_from(raw)
+                .map(drop)
+                .map_err(|e| KeyError::InvalidPublicKey(e.to_string())),
+            Self::Secp256k1 => Secp256k1::compress_sec1_public_key(raw).map(drop),
+            Self::Secp256r1 => Secp256r1::compress_sec1_public_key(raw).map(drop),
+            Self::MlDsa(_) | Self::SlhDsa(_) => Ok(()),
+        }
+    }
+
+    fn validate_signature(self, raw: &[u8]) -> Result<(), SignatureError> {
+        if raw.len() != self.signature_len() {
+            return Err(SignatureError::InvalidSignatureLength {
+                expected: self.signature_len(),
+                actual: raw.len(),
+            });
+        }
+        match self {
+            Self::Secp256k1 => Secp256k1::parse_low_s(raw).map(drop),
+            Self::Secp256r1 => Secp256r1::parse_low_s(raw).map(drop),
+            Self::Ed25519 | Self::MlDsa(_) | Self::SlhDsa(_) => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -531,6 +629,7 @@ mod tests {
     use super::*;
     use crate::core::indexer::code::IndexedSigCode;
     use crate::core::matter::code::{SeedCode, SignatureCode, VerKeyCode};
+    use crate::crypto::keypair::KeyPair;
 
     #[test]
     fn ed25519_constants() {
@@ -631,5 +730,72 @@ mod tests {
         assert!(!Secp256k1::owns_indexed(IndexedSigCode::ECDSA256r1));
         assert!(!Secp256r1::owns_indexed(IndexedSigCode::Ed25519Crt));
         assert!(!Secp256r1::owns_indexed(IndexedSigCode::ECDSA256k1Big));
+    }
+
+    #[test]
+    fn external_material_must_have_the_exact_algorithm_length() {
+        for algorithm in [
+            SignatureAlgorithm::Ed25519,
+            SignatureAlgorithm::Secp256k1,
+            SignatureAlgorithm::Secp256r1,
+            SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa65),
+            SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa87),
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake128s),
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake192s),
+            SignatureAlgorithm::SlhDsa(SlhDsaParameterSet::Shake256s),
+        ] {
+            let expected = algorithm.signature_len();
+            for actual in [0, expected - 1, expected + 1] {
+                let raw = alloc::vec![1; actual];
+                assert!(matches!(
+                    algorithm.cigar_from_raw(&raw),
+                    Err(SignatureError::InvalidSignatureLength { expected: e, actual: a })
+                        if (e, a) == (expected, actual)
+                ));
+                assert!(matches!(
+                    algorithm.siger_from_raw(&raw, 0, IndexMode::Both),
+                    Err(SignatureError::InvalidSignatureLength { expected: e, actual: a })
+                        if (e, a) == (expected, actual)
+                ));
+            }
+            let exact = alloc::vec![1; expected];
+            let cigar = algorithm.cigar_from_raw(&exact).unwrap();
+            assert_eq!(*cigar.code(), algorithm.signature_code());
+            assert_eq!(cigar.raw(), exact);
+            let siger = algorithm
+                .siger_from_raw(&exact, 64, IndexMode::Both)
+                .unwrap();
+            assert_eq!(siger.index(), 64);
+            assert_eq!(
+                siger.code(),
+                algorithm.indexed_code(IndexMode::Both).for_index(64)
+            );
+            for len in [
+                0,
+                algorithm.public_key_len() - 1,
+                algorithm.public_key_len() + 1,
+            ] {
+                assert!(matches!(
+                    algorithm
+                        .verfer_from_raw(&alloc::vec![1; len], KeyTransferability::Transferable),
+                    Err(KeyError::InvalidPublicKey(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn transferability_selects_the_verkey_code() {
+        let key = KeyPair::<Ed25519>::from_seed_bytes(&[7; 32]);
+        let raw = key.verfer(VerKeyCode::Ed25519).unwrap().raw().to_vec();
+        for (transferability, code) in [
+            (KeyTransferability::Transferable, VerKeyCode::Ed25519),
+            (KeyTransferability::NonTransferable, VerKeyCode::Ed25519N),
+        ] {
+            let verfer = SignatureAlgorithm::Ed25519
+                .verfer_from_raw(&raw, transferability)
+                .unwrap();
+            assert_eq!((*verfer.code(), verfer.raw()), (code, raw.as_slice()));
+        }
     }
 }

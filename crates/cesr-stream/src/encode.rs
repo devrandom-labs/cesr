@@ -8,6 +8,9 @@
 //! (V2 version strings render via
 //! [`VersionStringV2::to_str`](cesr::core::version::VersionStringV2::to_str),
 //! the single owner of the V2 frame layout.)
+//!
+//! [`CounterCodeV1::encode_count`]: crate::encode::EncodeCount::encode_count
+//! [`CounterCodeV2::encode_count`]: crate::encode::EncodeCount::encode_count
 
 #[cfg(feature = "alloc")]
 #[allow(

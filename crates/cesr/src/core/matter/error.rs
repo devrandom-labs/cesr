@@ -1,4 +1,5 @@
 use super::MatterPart;
+use super::code::MatterCode;
 use crate::b64::error::Error as CesrUtilError;
 use crate::core::layout::LayoutError;
 #[cfg(feature = "alloc")]
@@ -154,6 +155,15 @@ pub enum ValidationError {
         from: String,
         /// The target code.
         to: String,
+    },
+
+    /// The raw data calls for another code of the variable-size family.
+    #[error("The raw data size needs the variable-size code '{required}', not '{code}'.")]
+    VariableCodeMismatch {
+        /// The CESR code provided.
+        code: MatterCode,
+        /// The code whose lead and size fields fit the raw data.
+        required: MatterCode,
     },
 
     /// Cannot determine a fixed raw size for a variable-size code.

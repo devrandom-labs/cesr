@@ -1,6 +1,7 @@
 //! The group families: one sealed kind per counter-code family.
 //!
-//! Each kind is an uninhabited marker enum that declares a family's wire
+//! Each kind is an uninhabited marker enum — or, where the element has named
+//! fields, the element struct itself — that declares a family's wire
 //! knowledge in one place — its counter code(s) and its element grammar
 //! ([`GroupKind::element`] / [`GroupKind::skip`]) for element-counted
 //! groups, or its counter code(s) alone ([`FrameKind`]) for quadlet-counted
@@ -9,7 +10,7 @@
 //! `AttachmentGroup` is [`Frame`]`<`[`Attachment`]`>`, and so on.
 //!
 //! Group framing is deliberately more lenient than element typing: [`skip`]
-//! sizes elements with the [`TextStream`] cursor's lenient `skip_matter`/
+//! sizes elements with the `TextStream` cursor's lenient `skip_matter`/
 //! `skip_indexer` methods (any code of the right class), while [`element`]
 //! narrows to the family's typed primitives.
 //! A group whose payload holds well-formed primitives of an unexpected code
@@ -18,6 +19,8 @@
 //!
 //! [`skip`]: GroupKind::skip
 //! [`element`]: GroupKind::element
+//! [`ControllerIdxSig`]: crate::group::kinds::ControllerIdxSig
+//! [`Attachment`]: crate::group::kinds::Attachment
 
 #[cfg(feature = "alloc")]
 #[allow(
@@ -34,14 +37,17 @@ use crate::version::{CesrEncode, V1};
 use cesr::core::counter::CounterCodeV1;
 use cesr::core::counter::CounterCodeV2;
 use cesr::core::matter::Matter;
+use cesr::core::matter::code::CesrCode;
 use cesr::core::matter::code::MatterCode;
 use cesr::core::primitives::Cigar;
 use cesr::core::primitives::Diger;
 use cesr::core::primitives::Labeler;
 use cesr::core::primitives::Noncer;
 use cesr::core::primitives::Number;
+use cesr::core::primitives::Pather;
 use cesr::core::primitives::Prefixer;
 use cesr::core::primitives::Saider;
+use cesr::core::primitives::Seqner;
 use cesr::core::primitives::Siger;
 use cesr::core::primitives::Texter;
 use cesr::core::primitives::Verser;
@@ -52,9 +58,11 @@ use super::FrameKind;
 use super::Group;
 use super::GroupKind;
 use super::NestedSigCursor;
+use super::QuadletGroup;
 use super::QuadletPayload;
 use super::V1FrameKind;
 use super::V1GroupKind;
+use super::frame_quadlet_count;
 use super::private;
 
 // ── Shared grammar helpers ───────────────────────────────────────────────
@@ -110,6 +118,68 @@ fn encode_sigers(sigers: &[Siger<'_>]) -> Result<(Bytes, u32), ParseError> {
     Ok((Bytes::from(raw), count))
 }
 
+/// Encode a group's elements into its backing bytes, deriving the element
+/// count from the input as [`encode_sigers`] does.
+fn encode_elements<T>(
+    elements: &[T],
+    mut append: impl FnMut(&T, &mut Vec<u8>) -> Result<(), ParseError>,
+) -> Result<(Bytes, u32), ParseError> {
+    let count =
+        u32::try_from(elements.len()).map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+    let mut raw = Vec::new();
+    for element in elements {
+        append(element, &mut raw)?;
+    }
+    Ok((Bytes::from(raw), count))
+}
+
+/// Appends an AID, checking as the reader does that its code is a basic or
+/// self-addressing derivation.
+fn append_identifier_prefix<C: CesrCode>(
+    prefixer: &Matter<'_, C>,
+    out: &mut Vec<u8>,
+) -> Result<(), ParseError> {
+    TextStream::check_identifier_prefix(prefixer.code().to_matter_code())?;
+    prefixer.append_qb64(out);
+    Ok(())
+}
+
+/// The CESR version that the sequence number codes of one group agree on.
+struct SequenceVersion {
+    group: &'static str,
+    agreed: Option<CesrVersion>,
+}
+
+impl SequenceVersion {
+    const fn undecided(group: &'static str) -> Self {
+        Self {
+            group,
+            agreed: None,
+        }
+    }
+
+    fn admit(&mut self, seqner: &Matter<'_, MatterCode>) -> Result<(), ParseError> {
+        Seqner::from_matter(seqner)?;
+        let version = if *seqner.code() == MatterCode::Salt128 {
+            CesrVersion::V1
+        } else {
+            CesrVersion::V2
+        };
+        match self.agreed.replace(version) {
+            Some(group_version) if group_version != version => Err(ParseError::VersionMismatch {
+                group: self.group,
+                group_version,
+                target_version: version,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn or_v1(self) -> CesrVersion {
+        self.agreed.unwrap_or(CesrVersion::V1)
+    }
+}
+
 // ── Element-counted kinds, shared V1 + V2 ────────────────────────────────
 
 /// One controller indexed signature (`-A`/`-K` element grammar).
@@ -118,6 +188,7 @@ impl private::Sealed for ControllerIdxSig {}
 impl GroupKind for ControllerIdxSig {
     type Element = Siger<'static>;
     const SIGNATURES_PER_ELEMENT: usize = 1;
+    const VERSION_NEUTRAL: bool = true;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::ControllerIdxSigs;
     const NAME: &'static str = "ControllerIdxSigs";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
@@ -144,6 +215,7 @@ impl private::Sealed for WitnessIdxSig {}
 impl GroupKind for WitnessIdxSig {
     type Element = Siger<'static>;
     const SIGNATURES_PER_ELEMENT: usize = 1;
+    const VERSION_NEUTRAL: bool = true;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::WitnessIdxSigs;
     const NAME: &'static str = "WitnessIdxSigs";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
@@ -170,6 +242,7 @@ impl private::Sealed for NonTransReceiptCouple {}
 impl GroupKind for NonTransReceiptCouple {
     type Element = (Prefixer<'static>, Cigar<'static>);
     const SIGNATURES_PER_ELEMENT: usize = 1;
+    const VERSION_NEUTRAL: bool = true;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::NonTransReceiptCouples;
     const NAME: &'static str = "NonTransReceiptCouples";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
@@ -360,11 +433,14 @@ impl V1GroupKind for TransLastIdxSigGroup {
 pub type TransLastIdxSigGroups = Group<TransLastIdxSigGroup>;
 
 /// One seal source triple: (prefix, sequence number, SAID).
+///
+/// The prefix is the sealed event's AID — basic or self-addressing
+/// derivation (keripy `PreDex`) — so it stays wide `Matter`.
 pub enum SealSourceTriple {}
 impl private::Sealed for SealSourceTriple {}
 impl GroupKind for SealSourceTriple {
     type Element = (
-        Prefixer<'static>,
+        Matter<'static, MatterCode>,
         Matter<'static, MatterCode>,
         Saider<'static>,
     );
@@ -372,7 +448,7 @@ impl GroupKind for SealSourceTriple {
     const NAME: &'static str = "SealSourceTriples";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
         let mut ts = TextStream::new(input);
-        let prefixer = ts.read_prefixer()?;
+        let prefixer = ts.read_identifier_prefix()?;
         let seqner = ts.read_matter()?;
         let saider = ts.read_saider()?;
         Ok(((prefixer, seqner, saider), ts.offset()))
@@ -504,25 +580,33 @@ impl GroupKind for TypedDigestSealCouple {
 /// `-W` (V2 only) — Typed digest seal couples: (version, digest)
 pub type TypedDigestSealCouples = Group<TypedDigestSealCouple>;
 
-/// One blinded state quadruple: (digest, nonce, nonce, label).
-pub enum BlindedStateQuadruple {}
-impl private::Sealed for BlindedStateQuadruple {}
-impl GroupKind for BlindedStateQuadruple {
-    type Element = (
-        Diger<'static>,
-        Noncer<'static>,
-        Noncer<'static>,
-        Labeler<'static>,
-    );
+/// One blinded state quadruple (keripy `BlindState`), the element and kind
+/// of [`BlindedStateQuadruples`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlindedStateQuadruple<'a> {
+    /// The SAID of the blinded state block (BLID).
+    pub blid: Diger<'a>,
+    /// The blinding nonce.
+    pub uuid: Noncer<'a>,
+    /// The SAID of the credential, a digest or the empty nonce.
+    pub acdc: Noncer<'a>,
+    /// The transaction state label.
+    pub state: Labeler<'a>,
+}
+impl private::Sealed for BlindedStateQuadruple<'static> {}
+impl GroupKind for BlindedStateQuadruple<'static> {
+    type Element = Self;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::BlindedStateQuadruples;
     const NAME: &'static str = "BlindedStateQuadruples";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
         let mut ts = TextStream::new(input);
-        let diger = ts.read_diger()?;
-        let noncer1 = ts.read_noncer()?;
-        let noncer2 = ts.read_noncer()?;
-        let labeler = ts.read_labeler()?;
-        Ok(((diger, noncer1, noncer2, labeler), ts.offset()))
+        let element = Self {
+            blid: ts.read_diger()?,
+            uuid: ts.read_noncer()?,
+            acdc: ts.read_noncer()?,
+            state: ts.read_labeler()?,
+        };
+        Ok((element, ts.offset()))
     }
     fn skip(input: &[u8], _: CesrVersion) -> Result<usize, ParseError> {
         let mut ts = TextStream::new(input);
@@ -532,34 +616,41 @@ impl GroupKind for BlindedStateQuadruple {
 }
 
 /// `-a` (V2 only) — Blinded state quadruples: (digest, nonce, nonce, label)
-pub type BlindedStateQuadruples = Group<BlindedStateQuadruple>;
+pub type BlindedStateQuadruples = Group<BlindedStateQuadruple<'static>>;
 
-/// One bound state sextuple: (digest, nonce, nonce, label, number, nonce).
-pub enum BoundStateSextuple {}
-impl private::Sealed for BoundStateSextuple {}
-impl GroupKind for BoundStateSextuple {
-    type Element = (
-        Diger<'static>,
-        Noncer<'static>,
-        Noncer<'static>,
-        Labeler<'static>,
-        Number,
-        Noncer<'static>,
-    );
+/// One bound state sextuple (keripy `BoundState`), the element and kind of
+/// [`BoundStateSextuples`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundStateSextuple<'a> {
+    /// The SAID of the blinded state block (BLID).
+    pub blid: Diger<'a>,
+    /// The blinding nonce.
+    pub uuid: Noncer<'a>,
+    /// The SAID of the credential, a digest or the empty nonce.
+    pub acdc: Noncer<'a>,
+    /// The transaction state label.
+    pub state: Labeler<'a>,
+    /// The sequence number of the issuee key event the state is bound to.
+    pub bound_sn: Number,
+    /// The SAID of that issuee key event, a digest or the empty nonce.
+    pub bound_said: Noncer<'a>,
+}
+impl private::Sealed for BoundStateSextuple<'static> {}
+impl GroupKind for BoundStateSextuple<'static> {
+    type Element = Self;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::BoundStateSextuples;
     const NAME: &'static str = "BoundStateSextuples";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
         let mut ts = TextStream::new(input);
-        let diger = ts.read_diger()?;
-        let noncer1 = ts.read_noncer()?;
-        let noncer2 = ts.read_noncer()?;
-        let labeler = ts.read_labeler()?;
-        let number = ts.read_number()?;
-        let noncer3 = ts.read_noncer()?;
-        Ok((
-            (diger, noncer1, noncer2, labeler, number, noncer3),
-            ts.offset(),
-        ))
+        let element = Self {
+            blid: ts.read_diger()?,
+            uuid: ts.read_noncer()?,
+            acdc: ts.read_noncer()?,
+            state: ts.read_labeler()?,
+            bound_sn: ts.read_number()?,
+            bound_said: ts.read_noncer()?,
+        };
+        Ok((element, ts.offset()))
     }
     fn skip(input: &[u8], _: CesrVersion) -> Result<usize, ParseError> {
         let mut ts = TextStream::new(input);
@@ -569,27 +660,35 @@ impl GroupKind for BoundStateSextuple {
 }
 
 /// `-b` (V2 only) — Bound state sextuples: (digest, nonce, nonce, label, number, nonce)
-pub type BoundStateSextuples = Group<BoundStateSextuple>;
+pub type BoundStateSextuples = Group<BoundStateSextuple<'static>>;
 
-/// One typed media quadruple: (digest, nonce, label, text).
-pub enum TypedMediaQuadruple {}
-impl private::Sealed for TypedMediaQuadruple {}
-impl GroupKind for TypedMediaQuadruple {
-    type Element = (
-        Diger<'static>,
-        Noncer<'static>,
-        Labeler<'static>,
-        Texter<'static>,
-    );
+/// One typed media quadruple (keripy `TypeMedia`), the element and kind of
+/// [`TypedMediaQuadruples`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedMediaQuadruple<'a> {
+    /// The SAID of the blinded media block.
+    pub blid: Diger<'a>,
+    /// The blinding nonce.
+    pub uuid: Noncer<'a>,
+    /// The IANA media type.
+    pub mt: Labeler<'a>,
+    /// The media value.
+    pub mv: Texter<'a>,
+}
+impl private::Sealed for TypedMediaQuadruple<'static> {}
+impl GroupKind for TypedMediaQuadruple<'static> {
+    type Element = Self;
     const CODE_V2: CounterCodeV2 = CounterCodeV2::TypedMediaQuadruples;
     const NAME: &'static str = "TypedMediaQuadruples";
     fn element(input: &[u8], _: CesrVersion) -> Result<(Self::Element, usize), ParseError> {
         let mut ts = TextStream::new(input);
-        let diger = ts.read_diger()?;
-        let noncer = ts.read_noncer()?;
-        let labeler = ts.read_labeler()?;
-        let texter = ts.read_texter()?;
-        Ok(((diger, noncer, labeler, texter), ts.offset()))
+        let element = Self {
+            blid: ts.read_diger()?,
+            uuid: ts.read_noncer()?,
+            mt: ts.read_labeler()?,
+            mv: ts.read_texter()?,
+        };
+        Ok((element, ts.offset()))
     }
     fn skip(input: &[u8], _: CesrVersion) -> Result<usize, ParseError> {
         let mut ts = TextStream::new(input);
@@ -599,7 +698,7 @@ impl GroupKind for TypedMediaQuadruple {
 }
 
 /// `-c` (V2 only) — Typed media quadruples: (digest, nonce, label, text)
-pub type TypedMediaQuadruples = Group<TypedMediaQuadruple>;
+pub type TypedMediaQuadruples = Group<TypedMediaQuadruple<'static>>;
 
 // ── Public construction (the write spine) ────────────────────────────────
 
@@ -698,14 +797,265 @@ impl TransIdxSigGroups {
     ) -> Result<Self, ParseError> {
         let count = u32::try_from(groups.len())
             .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+        let mut version = SequenceVersion {
+            group: TransIdxSigGroup::NAME,
+            agreed: Some(CesrVersion::V1),
+        };
         let mut raw = BytesMut::new();
         for (prefixer, seqner, saider, sigs) in groups {
+            version.admit(seqner)?;
             raw.extend_from_slice(prefixer.to_qb64().as_bytes());
             raw.extend_from_slice(seqner.to_qb64().as_bytes());
             raw.extend_from_slice(saider.to_qb64().as_bytes());
             CesrEncode::<V1>::encode_cesr(sigs, &mut raw)?;
         }
         Ok(Self::new(raw.freeze(), count, CesrVersion::V1))
+    }
+}
+
+impl SealSourceCouples {
+    /// Builds a seal source couple group from (sequence number, SAID)
+    /// couples whose sequence numbers are already in wire form.
+    ///
+    /// The two CESR versions write a sequence number with different codes —
+    /// the `0A` salt in 1.00, a number code in 2.00 — so the codes given
+    /// decide the group's version; without couples it is 1.00.
+    /// [`from_v1_couples`](Self::from_v1_couples) and
+    /// [`from_v2_couples`](Self::from_v2_couples) choose the code for a
+    /// version. The count is derived from the input — see
+    /// [`ControllerIdxSigs::from_indexed_signatures`] for the count-0
+    /// semantics, which are identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Number`] for a primitive that is no sequence
+    /// number, [`ParseError::VersionMismatch`] when the couples mix both
+    /// versions' codes, or [`ParseError::Overflow`] if the couple count
+    /// exceeds `u32`.
+    pub fn from_couples(
+        couples: &[(Matter<'_, MatterCode>, Saider<'_>)],
+    ) -> Result<Self, ParseError> {
+        let mut version = SequenceVersion::undecided(SealSourceCouple::NAME);
+        let (raw, count) = encode_elements(couples, |(seqner, saider), out| {
+            version.admit(seqner)?;
+            seqner.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, version.or_v1()))
+    }
+
+    /// Builds the group a CESR 1.00 stream carries (`-G`), each sequence
+    /// number a 24-character `0A` salt primitive (keripy `messagize`,
+    /// `eventing.py:1530-1540` at the pin).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Overflow`] if the couple count exceeds `u32`.
+    pub fn from_v1_couples(couples: &[(Seqner, Saider<'_>)]) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(couples, |(seqner, saider), out| {
+            seqner.to_v1_matter()?.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V1))
+    }
+
+    /// Builds the group a CESR 2.00 stream carries (`-S`), each sequence
+    /// number a number primitive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Number`] for a number that does not fit its own
+    /// code, or [`ParseError::Overflow`] if the couple count exceeds `u32`.
+    pub fn from_v2_couples(couples: &[(Number, Saider<'_>)]) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(couples, |(number, saider), out| {
+            number.to_matter()?.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V2))
+    }
+}
+
+impl SealSourceTriples {
+    /// Builds a seal source triple group from (prefix, sequence number,
+    /// SAID) triples whose sequence numbers are already in wire form.
+    ///
+    /// The prefix is a basic or self-addressing AID: a verification key, a
+    /// digest, or a wide `Matter` holding either. See
+    /// [`SealSourceCouples::from_couples`] for how the sequence number codes
+    /// decide the group's version and the count semantics, which are
+    /// identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::UnexpectedCodeType`] for a prefix that is
+    /// neither a verification key nor a digest, and otherwise as
+    /// [`SealSourceCouples::from_couples`].
+    pub fn from_triples<C: CesrCode>(
+        triples: &[(Matter<'_, C>, Matter<'_, MatterCode>, Saider<'_>)],
+    ) -> Result<Self, ParseError> {
+        let mut version = SequenceVersion::undecided(SealSourceTriple::NAME);
+        let (raw, count) = encode_elements(triples, |(prefixer, seqner, saider), out| {
+            append_identifier_prefix(prefixer, out)?;
+            version.admit(seqner)?;
+            seqner.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, version.or_v1()))
+    }
+
+    /// Builds the group a CESR 1.00 stream carries (`-I`), each sequence
+    /// number a 24-character `0A` salt primitive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::UnexpectedCodeType`] for a prefix that is
+    /// neither a verification key nor a digest, or [`ParseError::Overflow`]
+    /// if the triple count exceeds `u32`.
+    pub fn from_v1_triples<C: CesrCode>(
+        triples: &[(Matter<'_, C>, Seqner, Saider<'_>)],
+    ) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(triples, |(prefixer, seqner, saider), out| {
+            append_identifier_prefix(prefixer, out)?;
+            seqner.to_v1_matter()?.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V1))
+    }
+
+    /// Builds the group a CESR 2.00 stream carries (`-T`), each sequence
+    /// number a number primitive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::UnexpectedCodeType`] for a prefix that is
+    /// neither a verification key nor a digest, [`ParseError::Number`] for a
+    /// number that does not fit its own code, or [`ParseError::Overflow`] if
+    /// the triple count exceeds `u32`.
+    pub fn from_v2_triples<C: CesrCode>(
+        triples: &[(Matter<'_, C>, Number, Saider<'_>)],
+    ) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(triples, |(prefixer, number, saider), out| {
+            append_identifier_prefix(prefixer, out)?;
+            number.to_matter()?.append_qb64(out);
+            saider.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V2))
+    }
+}
+
+impl BlindedStateQuadruples {
+    /// Builds a blinded state group from its quadruples.
+    ///
+    /// The count is derived from the input — see
+    /// [`ControllerIdxSigs::from_indexed_signatures`] for the count-0
+    /// semantics, which are identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Overflow`] if the quadruple count exceeds
+    /// `u32`.
+    pub fn from_quadruples(quadruples: &[BlindedStateQuadruple<'_>]) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(quadruples, |quadruple, out| {
+            quadruple.blid.append_qb64(out);
+            quadruple.uuid.append_qb64(out);
+            quadruple.acdc.append_qb64(out);
+            quadruple.state.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V2))
+    }
+}
+
+impl BoundStateSextuples {
+    /// Builds a bound state group from its sextuples.
+    ///
+    /// The count is derived from the input — see
+    /// [`ControllerIdxSigs::from_indexed_signatures`] for the count-0
+    /// semantics, which are identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Number`] for a number that does not fit its own
+    /// code, or [`ParseError::Overflow`] if the sextuple count exceeds
+    /// `u32`.
+    pub fn from_sextuples(sextuples: &[BoundStateSextuple<'_>]) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(sextuples, |sextuple, out| {
+            sextuple.blid.append_qb64(out);
+            sextuple.uuid.append_qb64(out);
+            sextuple.acdc.append_qb64(out);
+            sextuple.state.append_qb64(out);
+            sextuple.bound_sn.to_matter()?.append_qb64(out);
+            sextuple.bound_said.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V2))
+    }
+}
+
+impl TypedMediaQuadruples {
+    /// Builds a typed media group from its quadruples.
+    ///
+    /// The count is derived from the input — see
+    /// [`ControllerIdxSigs::from_indexed_signatures`] for the count-0
+    /// semantics, which are identical.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Overflow`] if the quadruple count exceeds
+    /// `u32`.
+    pub fn from_quadruples(quadruples: &[TypedMediaQuadruple<'_>]) -> Result<Self, ParseError> {
+        let (raw, count) = encode_elements(quadruples, |quadruple, out| {
+            quadruple.blid.append_qb64(out);
+            quadruple.uuid.append_qb64(out);
+            quadruple.mt.append_qb64(out);
+            quadruple.mv.append_qb64(out);
+            Ok(())
+        })?;
+        Ok(Self::new(raw, count, CesrVersion::V2))
+    }
+}
+
+impl<K: FrameKind> Frame<K> {
+    /// Frames qb64 material that is already encoded, whose nested groups are
+    /// written with `version`'s counter codes.
+    ///
+    /// Only the payload's quadlet alignment is checked; the nested groups
+    /// are parsed as the frame is iterated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Misaligned`] if `payload` is not whole
+    /// quadlets, or [`ParseError::Overflow`] if their count exceeds `u32`.
+    pub fn from_raw_bytes(payload: Bytes, version: CesrVersion) -> Result<Self, ParseError> {
+        frame_quadlet_count(&payload)?;
+        Ok(Self::new(QuadletGroup::new(payload, version)))
+    }
+}
+
+impl PathedMaterialCouples {
+    /// Frames CESR material attached at the document path `pather`, whose
+    /// groups are written with `version`'s counter codes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ParseError::Misaligned`] if `material_qb64` is not whole
+    /// quadlets, or [`ParseError::Overflow`] if the payload's quadlet count
+    /// exceeds `u32`.
+    pub fn from_pathed_material(
+        pather: &Pather<'_>,
+        material_qb64: &[u8],
+        version: CesrVersion,
+    ) -> Result<Self, ParseError> {
+        frame_quadlet_count(material_qb64)?;
+        let mut payload = pather.to_qb64b();
+        payload.extend_from_slice(material_qb64);
+        Self::from_raw_bytes(Bytes::from(payload), version)
     }
 }
 
@@ -884,10 +1234,13 @@ mod tests {
     use bytes::BytesMut;
     use cesr::core::indexer::IndexerBuilder;
     use cesr::core::indexer::code::IndexedSigCode;
+    use cesr::core::matter::builder::MatterBuilder;
+    use cesr::core::matter::code::{DigestCode, NumberCode, VerKeyCode};
+    use cesr::core::primitives::NumberError;
     use core::num::NonZeroUsize;
 
-    use crate::version::CesrEncode;
-    use crate::version::V1;
+    use crate::group::CesrGroup;
+    use crate::version::V2;
 
     // ── shared fixtures ──────────────────────────────────────────────────
 
@@ -1749,7 +2102,7 @@ mod tests {
             let (group, rest) = parse_v2::<BoundStateSextuple>(&input, 1);
             assert_eq!(group.count(), 1);
             let elem = group.iter().next().unwrap().unwrap();
-            assert_eq!(elem.4.value(), 5);
+            assert_eq!(elem.bound_sn.value(), 5);
             assert!(rest.is_empty());
         }
 
@@ -1821,7 +2174,6 @@ mod tests {
 
     mod from_indexed_signatures {
         use super::*;
-        use crate::group::CesrGroup;
 
         fn parse_roundtrip_controller(group: &ControllerIdxSigs) -> ControllerIdxSigs {
             let mut dst = BytesMut::new();
@@ -1906,7 +2258,6 @@ mod tests {
 
     mod receipt_groups {
         use super::*;
-        use crate::group::CesrGroup;
         use cesr::core::matter::builder::MatterBuilder;
         use cesr::core::matter::code::{DigestCode, SignatureCode, VerKeyCode};
 
@@ -2039,5 +2390,119 @@ mod tests {
                 }
             ));
         }
+    }
+
+    fn write_spine_saider() -> Saider<'static> {
+        MatterBuilder::new()
+            .with_code(DigestCode::Blake3_256)
+            .with_raw(alloc::vec![0x5A; 32])
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn v1_element_groups_past_4095_have_no_big_counter() {
+        let couple = (Seqner::new(1), write_spine_saider());
+        let encode = |len: usize| {
+            let group =
+                SealSourceCouples::from_v1_couples(&alloc::vec![couple.clone(); len]).unwrap();
+            let mut wire = BytesMut::new();
+            let outcome = CesrEncode::<V1>::encode_cesr(&group, &mut wire);
+            (outcome, wire)
+        };
+        let (fits, wire) = encode(4095);
+        assert_eq!(fits, Ok(()));
+        assert_eq!(&wire[..4], b"-G__");
+        let (overflow, untouched) = encode(4096);
+        assert_eq!(
+            overflow,
+            Err(ParseError::CountExceedsCapacity {
+                count: 4096,
+                capacity: 4095
+            })
+        );
+        assert!(untouched.is_empty());
+    }
+
+    #[test]
+    fn v2_element_groups_promote_past_4095_quadlets_and_reparse() {
+        // One couple is a 1-quadlet number and an 11-quadlet SAID.
+        for (couples, head) in [(341, &b"-S_8"[..]), (342, &b"--SAABAI"[..])] {
+            let group = SealSourceCouples::from_v2_couples(&alloc::vec![
+                (Number::new(9), write_spine_saider());
+                couples
+            ])
+            .unwrap();
+            let mut wire = BytesMut::new();
+            CesrEncode::<V2>::encode_cesr(&group, &mut wire).unwrap();
+            assert_eq!(&wire[..head.len()], head);
+            let (CesrGroup::SealSourceCouples(parsed), rest) = CesrGroup::parse_v2(&wire).unwrap()
+            else {
+                panic!("expected SealSourceCouples");
+            };
+            assert!(rest.is_empty());
+            assert_eq!(usize::try_from(parsed.count()).unwrap(), couples);
+            assert_eq!(parsed.raw_bytes(), group.raw_bytes());
+        }
+    }
+
+    #[test]
+    fn wire_form_constructors_match_the_versioned_ones() {
+        let saider = write_spine_saider();
+        let prefixer: Prefixer<'static> = MatterBuilder::new()
+            .with_code(VerKeyCode::Ed25519)
+            .with_raw(alloc::vec![0x11; 32])
+            .unwrap()
+            .build()
+            .unwrap();
+        let v1 = Seqner::new(3).to_v1_matter().unwrap();
+        let v2 = Number::new(3).to_matter().unwrap();
+        for (seqner, couples, triples) in [
+            (
+                v1.to_wide(),
+                SealSourceCouples::from_v1_couples(&[(Seqner::new(3), saider.clone())]),
+                SealSourceTriples::from_v1_triples(&[(
+                    prefixer.clone(),
+                    Seqner::new(3),
+                    saider.clone(),
+                )]),
+            ),
+            (
+                v2.to_wide(),
+                SealSourceCouples::from_v2_couples(&[(Number::new(3), saider.clone())]),
+                SealSourceTriples::from_v2_triples(&[(
+                    prefixer.clone(),
+                    Number::new(3),
+                    saider.clone(),
+                )]),
+            ),
+        ] {
+            assert_eq!(
+                SealSourceCouples::from_couples(&[(seqner.clone(), saider.clone())])
+                    .unwrap()
+                    .raw_bytes(),
+                couples.unwrap().raw_bytes()
+            );
+            assert_eq!(
+                SealSourceTriples::from_triples(&[(prefixer.clone(), seqner, saider.clone())])
+                    .unwrap()
+                    .raw_bytes(),
+                triples.unwrap().raw_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_wider_than_its_code_does_not_encode() {
+        let too_wide = Number::with_code(NumberCode::Short, 0x1_0000);
+        assert!(matches!(
+            SealSourceCouples::from_v2_couples(&[(too_wide, write_spine_saider())]),
+            Err(ParseError::Number(source))
+                if *source == NumberError::ValueExceedsCode {
+                    code: NumberCode::Short,
+                    value: 0x1_0000,
+                }
+        ));
     }
 }

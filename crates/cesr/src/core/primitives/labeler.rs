@@ -1,29 +1,18 @@
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
-use core::iter;
-use core::num::NonZeroUsize;
 use core::str::{self, Utf8Error};
 
+use super::variable::{Base64Text, PrepadError, VariableFamily};
 use crate::b64::error::Error as Base64Error;
-use crate::b64::{Qb2, encode_int, is_b64_url_safe_charset};
+use crate::b64::is_b64_url_safe_charset;
 use crate::core::matter::Matter;
 use crate::core::matter::builder::MatterBuilder;
-use crate::core::matter::code::{CesrCode, LabelerCode};
+use crate::core::matter::code::LabelerCode;
 use crate::core::matter::error::{MatterBuildError, ValidationError};
 
-/// The prepad and escape characters of keripy's `Bexter._rawify`.
-const WAD: char = 'A';
+/// The escape character of keripy's `Bexter._rawify`.
 const ESCAPE: char = '-';
-
-/// Quadlet capacity of a two-character (small) and four-character (big)
-/// variable-size soft field: `64^2 - 1` and `64^4 - 1`.
-const SMALL_MAX_QUADLETS: usize = 4095;
-const BIG_MAX_QUADLETS: usize = 16_777_215;
-
-const SMALL_SOFT: usize = 2;
-const BIG_SOFT: usize = 4;
 
 const TAGS: [LabelerCode; 11] = [
     LabelerCode::Tag1,
@@ -39,27 +28,30 @@ const TAGS: [LabelerCode; 11] = [
     LabelerCode::Tag11,
 ];
 
-/// The variable-size code families, each indexed by lead size `0..=2`.
-const STR_B64: [LabelerCode; 3] = [
-    LabelerCode::StrB64_L0,
-    LabelerCode::StrB64_L1,
-    LabelerCode::StrB64_L2,
-];
-const STR_B64_BIG: [LabelerCode; 3] = [
-    LabelerCode::StrB64Big_L0,
-    LabelerCode::StrB64Big_L1,
-    LabelerCode::StrB64Big_L2,
-];
-const BYTES: [LabelerCode; 3] = [
-    LabelerCode::Bytes_L0,
-    LabelerCode::Bytes_L1,
-    LabelerCode::Bytes_L2,
-];
-const BYTES_BIG: [LabelerCode; 3] = [
-    LabelerCode::BytesBig_L0,
-    LabelerCode::BytesBig_L1,
-    LabelerCode::BytesBig_L2,
-];
+const STR_B64: VariableFamily<LabelerCode> = VariableFamily::new(
+    [
+        LabelerCode::StrB64_L0,
+        LabelerCode::StrB64_L1,
+        LabelerCode::StrB64_L2,
+    ],
+    [
+        LabelerCode::StrB64Big_L0,
+        LabelerCode::StrB64Big_L1,
+        LabelerCode::StrB64Big_L2,
+    ],
+);
+const BYTES: VariableFamily<LabelerCode> = VariableFamily::new(
+    [
+        LabelerCode::Bytes_L0,
+        LabelerCode::Bytes_L1,
+        LabelerCode::Bytes_L2,
+    ],
+    [
+        LabelerCode::BytesBig_L0,
+        LabelerCode::BytesBig_L1,
+        LabelerCode::BytesBig_L2,
+    ],
+);
 
 /// A text value does not convert to or from its [`Labeler`](super::Labeler)
 /// primitive.
@@ -77,6 +69,10 @@ pub enum LabelerTextError {
         /// The payload's length in Base64 characters.
         len: usize,
     },
+    /// The prepad of a `StrB64` payload is not all zero bits, so another
+    /// payload encodes the same text.
+    #[error("StrB64 prepad is not zero")]
+    NonZeroPrepad,
     /// The primitive's raw bytes are not UTF-8 text.
     #[error("labeler raw bytes are not UTF-8")]
     NotUtf8(#[source] Utf8Error),
@@ -89,6 +85,15 @@ pub enum LabelerTextError {
     /// The value did not transcode between the text and binary domains.
     #[error(transparent)]
     Base64(#[from] Base64Error),
+}
+
+impl From<PrepadError> for LabelerTextError {
+    fn from(error: PrepadError) -> Self {
+        match error {
+            PrepadError::Short { len } => Self::ShortBase64Text { len },
+            PrepadError::NonZero => Self::NonZeroPrepad,
+        }
+    }
 }
 
 /// How a text value maps onto the labeler codes (keripy `Labeler(text=...)`,
@@ -148,7 +153,9 @@ impl Matter<'static, LabelerCode> {
                 .into_static()),
             Encoding::Fixed(code, raw) => Self::fixed(code, raw),
             Encoding::Base64Text(bext) => Self::base64_text(bext),
-            Encoding::Bytes(raw) => Self::bytes(raw),
+            Encoding::Bytes(raw) => {
+                BYTES.encode_bytes(raw, LabelerTextError::TooLong { len: raw.len() })
+            }
         }
     }
 
@@ -162,60 +169,12 @@ impl Matter<'static, LabelerCode> {
     }
 
     fn base64_text(bext: &str) -> Result<Self, LabelerTextError> {
-        let wad = |len: usize| (4 - len % 4) % 4;
-        let escaped =
-            bext.starts_with(ESCAPE) || (bext.starts_with(WAD) && matches!(wad(bext.len()), 0 | 1));
-        let escape = usize::from(escaped);
-        let len = bext
-            .len()
-            .checked_add(escape)
-            .ok_or(LabelerTextError::TooLong { len: bext.len() })?;
-        let pad = wad(len);
-        let lead = match pad {
-            0 | 1 => 0,
-            2 => 1,
-            _ => 2,
-        };
-        let payload: String = iter::repeat_n(WAD, pad)
-            .chain(iter::repeat_n(ESCAPE, escape))
-            .chain(bext.chars())
-            .collect();
-        Self::variable([STR_B64, STR_B64_BIG], lead, bext.len(), payload.as_bytes())
-    }
-
-    fn bytes(raw: &[u8]) -> Result<Self, LabelerTextError> {
-        let lead = (3 - raw.len() % 3) % 3;
-        let mut padded = Vec::new();
-        padded.extend(iter::repeat_n(0, lead));
-        padded.extend_from_slice(raw);
-        let payload = Qb2(&padded).encode()?;
-        Self::variable([BYTES, BYTES_BIG], lead, raw.len(), &payload)
-    }
-
-    fn variable(
-        [small, big]: [[LabelerCode; 3]; 2],
-        lead: usize,
-        len: usize,
-        payload: &[u8],
-    ) -> Result<Self, LabelerTextError> {
-        let quadlets = payload.len() / 4;
-        let ([l0, l1, l2], width) = if quadlets <= SMALL_MAX_QUADLETS {
-            (small, SMALL_SOFT)
-        } else if quadlets <= BIG_MAX_QUADLETS {
-            (big, BIG_SOFT)
+        let escaped = if bext.starts_with(ESCAPE) || Base64Text::is_ambiguous(bext) {
+            Cow::Owned(format!("{ESCAPE}{bext}"))
         } else {
-            return Err(LabelerTextError::TooLong { len });
+            Cow::Borrowed(bext)
         };
-        let code = match lead {
-            0 => l0,
-            1 => l1,
-            _ => l2,
-        };
-        let soft = encode_int(quadlets, NonZeroUsize::MIN);
-        let mut qb64 = format!("{}{soft:A>width$}", code.as_str()).into_bytes();
-        qb64.extend_from_slice(payload);
-        let matter = MatterBuilder::new().from_qualified_base64(qb64)?;
-        Ok(matter.narrow()?)
+        STR_B64.encode_base64_text(&escaped, LabelerTextError::TooLong { len: bext.len() })
     }
 }
 
@@ -233,31 +192,15 @@ impl Matter<'_, LabelerCode> {
         if TAGS.contains(&code) {
             return Ok(Cow::Borrowed(self.soft()));
         }
-        let Some(lead) = STR_B64
-            .iter()
-            .chain(&STR_B64_BIG)
-            .position(|candidate| *candidate == code)
-            .map(|index| index % 3)
-        else {
+        let Some(lead) = STR_B64.lead_of(code) else {
             return str::from_utf8(self.raw())
                 .map(Cow::Borrowed)
                 .map_err(LabelerTextError::NotUtf8);
         };
-        let mut padded = Vec::new();
-        padded.extend(iter::repeat_n(0, lead));
-        padded.extend_from_slice(self.raw());
-        let bext = String::from_utf8(Qb2(&padded).encode()?)
-            .map_err(|error| LabelerTextError::NotUtf8(error.utf8_error()))?;
-        let pad = match lead {
-            0 => usize::from(bext.starts_with(WAD)),
-            1 => 2,
-            _ => 3,
-        };
-        let unpadded = bext
-            .get(pad..)
-            .ok_or(LabelerTextError::ShortBase64Text { len: bext.len() })?;
+        let padded = Base64Text::padded(self.raw(), lead)?;
+        let bext = Base64Text::strip(&padded, lead).map_err(LabelerTextError::from)?;
         Ok(Cow::Owned(String::from(
-            unpadded.strip_prefix(ESCAPE).unwrap_or(unpadded),
+            bext.strip_prefix(ESCAPE).unwrap_or(bext),
         )))
     }
 }
@@ -318,6 +261,23 @@ mod tests {
             .build()
             .unwrap();
         assert!(matches!(matter.text(), Err(LabelerTextError::NotUtf8(_))));
+    }
+
+    #[test]
+    fn rejects_a_non_zero_prepad() {
+        for qb64 in [
+            &b"5AABABbc"[..],
+            b"6AABAADb",
+            b"8AAAAAABABbc",
+            b"9AAAAAABAADb",
+        ] {
+            let matter = MatterBuilder::new()
+                .from_qualified_base64(qb64)
+                .unwrap()
+                .narrow::<LabelerCode>()
+                .unwrap();
+            assert_eq!(matter.text(), Err(LabelerTextError::NonZeroPrepad));
+        }
     }
 
     proptest! {

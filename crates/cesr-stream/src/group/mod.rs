@@ -3,22 +3,33 @@
 //! One generic carrier per counting regime, mirroring how `core` models
 //! primitives with [`Matter<'a, C>`](cesr::core::matter::Matter):
 //!
-//! - [`Group<K>`] carries every **element-counted** group — `count` elements
+//! - [`Group<K>`](crate::group::Group) carries every **element-counted** group — `count` elements
 //!   of `K`'s wire grammar backed by their raw qb64 span. The concrete group
 //!   types are aliases (`ControllerIdxSigs` = `Group<ControllerIdxSig>`),
 //!   the per-family wire knowledge lives in the sealed [`GroupKind`] kinds
 //!   declared in [`kinds`], and all shared behavior — framing
-//!   ([`Group::parse`]), lazy element iteration ([`Group::iter`]), encoding
+//!   (`Group::parse`), lazy element iteration ([`Group::iter`]), encoding
 //!   ([`CesrEncode`]) — is written once on the carrier.
-//! - [`Frame<K>`] carries every **quadlet-counted** framing group — the
+//! - [`Frame<K>`](crate::group::Frame) carries every **quadlet-counted** framing group — the
 //!   counter tallies the enclosed material's size in quadlets (4-byte
 //!   units), and the payload is nested groups parsed lazily via
 //!   [`QuadletGroup`].
 //!
 //! [`CesrGroup`] is the version-independent sum over all group families;
-//! [`dispatch_v1`]/[`dispatch_v2`] are the only places wire counter codes
-//! meet kinds. Encoding version safety is type-level: every kind encodes as
-//! V2, only kinds implementing [`V1GroupKind`]/[`V1FrameKind`] encode as V1.
+//! `dispatch_v1`/`dispatch_v2` are the only places wire counter codes
+//! meet kinds. Which counter tables a family has is type-level: every kind
+//! encodes as V2, only kinds implementing [`V1GroupKind`]/[`V1FrameKind`]
+//! encode as V1. Which version a payload is written in is a run-time fact
+//! each carrier records, so encoding it under the other version's counters
+//! fails with [`ParseError::VersionMismatch`] unless the family is
+//! [`GroupKind::VERSION_NEUTRAL`].
+//!
+//! [`GroupKind`]: crate::group::GroupKind
+//! [`kinds`]: crate::group::kinds
+//! [`Group::iter`]: crate::group::Group::iter
+//! [`QuadletGroup`]: crate::group::QuadletGroup
+//! [`V1GroupKind`]: crate::group::V1GroupKind
+//! [`V1FrameKind`]: crate::group::V1FrameKind
 
 #[cfg(feature = "alloc")]
 #[allow(
@@ -44,8 +55,10 @@ use cesr::core::version::CesrVersion;
 
 pub use kinds::AttachmentGroup;
 pub use kinds::BackerRegistrarSealCouples;
+pub use kinds::BlindedStateQuadruple;
 pub use kinds::BlindedStateQuadruples;
 pub use kinds::BodyWithAttachmentGroup;
+pub use kinds::BoundStateSextuple;
 pub use kinds::BoundStateSextuples;
 pub use kinds::ControllerIdxSigs;
 pub use kinds::DatagramSegmentGroup;
@@ -69,6 +82,7 @@ pub use kinds::TransIdxSigGroups;
 pub use kinds::TransLastIdxSigGroups;
 pub use kinds::TransReceiptQuadruples;
 pub use kinds::TypedDigestSealCouples;
+pub use kinds::TypedMediaQuadruple;
 pub use kinds::TypedMediaQuadruples;
 pub use kinds::WitnessIdxSigs;
 
@@ -94,9 +108,10 @@ mod private {
 /// A group family's wire knowledge: its counter code(s) and element grammar.
 ///
 /// This trait is **sealed** — the kinds in [`kinds`] are the complete set.
-/// Each kind is an uninhabited marker enum named after the KERI/CESR concept
-/// its elements represent; the public group types are aliases of
-/// [`Group<K>`] over these kinds.
+/// Each kind is named after the KERI/CESR concept its elements represent: an
+/// uninhabited marker enum, or the element struct itself where the element
+/// has named fields. The public group types are aliases of [`Group<K>`] over
+/// these kinds.
 pub trait GroupKind: private::Sealed + 'static {
     /// The typed element this group yields on iteration.
     type Element;
@@ -141,6 +156,11 @@ pub trait GroupKind: private::Sealed + 'static {
 
     /// Signatures carried directly by each element, excluding nested groups.
     const SIGNATURES_PER_ELEMENT: usize = 0;
+
+    /// Whether an element has the same wire form in both CESR versions, so a
+    /// group read or built in one encodes losslessly in the other. A family
+    /// whose elements hold a sequence number or a nested counter does not.
+    const VERSION_NEUTRAL: bool = false;
 }
 
 /// Refinement for group families that also exist in the CESR V1.0 counter
@@ -149,8 +169,8 @@ pub trait GroupKind: private::Sealed + 'static {
 ///
 /// ```compile_fail,E0277
 /// use bytes::BytesMut;
-/// use cesr::stream::group::DigestSealSingles;
-/// use cesr::stream::{CesrEncode, V1};
+/// use cesr_stream::group::DigestSealSingles;
+/// use cesr_stream::version::{CesrEncode, V1};
 ///
 /// fn encode_v1(group: &DigestSealSingles, dst: &mut BytesMut) {
 ///     let _ = CesrEncode::<V1>::encode_cesr(group, dst); // V2-only: no impl
@@ -176,11 +196,11 @@ pub struct Group<K: GroupKind> {
 }
 
 impl<K: GroupKind> Group<K> {
-    /// Internal constructor. `version` records the counter table this
-    /// group was framed with — nested counters inside elements (e.g. the
-    /// `-A`/`-K` inside a `-F` group) are read with the same table. For
-    /// payloads without nested counters the value is inert; built groups
-    /// use [`CesrVersion::V1`], the write path's table.
+    /// Internal constructor. `version` is the CESR version the payload is
+    /// written in: it selects the table that counters nested in elements
+    /// (e.g. the `-A`/`-K` inside a `-F`/`-X` group) are read with, and
+    /// encoding under the other version's counters is refused unless the
+    /// family is [`VERSION_NEUTRAL`](GroupKind::VERSION_NEUTRAL).
     pub(crate) const fn new(raw: Bytes, count: u32, version: CesrVersion) -> Self {
         Self {
             raw,
@@ -254,10 +274,27 @@ impl<K: GroupKind> Group<K> {
         self.count
     }
 
+    /// The CESR version this group's payload is written in.
+    #[must_use]
+    pub const fn version(&self) -> CesrVersion {
+        self.version
+    }
+
     /// Returns the raw CESR bytes backing this group.
     #[must_use]
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    fn check_encodes_as(&self, target_version: CesrVersion) -> Result<(), ParseError> {
+        if K::VERSION_NEUTRAL || self.version == target_version {
+            return Ok(());
+        }
+        Err(ParseError::VersionMismatch {
+            group: K::NAME,
+            group_version: self.version,
+            target_version,
+        })
     }
 }
 
@@ -336,8 +373,6 @@ impl<K: GroupKind> Iterator for Elements<K> {
 
 // ── The quadlet-counted carrier ──────────────────────────────────────────
 
-type GroupParser = fn(&Bytes) -> Result<(CesrGroup, Bytes), ParseError>;
-
 /// A lazy, streaming iterator over inner groups in a quadlet-counted CESR container.
 ///
 /// The total byte size is known upfront from the counter (`count * 4`).
@@ -346,16 +381,17 @@ pub struct QuadletGroup {
     input: Bytes,
     cursor: usize,
     errored: bool,
-    parser: GroupParser,
+    version: CesrVersion,
 }
 
 impl QuadletGroup {
-    pub(crate) fn new(input: Bytes, parser: GroupParser) -> Self {
+    /// `version` selects the counter table the inner groups are read with.
+    pub(crate) const fn new(input: Bytes, version: CesrVersion) -> Self {
         Self {
             input,
             cursor: 0,
             errored: false,
-            parser,
+            version,
         }
     }
 
@@ -398,7 +434,11 @@ impl Iterator for QuadletGroup {
             return None;
         }
         let remaining = self.input.slice(self.cursor..);
-        match (self.parser)(&remaining) {
+        let parsed = match self.version {
+            CesrVersion::V1 => CesrGroup::parse_bytes(&remaining),
+            CesrVersion::V2 => CesrGroup::parse_bytes_v2(&remaining),
+        };
+        match parsed {
             Ok((group, rest)) => {
                 self.cursor = self.input.len() - rest.len();
                 Some(Ok(group))
@@ -433,7 +473,7 @@ fn parse_quadlets(
         .ok_or(ParseError::Overflow(SpanKind::QuadletSpan))?;
     let group_bytes = buf.slice(start..end);
     let rest = buf.slice(end..);
-    Ok((QuadletGroup::new(group_bytes, CesrGroup::parse_bytes), rest))
+    Ok((QuadletGroup::new(group_bytes, CesrVersion::V1), rest))
 }
 
 fn parse_quadlets_v2(
@@ -458,10 +498,7 @@ fn parse_quadlets_v2(
         .ok_or(ParseError::Overflow(SpanKind::QuadletSpan))?;
     let group_bytes = buf.slice(start..end);
     let rest = buf.slice(end..);
-    Ok((
-        QuadletGroup::new(group_bytes, CesrGroup::parse_bytes_v2),
-        rest,
-    ))
+    Ok((QuadletGroup::new(group_bytes, CesrVersion::V2), rest))
 }
 
 /// A framing-group family's wire knowledge: its counter code(s).
@@ -521,6 +558,23 @@ impl<K: FrameKind> Frame<K> {
     #[must_use]
     pub fn to_bytes(&self) -> Bytes {
         self.quadlets.to_bytes()
+    }
+
+    /// The CESR version this frame's nested groups are written in.
+    #[must_use]
+    pub const fn version(&self) -> CesrVersion {
+        self.quadlets.version
+    }
+
+    fn check_encodes_as(&self, target_version: CesrVersion) -> Result<(), ParseError> {
+        if self.version() == target_version {
+            return Ok(());
+        }
+        Err(ParseError::VersionMismatch {
+            group: K::NAME,
+            group_version: self.version(),
+            target_version,
+        })
     }
 }
 
@@ -1826,7 +1880,8 @@ fn dispatch_v2_seals(
 
 impl<K: V1GroupKind> CesrEncode<V1> for Group<K> {
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError> {
-        K::CODE_V1.encode_count_into(self.count(), dst)?;
+        self.check_encodes_as(CesrVersion::V1)?;
+        K::CODE_V1.encode_count_auto_into(self.count(), dst)?;
         dst.extend_from_slice(self.raw_bytes());
         Ok(())
     }
@@ -1834,7 +1889,8 @@ impl<K: V1GroupKind> CesrEncode<V1> for Group<K> {
 
 impl<K: GroupKind> CesrEncode<V2> for Group<K> {
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError> {
-        K::CODE_V2.encode_count_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
+        self.check_encodes_as(CesrVersion::V2)?;
+        K::CODE_V2.encode_count_auto_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
         dst.extend_from_slice(self.raw_bytes());
         Ok(())
     }
@@ -1853,7 +1909,8 @@ fn frame_quadlet_count(payload: &[u8]) -> Result<u32, ParseError> {
 
 impl<K: V1FrameKind> CesrEncode<V1> for Frame<K> {
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError> {
-        K::CODE_V1.encode_count_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
+        self.check_encodes_as(CesrVersion::V1)?;
+        K::CODE_V1.encode_count_auto_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
         dst.extend_from_slice(self.raw_bytes());
         Ok(())
     }
@@ -1861,7 +1918,8 @@ impl<K: V1FrameKind> CesrEncode<V1> for Frame<K> {
 
 impl<K: FrameKind> CesrEncode<V2> for Frame<K> {
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError> {
-        K::CODE_V2.encode_count_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
+        self.check_encodes_as(CesrVersion::V2)?;
+        K::CODE_V2.encode_count_auto_into(frame_quadlet_count(self.raw_bytes())?, dst)?;
         dst.extend_from_slice(self.raw_bytes());
         Ok(())
     }
@@ -1938,7 +1996,8 @@ impl CesrEncode<V1> for CesrGroup {
             | Self::BoundStateSextuples(_)
             | Self::TypedMediaQuadruples(_) => Err(ParseError::VersionMismatch {
                 group: "V2-only group type",
-                version: CesrVersion::V1,
+                group_version: CesrVersion::V2,
+                target_version: CesrVersion::V1,
             }),
         }
     }
@@ -2489,12 +2548,7 @@ mod tests {
             (CesrGroup::BlindedStateQuadruples(a), CesrGroup::BlindedStateQuadruples(b)) => {
                 assert_eq!(a.count(), b.count());
                 for (ea, eb) in a.iter().zip(b.iter()) {
-                    let (da, n1a, n2a, la) = ea.unwrap();
-                    let (db, n1b, n2b, lb) = eb.unwrap();
-                    assert_eq!(da.raw(), db.raw());
-                    assert_eq!(n1a.raw(), n1b.raw());
-                    assert_eq!(n2a.raw(), n2b.raw());
-                    assert_eq!(la.soft(), lb.soft());
+                    assert_eq!(ea.unwrap(), eb.unwrap());
                 }
             }
             _ => panic!("type mismatch after roundtrip"),
@@ -2523,14 +2577,7 @@ mod tests {
             (CesrGroup::BoundStateSextuples(a), CesrGroup::BoundStateSextuples(b)) => {
                 assert_eq!(a.count(), b.count());
                 for (ea, eb) in a.iter().zip(b.iter()) {
-                    let (da, n1a, n2a, la, num_a, n3a) = ea.unwrap();
-                    let (db, n1b, n2b, lb, num_b, n3b) = eb.unwrap();
-                    assert_eq!(da.raw(), db.raw());
-                    assert_eq!(n1a.raw(), n1b.raw());
-                    assert_eq!(n2a.raw(), n2b.raw());
-                    assert_eq!(la.soft(), lb.soft());
-                    assert_eq!(num_a.value(), num_b.value());
-                    assert_eq!(n3a.raw(), n3b.raw());
+                    assert_eq!(ea.unwrap(), eb.unwrap());
                 }
             }
             _ => panic!("type mismatch after roundtrip"),
@@ -2557,12 +2604,7 @@ mod tests {
             (CesrGroup::TypedMediaQuadruples(a), CesrGroup::TypedMediaQuadruples(b)) => {
                 assert_eq!(a.count(), b.count());
                 for (ea, eb) in a.iter().zip(b.iter()) {
-                    let (da, na, la, ta) = ea.unwrap();
-                    let (db, nb, lb, tb) = eb.unwrap();
-                    assert_eq!(da.raw(), db.raw());
-                    assert_eq!(na.raw(), nb.raw());
-                    assert_eq!(la.soft(), lb.soft());
-                    assert_eq!(ta.raw(), tb.raw());
+                    assert_eq!(ea.unwrap(), eb.unwrap());
                 }
             }
             _ => panic!("type mismatch after roundtrip"),
@@ -3459,10 +3501,7 @@ mod encode_tests {
     }
 
     fn frame_v1<K: FrameKind>(payload: Vec<u8>) -> Frame<K> {
-        Frame::new(QuadletGroup::new(
-            Bytes::from(payload),
-            CesrGroup::parse_bytes,
-        ))
+        Frame::new(QuadletGroup::new(Bytes::from(payload), CesrVersion::V1))
     }
 
     #[test]
@@ -3569,7 +3608,7 @@ mod encode_tests {
 
     #[test]
     fn encode_cesr_v1_enum_rejects_v2_only() {
-        let qg = QuadletGroup::new(Bytes::from_static(b"ABCD"), CesrGroup::parse_bytes_v2);
+        let qg = QuadletGroup::new(Bytes::from_static(b"ABCD"), CesrVersion::V2);
         let group = CesrGroup::DatagramSegmentGroup(DatagramSegmentGroup::new(qg));
 
         let mut dst = BytesMut::new();

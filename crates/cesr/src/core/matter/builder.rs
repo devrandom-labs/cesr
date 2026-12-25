@@ -5,7 +5,7 @@ use super::{
     matter::Matter,
     sizage::{Sizage, SizeType},
 };
-use crate::b64::{charset::is_b64_url_safe_charset, decode_int, encode_binary};
+use crate::b64::{charset::is_b64_url_safe_charset, decode_int, encode_binary, encode_int};
 use alloc::borrow::Cow;
 #[cfg(feature = "alloc")]
 #[allow(
@@ -228,6 +228,22 @@ impl MatterBuilder<Start> {
         Ok(Matter::new(code, raw, soft))
     }
 
+    /// Parses a [`Matter`] from an owned or borrowed qualified binary (qb2)
+    /// value; an owned input yields a primitive that borrows nothing.
+    ///
+    /// # Errors
+    ///
+    /// See [`from_qualified_base2`](Self::from_qualified_base2).
+    pub fn from_qualified_binary<'a>(
+        self,
+        input: impl Into<Cow<'a, [u8]>>,
+    ) -> Result<Matter<'a, MatterCode>, MatterBuildError> {
+        match input.into() {
+            Cow::Borrowed(stream) => self.from_qualified_base2(stream),
+            Cow::Owned(stream) => self.from_qualified_base2(&stream).map(Matter::into_static),
+        }
+    }
+
     /// Parses a [`Matter`] from a qualified binary (qb2) byte stream.
     ///
     /// # Errors
@@ -341,17 +357,24 @@ impl<C: CesrCode> MatterBuilder<WithCode<C>> {
     ///
     /// # Errors
     ///
-    /// Returns [`ParsingError::EmptyStream`] if `raw` is empty.
+    /// Returns [`ParsingError::EmptyStream`] if `raw` is empty and the code
+    /// does not encode an empty value.
     pub fn with_raw<'a>(
         self,
         raw: impl Into<Cow<'a, [u8]>>,
     ) -> Result<MatterBuilder<WithRaw<'a, C>>, ParsingError> {
         let raw_bytes = raw.into();
-        // Reject empty raw only for codes that actually carry a payload. Fixed
+        // Reject empty raw only for codes that cannot encode it. Fixed
         // zero-rawsize codes (e.g. `1AAP`) encode to just their code string, so
-        // empty raw is valid — keripy accepts it (differential-tested). A code
-        // whose raw size is unknown (variable) or non-zero still requires input.
-        if raw_bytes.is_empty() && !matches!(self.state.code.raw_size(), Ok(0)) {
+        // empty raw is valid — keripy accepts it (differential-tested). So does
+        // a variable-size code without lead bytes, as zero quadlets (`4BAA`);
+        // its siblings' lead bytes only ever align a non-empty value.
+        let sizage = self.state.code.get_sizage();
+        let encodes_empty = match sizage.fs() {
+            SizeType::Fixed(_) => matches!(self.state.code.raw_size(), Ok(0)),
+            SizeType::Small | SizeType::Large => sizage.ls() == 0,
+        };
+        if raw_bytes.is_empty() && !encodes_empty {
             return Err(ParsingError::EmptyStream);
         }
         Ok(MatterBuilder {
@@ -383,12 +406,15 @@ impl<C: CesrCode> MatterBuilder<WithCode<C>> {
 }
 
 impl<'a, C: CesrCode> MatterBuilder<WithRaw<'a, C>> {
-    /// Builds the [`Matter`] from raw bytes alone (no soft value).
+    /// Builds the [`Matter`] from raw bytes alone (no soft value). The soft
+    /// value of a variable-size code is the size of the raw bytes.
     ///
     /// # Errors
     ///
     /// Returns [`ParsingError`] or [`ValidationError`] if the code requires
-    /// a soft value, or the raw size is incorrect.
+    /// a soft value, or the raw size is incorrect. A variable-size code is
+    /// never exchanged for the one the raw size calls for:
+    /// [`ValidationError::VariableCodeMismatch`] names it instead.
     pub fn build(self) -> Result<Matter<'a, C>, MatterBuildError> {
         let WithRaw { code, raw: raw_val } = self.state;
         let mc = code.to_matter_code();
@@ -404,9 +430,10 @@ impl<'a, C: CesrCode> MatterBuilder<WithRaw<'a, C>> {
                 let trimmed = validate_and_trim_raw(mc, raw_val, raw_size)?;
                 Ok(Matter::new(code, trimmed, Cow::from("")))
             }
-            _ => Err(MatterBuildError::from(
-                ValidationError::InvalidSizingOperation(mc.to_string()),
-            )),
+            SizeType::Small | SizeType::Large => {
+                let soft = variable_soft(mc, raw_val.len())?;
+                Ok(Matter::new(code, raw_val, Cow::Owned(soft)))
+            }
         }
     }
 
@@ -501,16 +528,20 @@ impl<'a, C: CesrCode> MatterBuilder<WithSoft<'a, C>> {
     }
 }
 
-#[inline]
-#[allow(dead_code, reason = "utility kept for future encoding use")]
-const fn get_lead_size(raw_len: usize) -> usize {
-    (3 - (raw_len % 3)) % 3
-}
-
-#[inline]
-#[allow(dead_code, reason = "utility kept for future encoding use")]
-const fn get_size(raw_len: usize, lead_len: usize) -> usize {
-    (raw_len + lead_len) / 3
+/// The soft value of variable-size `code` over `raw_len` bytes: their size in
+/// quadlets, behind the zero lead bytes that align them.
+fn variable_soft(code: MatterCode, raw_len: usize) -> Result<String, ValidationError> {
+    let lead = (3 - raw_len % 3) % 3;
+    let quadlets = raw_len.div_ceil(3);
+    let required = code.promote(quadlets, lead)?;
+    if required != code {
+        return Err(ValidationError::VariableCodeMismatch { code, required });
+    }
+    let width = code.get_sizage().ss();
+    Ok(format!(
+        "{:A>width$}",
+        encode_int(quadlets, NonZeroUsize::MIN)
+    ))
 }
 
 /// Computes the full character size `fs` of a variable-size primitive from its
@@ -626,8 +657,8 @@ impl MatterCode {
 #[allow(clippy::panic, reason = "tests use panic via unwrap/assert macros")]
 mod tests {
     use super::{
-        MatterBuildError, MatterBuilder, Start, ValidationError, compute_full_size,
-        compute_qb2_byte_size, validate_and_trim_raw,
+        MatterBuildError, MatterBuilder, ParsingError, Start, ValidationError, compute_full_size,
+        compute_qb2_byte_size, validate_and_trim_raw, variable_soft,
     };
     use crate::core::matter::code::MatterCode;
     use std::{format, string::String, vec, vec::Vec};
@@ -728,6 +759,85 @@ mod tests {
     }
 
     #[test]
+    fn variable_codes_build_from_raw_and_reparse() {
+        for (code, len, head) in [
+            (MatterCode::Bytes_L0, 0, "4BAA"),
+            (MatterCode::BytesBig_L0, 0, "7AABAAAA"),
+            (MatterCode::Bytes_L0, 3, "4BAB"),
+            (MatterCode::Bytes_L2, 1, "6BAB"),
+            (MatterCode::Bytes_L1, 2, "5BAB"),
+            (MatterCode::Bytes_L0, 12_285, "4B__"),
+            (MatterCode::BytesBig_L0, 12_288, "7AABABAA"),
+            (MatterCode::BytesBig_L0, 3, "7AABAAAB"),
+        ] {
+            let built = MatterBuilder::new()
+                .with_code(code)
+                .with_raw(vec![0xA5; len])
+                .unwrap()
+                .build()
+                .unwrap();
+            let qb64 = built.to_qb64();
+            assert_eq!(qb64.get(..head.len()), Some(head));
+            let reparsed = MatterBuilder::new()
+                .from_qualified_base64(qb64.into_bytes())
+                .unwrap();
+            assert_eq!(reparsed, built);
+            let from_binary = MatterBuilder::new()
+                .from_qualified_binary(built.to_qb2().unwrap())
+                .unwrap();
+            assert_eq!(from_binary, built);
+        }
+    }
+
+    #[test]
+    fn empty_raw_needs_a_code_that_encodes_it() {
+        for code in [
+            MatterCode::Ed25519,
+            MatterCode::Bytes_L1,
+            MatterCode::Bytes_L2,
+            MatterCode::BytesBig_L1,
+            MatterCode::BytesBig_L2,
+        ] {
+            assert!(matches!(
+                MatterBuilder::new().with_code(code).with_raw(&[][..]),
+                Err(ParsingError::EmptyStream)
+            ));
+        }
+    }
+
+    #[test]
+    fn the_big_soft_field_holds_64_pow_4_minus_1_quadlets() {
+        let raw_len = 16_777_215 * 3;
+        assert_eq!(
+            variable_soft(MatterCode::BytesBig_L0, raw_len),
+            Ok("____".into())
+        );
+        assert_eq!(
+            variable_soft(MatterCode::BytesBig_L0, raw_len + 3),
+            Err(ValidationError::IncompatiblePromotion("7AAB".into()))
+        );
+    }
+
+    #[test]
+    fn variable_codes_are_not_exchanged_for_the_raw_size() {
+        for (code, len, required) in [
+            (MatterCode::Bytes_L0, 4, MatterCode::Bytes_L2),
+            (MatterCode::Bytes_L0, 12_288, MatterCode::BytesBig_L0),
+        ] {
+            assert_eq!(
+                MatterBuilder::new()
+                    .with_code(code)
+                    .with_raw(vec![0; len])
+                    .unwrap()
+                    .build(),
+                Err(MatterBuildError::Validation(
+                    ValidationError::VariableCodeMismatch { code, required }
+                ))
+            );
+        }
+    }
+
+    #[test]
     fn should_extract_raw_size_based() {
         use alloc::borrow::Cow;
         let code = MatterCode::Ed25519;
@@ -815,14 +925,15 @@ mod tests {
     // ── ValidationError tests ──────────────────────────────────────────
 
     #[test]
-    fn builder_variable_code_in_with_raw_build_fails() {
-        // Variable-size codes should fail in WithRaw::build()
-        let result = MatterBuilder::new()
+    fn builder_variable_code_in_with_raw_build_derives_its_soft() {
+        let matter = MatterBuilder::new()
             .with_code(MatterCode::Bytes_L0)
             .with_raw(b"abcdef")
             .unwrap()
-            .build();
-        assert!(result.is_err());
+            .build()
+            .unwrap();
+        assert_eq!(matter.soft(), "AC");
+        assert_eq!(matter.to_qb64(), "4BACYWJjZGVm");
     }
 
     #[test]
@@ -1752,26 +1863,37 @@ mod tests {
     fn boundary_vector_code_promotion_is_correct() {
         use crate::core::matter::test_vectors_boundary::BOUNDARY_VECTORS;
 
-        // Vector 0: 12285 bytes (4095 triplets) — should stay Small (StrB64_L0, "4A")
-        assert_eq!(
-            BOUNDARY_VECTORS[0].code_str, "4A",
-            "12285-byte vector should use Small code '4A'"
-        );
-        assert_eq!(BOUNDARY_VECTORS[0].ss, 2, "Small code should have ss=2");
-
-        // Vector 1: 12288 bytes (4096 triplets) — should promote to Big (StrB64Big_L0, "7AAA")
-        assert_eq!(
-            BOUNDARY_VECTORS[1].code_str, "7AAA",
-            "12288-byte vector should promote to Big code '7AAA'"
-        );
-        assert_eq!(BOUNDARY_VECTORS[1].ss, 4, "Big code should have ss=4");
-
-        // Vector 2: 12291 bytes (4097 triplets) — should also be Big
-        assert_eq!(
-            BOUNDARY_VECTORS[2].code_str, "7AAA",
-            "12291-byte vector should use Big code '7AAA'"
-        );
-        assert_eq!(BOUNDARY_VECTORS[2].ss, 4, "Big code should have ss=4");
+        let small = MatterCode::StrB64_L0;
+        let big = MatterCode::StrB64Big_L0;
+        for (vector, quadlets, code) in [
+            (&BOUNDARY_VECTORS[0], 4095, small),
+            (&BOUNDARY_VECTORS[1], 4096, big),
+            (&BOUNDARY_VECTORS[2], 4097, big),
+        ] {
+            assert_eq!(vector.raw.len(), quadlets * 3);
+            assert_eq!(small.promote(quadlets, 0), Ok(code));
+            let from_raw = |requested| {
+                MatterBuilder::new()
+                    .with_code(requested)
+                    .with_raw(vector.raw)
+                    .unwrap()
+                    .build()
+            };
+            let built = from_raw(code).unwrap();
+            assert_eq!(built.soft(), vector.soft);
+            assert_eq!(built.to_qb64(), vector.qb64);
+            if code != small {
+                assert_eq!(
+                    from_raw(small),
+                    Err(MatterBuildError::Validation(
+                        ValidationError::VariableCodeMismatch {
+                            code: small,
+                            required: code,
+                        }
+                    ))
+                );
+            }
+        }
     }
 
     // ── QB2 parsing edge case tests ──────────────────────────────────────

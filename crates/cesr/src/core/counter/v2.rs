@@ -11,6 +11,10 @@ use alloc::{borrow::ToOwned, string::String};
 /// V2.0 has 59 codes: 29 small (`-X`), 29 big (`--X`), and 1 genus (`-_AAA`).
 /// Every small code has a corresponding big variant for counts exceeding 4095.
 ///
+/// Every group count, small or big, is the payload's size in quadlets (keripy
+/// `Counter.byteCount`), never a number of elements: that is how V1.0 counts
+/// its signature, receipt and seal groups.
+///
 /// Size categories:
 /// - Small codes (`-X`):   hs=2, ss=2, fs=4, max count = 4095
 /// - Big codes (`--X`):    hs=3, ss=5, fs=8, max count = 1,073,741,823
@@ -57,81 +61,81 @@ pub enum CounterCodeV2 {
     GenericListGroup,
     /// `--J` — Big generic list group (quadlet count).
     BigGenericListGroup,
-    /// `-K` — Controller indexed signatures (element count).
+    /// `-K` — Controller indexed signatures (quadlet count).
     ControllerIdxSigs,
-    /// `--K` — Big controller indexed signatures (element count).
+    /// `--K` — Big controller indexed signatures (quadlet count).
     BigControllerIdxSigs,
-    /// `-L` — Witness indexed signatures (element count).
+    /// `-L` — Witness indexed signatures (quadlet count).
     WitnessIdxSigs,
-    /// `--L` — Big witness indexed signatures (element count).
+    /// `--L` — Big witness indexed signatures (quadlet count).
     BigWitnessIdxSigs,
-    /// `-M` — Non-transferable receipt couples (element count).
+    /// `-M` — Non-transferable receipt couples (quadlet count).
     NonTransReceiptCouples,
-    /// `--M` — Big non-transferable receipt couples (element count).
+    /// `--M` — Big non-transferable receipt couples (quadlet count).
     BigNonTransReceiptCouples,
-    /// `-N` — Transferable receipt quadruples (element count).
+    /// `-N` — Transferable receipt quadruples (quadlet count).
     TransReceiptQuadruples,
-    /// `--N` — Big transferable receipt quadruples (element count).
+    /// `--N` — Big transferable receipt quadruples (quadlet count).
     BigTransReceiptQuadruples,
-    /// `-O` — First-seen replay couples (element count).
+    /// `-O` — First-seen replay couples (quadlet count).
     FirstSeenReplayCouples,
-    /// `--O` — Big first-seen replay couples (element count).
+    /// `--O` — Big first-seen replay couples (quadlet count).
     BigFirstSeenReplayCouples,
-    /// `-P` — Pathed material couples (element count).
+    /// `-P` — Pathed material couples (quadlet count).
     PathedMaterialCouples,
-    /// `--P` — Big pathed material couples (element count).
+    /// `--P` — Big pathed material couples (quadlet count).
     BigPathedMaterialCouples,
-    /// `-Q` — Digest seal singles (element count).
+    /// `-Q` — Digest seal singles (quadlet count).
     DigestSealSingles,
-    /// `--Q` — Big digest seal singles (element count).
+    /// `--Q` — Big digest seal singles (quadlet count).
     BigDigestSealSingles,
-    /// `-R` — Merkle root seal singles (element count).
+    /// `-R` — Merkle root seal singles (quadlet count).
     MerkleRootSealSingles,
-    /// `--R` — Big Merkle root seal singles (element count).
+    /// `--R` — Big Merkle root seal singles (quadlet count).
     BigMerkleRootSealSingles,
-    /// `-S` — Seal source couples (element count).
+    /// `-S` — Seal source couples (quadlet count).
     SealSourceCouples,
-    /// `--S` — Big seal source couples (element count).
+    /// `--S` — Big seal source couples (quadlet count).
     BigSealSourceCouples,
-    /// `-T` — Seal source triples (element count).
+    /// `-T` — Seal source triples (quadlet count).
     SealSourceTriples,
-    /// `--T` — Big seal source triples (element count).
+    /// `--T` — Big seal source triples (quadlet count).
     BigSealSourceTriples,
-    /// `-U` — Seal source last-event singles (element count).
+    /// `-U` — Seal source last-event singles (quadlet count).
     SealSourceLastSingles,
-    /// `--U` — Big seal source last-event singles (element count).
+    /// `--U` — Big seal source last-event singles (quadlet count).
     BigSealSourceLastSingles,
-    /// `-V` — Backer registrar seal couples (element count).
+    /// `-V` — Backer registrar seal couples (quadlet count).
     BackerRegistrarSealCouples,
-    /// `--V` — Big backer registrar seal couples (element count).
+    /// `--V` — Big backer registrar seal couples (quadlet count).
     BigBackerRegistrarSealCouples,
-    /// `-W` — Typed digest seal couples (element count).
+    /// `-W` — Typed digest seal couples (quadlet count).
     TypedDigestSealCouples,
-    /// `--W` — Big typed digest seal couples (element count).
+    /// `--W` — Big typed digest seal couples (quadlet count).
     BigTypedDigestSealCouples,
-    /// `-X` — Transferable indexed sig groups (element count).
+    /// `-X` — Transferable indexed sig groups (quadlet count).
     TransIdxSigGroups,
-    /// `--X` — Big transferable indexed sig groups (element count).
+    /// `--X` — Big transferable indexed sig groups (quadlet count).
     BigTransIdxSigGroups,
-    /// `-Y` — Transferable last-event indexed sig groups (element count).
+    /// `-Y` — Transferable last-event indexed sig groups (quadlet count).
     TransLastIdxSigGroups,
-    /// `--Y` — Big transferable last-event indexed sig groups (element count).
+    /// `--Y` — Big transferable last-event indexed sig groups (quadlet count).
     BigTransLastIdxSigGroups,
     /// `-Z` — ESSR payload group (quadlet count).
     ESSRPayloadGroup,
     /// `--Z` — Big ESSR payload group (quadlet count).
     BigESSRPayloadGroup,
-    /// `-a` — Blinded state quadruples (element count).
+    /// `-a` — Blinded state quadruples (quadlet count).
     BlindedStateQuadruples,
-    /// `--a` — Big blinded state quadruples (element count).
+    /// `--a` — Big blinded state quadruples (quadlet count).
     BigBlindedStateQuadruples,
-    /// `-b` — Bound state sextuples (element count).
+    /// `-b` — Bound state sextuples (quadlet count).
     BoundStateSextuples,
-    /// `--b` — Big bound state sextuples (element count).
+    /// `--b` — Big bound state sextuples (quadlet count).
     BigBoundStateSextuples,
-    /// `-c` — Typed media quadruples (element count).
+    /// `-c` — Typed media quadruples (quadlet count).
     TypedMediaQuadruples,
-    /// `--c` — Big typed media quadruples (element count).
+    /// `--c` — Big typed media quadruples (quadlet count).
     BigTypedMediaQuadruples,
     /// `-_AAA` — KERI/ACDC genus version marker.
     KERIACDCGenusVersion,
@@ -276,7 +280,7 @@ impl CounterCodeV2 {
     /// Read a V2 counter code from a qb64 stream head (code only, no count).
     ///
     /// Shares the V1/V2 stream head grammar via
-    /// [`CounterCodeV1::stream_hard_size`].
+    /// `CounterCodeV1::stream_hard_size`.
     ///
     /// # Errors
     /// - [`CounterCodeError::StreamTooShort`] if the stream is shorter than the

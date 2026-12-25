@@ -30,8 +30,14 @@
 //! let k: VerifyingKey<'static> = unreachable!();
 //! wants_prefix(k); // VerifyingKey is not BasicPrefix — must not compile
 //! ```
+//!
+//! [`Matter`]: cesr::core::matter::Matter
 
-use cesr::core::matter::code::{DigestCode, VerKeyCode};
+use alloc::format;
+use alloc::string::String;
+use cesr::core::matter::builder::MatterBuilder;
+use cesr::core::matter::code::{DigestCode, MatterCode, VerKeyCode};
+use cesr::core::matter::error::{MatterBuildError, ValidationError};
 use cesr::core::matter::matter::Matter;
 use core::ops::Deref;
 
@@ -94,6 +100,69 @@ role_newtype!(
     /// Basic AID prefix / witness prefix (`i`, `bi`, `b`). keripy `Prefixer`.
     BasicPrefix, VerKeyCode
 );
+
+/// A `urn:said:` URN does not name a SAID.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SaidUrnError {
+    /// The text does not start with [`Said::URN_PREFIX`], which is lowercase.
+    #[error("SAID URN does not start with \"urn:said:\"")]
+    MissingPrefix,
+    /// Nothing follows the prefix.
+    #[error("SAID URN has an empty digest")]
+    EmptyDigest,
+    /// Characters follow the digest: a query, a fragment, whitespace or
+    /// further CESR material.
+    #[error("SAID URN has {count} bytes after its digest")]
+    TrailingCharacters {
+        /// How many bytes follow the digest.
+        count: usize,
+    },
+    /// What follows the prefix does not start with a CESR primitive.
+    #[error(transparent)]
+    InvalidCesr(#[from] MatterBuildError),
+    /// The CESR primitive is not a digest.
+    #[error(transparent)]
+    NotDigestCode(#[from] ValidationError),
+}
+
+impl Said<'static> {
+    /// The scheme and namespace of a SAID URN.
+    pub const URN_PREFIX: &'static str = "urn:said:";
+
+    /// Reads a `urn:said:<qb64>` URN. The qb64 digest must be all that
+    /// follows the prefix: no query, fragment or whitespace.
+    ///
+    /// # Errors
+    ///
+    /// The [`SaidUrnError`] naming the part of the URN that is malformed.
+    pub fn from_urn(urn: &str) -> Result<Self, SaidUrnError> {
+        let qb64 = urn
+            .strip_prefix(Self::URN_PREFIX)
+            .ok_or(SaidUrnError::MissingPrefix)?;
+        if qb64.is_empty() {
+            return Err(SaidUrnError::EmptyDigest);
+        }
+        // Both checks precede decoding, so what is decoded and allocated is
+        // one fixed-size digest, however long a payload the URN declares.
+        let code =
+            MatterCode::from_base64_stream(qb64.as_bytes()).map_err(MatterBuildError::from)?;
+        DigestCode::try_from(code)?;
+        let size = MatterCode::frame_size(qb64.as_bytes())?;
+        if let Some(count @ 1..) = qb64.len().checked_sub(size) {
+            return Err(SaidUrnError::TrailingCharacters { count });
+        }
+        let matter = MatterBuilder::new().from_qualified_base64(qb64.as_bytes())?;
+        Ok(Self(matter.narrow()?.into_static()))
+    }
+}
+
+impl Said<'_> {
+    /// This SAID as a `urn:said:<qb64>` URN.
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        format!("{}{}", Said::URN_PREFIX, self.to_qb64())
+    }
+}
 
 #[cfg(test)]
 mod tests {

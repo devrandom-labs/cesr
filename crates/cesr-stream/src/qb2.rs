@@ -18,6 +18,8 @@
 //! should enforce its byte policy before allocating the conversion output;
 //! the typed parser enforces its own `FrameLimits` afterward. The public
 //! signed-message regression is `keri-codec/tests/a25_wire.rs`.
+//!
+//! [`Qb2::encode`]: cesr::b64::Qb2::encode
 
 pub use cesr::b64::{Qb2, Qb64};
 

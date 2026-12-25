@@ -923,7 +923,7 @@ impl MatterCode {
             SizeType::Small if size < 64_usize.pow(4) => {
                 promote_small_to_large(*self, &LARGE_VAR_SIZES, lead, 4)
             }
-            SizeType::Large if size < (64_usize.pow(4) - 1) => {
+            SizeType::Large if size < 64_usize.pow(4) => {
                 promote_same_size(*self, &LARGE_VAR_SIZES, lead, 4)
             }
             _ => Err(ValidationError::IncompatiblePromotion(self.to_string())),
@@ -1323,6 +1323,21 @@ mod tests {
         64_usize.pow(4) + 1,
         0,
         Err(ValidationError::IncompatiblePromotion("4A".to_owned()))
+    )]
+    // keripy admits `size <= 64 ** 4 - 1` for both (`coring.py:1018`, `:1028`).
+    #[case(MatterCode::StrB64_L0, 16_777_215, 0, Ok(MatterCode::StrB64Big_L0))]
+    #[case(MatterCode::StrB64Big_L0, 16_777_215, 0, Ok(MatterCode::StrB64Big_L0))]
+    #[case(
+        MatterCode::StrB64_L0,
+        16_777_216,
+        0,
+        Err(ValidationError::IncompatiblePromotion("4A".to_owned()))
+    )]
+    #[case(
+        MatterCode::StrB64Big_L0,
+        16_777_216,
+        0,
+        Err(ValidationError::IncompatiblePromotion("7AAA".to_owned()))
     )]
     #[case(
         MatterCode::StrB64_L1,

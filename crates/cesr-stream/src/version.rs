@@ -4,7 +4,7 @@
 //! are used as type parameters on [`CesrEncode`] to guarantee at compile time
 //! that a group is only encoded with a compatible counter code table.
 //!
-//! [`CesrEncode`]: crate::encode::CesrEncode
+//! [`CesrEncode`]: crate::version::CesrEncode
 
 use bytes::BytesMut;
 
@@ -53,8 +53,9 @@ pub trait CesrEncode<V: Version> {
     /// # Errors
     ///
     /// Returns [`ParseError::CountExceedsCapacity`] if the count does not fit
-    /// in the counter's soft field, or [`ParseError::VersionMismatch`] if a
-    /// V2-only group is encoded with V1 counters.
+    /// in the counter's soft field, or [`ParseError::VersionMismatch`] if the
+    /// group's payload is written in the other CESR version and its family
+    /// is not [`VERSION_NEUTRAL`](crate::group::GroupKind::VERSION_NEUTRAL).
     fn encode_cesr(&self, dst: &mut BytesMut) -> Result<(), ParseError>;
 }
 

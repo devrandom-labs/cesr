@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `Group` and `Frame` know the CESR version their payload is written in
+  (`version()`), and encoding one with the other version's counters is
+  `ParseError::VersionMismatch`. It put a CESR 2.00 sequence number (`MAAA`)
+  in a CESR 1.00 `-G`. `ControllerIdxSigs`, `WitnessIdxSigs` and
+  `NonTransReceiptCouples` have one payload in both versions and still encode
+  with either.
+- `ParseError::VersionMismatch` has `group_version` and `target_version` in
+  place of `version`.
+- `SealSourceTriples` reads a self-addressing (`E...`) prefix as well as a
+  basic one, as keripy does. The prefix element is a `Matter<MatterCode>`
+  instead of a `Prefixer`.
+- `BlindedStateQuadruples`, `BoundStateSextuples` and `TypedMediaQuadruples`
+  yield the structs `BlindedStateQuadruple`, `BoundStateSextuple` and
+  `TypedMediaQuadruple`, with named fields, instead of tuples.
+- `ParseError::Number` reports a number that has no primitive, or a primitive
+  that holds no number. Its `source()` is the `NumberError`.
+
+### Added
+
+- Constructors for the groups a sender writes:
+  `SealSourceCouples::{from_couples, from_v1_couples, from_v2_couples}`,
+  `SealSourceTriples::{from_triples, from_v1_triples, from_v2_triples}`,
+  `BlindedStateQuadruples::from_quadruples`,
+  `BoundStateSextuples::from_sextuples`,
+  `TypedMediaQuadruples::from_quadruples`, `Frame::from_raw_bytes` and
+  `PathedMaterialCouples::from_pathed_material`. `from_couples` and
+  `from_triples` take the version from the sequence number codes and reject a
+  group that mixes them.
+
 ## [0.8.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.7.0...cesr-stream-v0.8.0) - 2026-12-22
 
 ### Added

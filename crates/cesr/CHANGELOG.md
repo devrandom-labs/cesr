@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `MatterBuilder` builds variable-size codes from raw bytes: `build` derives
+  the soft size field instead of failing with
+  `ValidationError::InvalidSizingOperation`, and `with_raw` accepts empty
+  bytes for the codes without lead bytes (`4BAA`). A code whose lead or size
+  field does not fit the bytes is refused with the new
+  `ValidationError::VariableCodeMismatch`.
+- `Labeler::text` rejects a `StrB64` payload whose prepad is not zero with the
+  new `LabelerTextError::NonZeroPrepad`; it dropped the prepad unread, so two
+  payloads read as one text.
+
+### Added
+
+- `Pather` (`PatherCode`, `PathRoot`, `PathGrammar`, `PatherError`): SAD paths
+  and message routes, matching keripy `Pather` (`core/coring.py`, pin
+  `de59bc7d`). The relative path of no parts is `4AAA`.
+- `crypto::PublicJwk`: the JSON Web Key form of Ed25519, P-256, secp256k1 and
+  ML-DSA-44/65/87 verification keys (RFC 8037, RFC 7518, RFC 8812, RFC 9964),
+  with RFC 7638 canonical JSON and SHA-256 thumbprints. `JwkError`.
+- External ECDSA encodings on `Secp256r1` and `Secp256k1`:
+  `signature_from_der_low_s`, `normalize_signature_low_s`,
+  `compress_sec1_public_key`, `public_key_from_affine_coords` and
+  `public_key_affine_coords` (`EcAffineCoords`).
+- `SignatureAlgorithm::{cigar_from_raw, siger_from_raw, verfer_from_raw}` wrap
+  material from an external signer; `KeyTransferability`.
+- `Seqner::{to_v1_matter, to_v2_matter, from_matter}`: both wire forms of a
+  sequence number. `NoncerCode::Salt_128` names the CESR 1.00 one.
+- `Matter::to_qb2`, `Matter::to_wide` and
+  `MatterBuilder::from_qualified_binary`.
+
+### Fixed
+
+- `Secp256r1` and `Secp256k1` verification rejects a key tagged `0x05`, the
+  SEC 1 compact form. CESR keys are compressed points (`0x02`, `0x03`).
+- A big variable-size code holds 16 777 215 quadlets (`64^4 - 1`), the most
+  its size field can spell; promotion refused that size.
+- The CESR 2.00 counter documentation says that every count is of quadlets,
+  not of elements.
+
 ## [0.13.0](https://github.com/devrandom-labs/cesr/compare/cesr-rs-v0.12.0...cesr-rs-v0.13.0) - 2026-12-22
 
 ### Added

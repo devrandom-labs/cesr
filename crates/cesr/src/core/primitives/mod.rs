@@ -12,13 +12,17 @@ mod labeler;
 pub mod number;
 /// The ordinal-whole-number contract shared by `cesr` integer primitives.
 pub mod ordinal;
+/// Path and route primitive for SAD paths and message routes.
+pub mod pather;
 /// Sequence number primitive wrapping [`Number`].
 pub mod seqner;
 /// Indexed signature primitive with optional verfer attachment.
 pub mod siger;
+/// Variable-size `StrB64`/`Bytes` payload encoding shared by text primitives.
+mod variable;
 use crate::core::matter::code::{
-    DigestCode, LabelerCode, NoncerCode, SeedCode, SignatureCode, TexterCode, VerKeyCode,
-    VerserCode,
+    DigestCode, LabelerCode, NoncerCode, PatherCode, SeedCode, SignatureCode, TexterCode,
+    VerKeyCode, VerserCode,
 };
 use crate::core::matter::matter::Matter;
 
@@ -26,6 +30,7 @@ pub use dater::Dater;
 pub use labeler::LabelerTextError;
 pub use number::{Number, NumberError};
 pub use ordinal::Ordinal;
+pub use pather::{PathGrammar, PathRoot, PatherError};
 pub use seqner::Seqner;
 pub use siger::Siger;
 
@@ -55,6 +60,9 @@ pub type Noncer<'a> = Matter<'a, NoncerCode>;
 
 /// Label primitive — field name or tag
 pub type Labeler<'a> = Matter<'a, LabelerCode>;
+
+/// Path primitive — SAD path or message route
+pub type Pather<'a> = Matter<'a, PatherCode>;
 
 /// Text primitive — variable-length byte string
 pub type Texter<'a> = Matter<'a, TexterCode>;

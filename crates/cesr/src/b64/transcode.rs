@@ -4,9 +4,11 @@
 //! the verbs hang off the value being converted, each offering an owned result
 //! and a `*_into` variant that appends into a caller buffer (hot paths reuse one
 //! allocation). The per-block 3↔4 transform is factored into the private
-//! [`decode_block`]/[`encode_block`] helpers. This is a separate routine from
-//! [`super::binary::encode_binary`], which encodes a single primitive to an exact
+//! `decode_block`/`encode_block` helpers. This is a separate routine from
+//! [`encode_binary`], which encodes a single primitive to an exact
 //! character count and must handle arbitrary (non-block-aligned) output lengths.
+//!
+//! [`encode_binary`]: crate::b64::encode_binary
 
 #[cfg(feature = "alloc")]
 #[allow(
