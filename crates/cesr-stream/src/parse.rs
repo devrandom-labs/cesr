@@ -225,16 +225,22 @@ impl<'a> TextStream<'a> {
         &mut self,
     ) -> Result<Matter<'static, MatterCode>, ParseError> {
         let matter = self.read_matter()?;
-        if VerKeyCode::try_from(*matter.code()).is_ok() {
-            return Ok(matter);
+        Self::check_identifier_prefix(*matter.code())?;
+        Ok(matter)
+    }
+
+    /// Checks that `code` derives an identifier prefix, for the reader and
+    /// the group constructors alike.
+    pub(crate) fn check_identifier_prefix(code: MatterCode) -> Result<(), ParseError> {
+        if VerKeyCode::try_from(code).is_ok() {
+            return Ok(());
         }
-        match DigestCode::try_from(*matter.code()) {
-            Ok(_) => Ok(matter),
-            Err(e) => Err(ParseError::UnexpectedCodeType {
+        DigestCode::try_from(code)
+            .map(drop)
+            .map_err(|e| ParseError::UnexpectedCodeType {
                 expected: "VerKeyCode or DigestCode",
                 source: e,
-            }),
-        }
+            })
     }
 
     /// Read a Diger (digest).
@@ -315,7 +321,7 @@ impl<'a> TextStream<'a> {
     }
 
     /// Read a Number (unsigned integer): a Matter narrowed to `NumberCode`,
-    /// with the raw big-endian bytes converted to a `u128` value.
+    /// with the raw big-endian bytes converted via checked `Number::try_from`.
     pub(crate) fn read_number(&mut self) -> Result<Number, ParseError> {
         let matter = self.read_matter()?;
         let narrowed =
@@ -325,12 +331,7 @@ impl<'a> TextStream<'a> {
                     expected: "NumberCode",
                     source: e,
                 })?;
-        let raw = narrowed.raw();
-        let mut value: u128 = 0;
-        for &byte in raw {
-            value = (value << 8) | u128::from(byte);
-        }
-        Ok(Number::with_code(*narrowed.code(), value))
+        Ok(Number::try_from(&narrowed)?)
     }
 
     // ── Lenient skips (framing grammar) ──────────────────────────────────

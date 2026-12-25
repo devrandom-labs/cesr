@@ -10,11 +10,14 @@ use cesr::b64::error::Error as CesrUtilsError;
 use cesr::core::counter::code::CounterCodeError;
 use cesr::core::indexer::error::IndexerParseError;
 use cesr::core::indexer::error::IndexerValidationError;
+use cesr::core::matter::error::MatterBuildError;
 use cesr::core::matter::error::ParsingError;
 use cesr::core::matter::error::ValidationError;
+use cesr::core::primitives::NumberError;
 use cesr::core::version::CesrVersion;
 use cesr::core::version::SerializationKind;
 use cesr::core::version::VersionError;
+use core::ops::Deref;
 use core::str::Utf8Error;
 
 /// Which span computation failed.
@@ -86,6 +89,23 @@ impl SpanKind {
 impl core::fmt::Display for SpanKind {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// A heap-allocated [`NumberError`].
+///
+/// Deliberately not an [`Error`](core::error::Error) itself, unlike
+/// `Box<NumberError>`: as the source of [`ParseError::Number`] a box would be
+/// the error `source()` returns, and downcasting to [`NumberError`] would
+/// fail.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BoxedNumberError(Box<NumberError>);
+
+impl Deref for BoxedNumberError {
+    type Target = NumberError;
+
+    fn deref(&self) -> &NumberError {
+        &self.0
     }
 }
 
@@ -275,13 +295,17 @@ pub enum ParseError {
         major: u32,
     },
 
-    /// A V2-only group type was encoded with V1 counter codes.
-    #[error("{group} cannot be encoded with {version:?} counters")]
+    /// Material written in one CESR version was combined with the other: a
+    /// group encoded with counters its payload is not written for, or an
+    /// element added to a group of the other version.
+    #[error("{group} written in CESR {group_version:?} cannot be combined with {target_version:?}")]
     VersionMismatch {
         /// Name of the group type.
         group: &'static str,
-        /// The counter version that was attempted.
-        version: CesrVersion,
+        /// The version the group's payload is written in.
+        group_version: CesrVersion,
+        /// The version of the counters or element it was combined with.
+        target_version: CesrVersion,
     },
 
     /// No version string was found within the search range.
@@ -313,6 +337,13 @@ pub enum ParseError {
     /// for why this is `#[source]` rather than `#[error(transparent)]`.
     #[error("{0}")]
     MatterValidation(#[source] ValidationError),
+
+    /// A number has no primitive under its code, or a primitive holds no
+    /// number. See [`Self::Matter`] for why this is `#[source]` rather than
+    /// `#[error(transparent)]`; the source is boxed because its `u128` would
+    /// grow every [`ParseError`].
+    #[error("{}", **.0)]
+    Number(#[source] BoxedNumberError),
 
     /// An indexed primitive failed to parse. See [`Self::Matter`] for why
     /// this is `#[source]` rather than `#[error(transparent)]`.
@@ -360,6 +391,21 @@ impl From<ParsingError> for ParseError {
 impl From<ValidationError> for ParseError {
     fn from(e: ValidationError) -> Self {
         Self::MatterValidation(e)
+    }
+}
+
+impl From<MatterBuildError> for ParseError {
+    fn from(e: MatterBuildError) -> Self {
+        match e {
+            MatterBuildError::Parsing(parsing) => Self::from(parsing),
+            MatterBuildError::Validation(validation) => Self::from(validation),
+        }
+    }
+}
+
+impl From<NumberError> for ParseError {
+    fn from(e: NumberError) -> Self {
+        Self::Number(BoxedNumberError(Box::new(e)))
     }
 }
 
@@ -657,10 +703,11 @@ mod tests {
         assert_eq!(
             ParseError::VersionMismatch {
                 group: "V2-only group type",
-                version: CesrVersion::V1,
+                group_version: CesrVersion::V2,
+                target_version: CesrVersion::V1,
             }
             .to_string(),
-            "V2-only group type cannot be encoded with V1 counters"
+            "V2-only group type written in CESR V2 cannot be combined with V1"
         );
     }
 
@@ -726,6 +773,19 @@ mod tests {
         .into();
         let src = e.source().expect("MatterValidation must expose a source");
         assert!(src.downcast_ref::<ValidationError>().is_some());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn number_displays_and_exposes_the_number_error_itself() {
+        use std::error::Error as StdError;
+
+        let e = ParseError::from(NumberError::ExceedsU128);
+        assert_eq!(e.to_string(), "number primitive exceeds u128");
+        assert_eq!(
+            e.source().and_then(|src| src.downcast_ref::<NumberError>()),
+            Some(&NumberError::ExceedsU128)
+        );
     }
 
     // The original design discarded `Utf8Error` on the (false) assumption it
@@ -838,6 +898,12 @@ mod tests {
                 max: 63,
             }),
             ParseError::Base64(CesrUtilsError::IntegerOverflow),
+            ParseError::from(NumberError::ExceedsU128),
+            ParseError::VersionMismatch {
+                group: "x",
+                group_version: CesrVersion::V1,
+                target_version: CesrVersion::V2,
+            },
             ParseError::InvalidUtf8 {
                 field: "x",
                 source: utf8_err,

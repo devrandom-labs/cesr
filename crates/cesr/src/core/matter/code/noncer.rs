@@ -45,6 +45,16 @@ pub enum NoncerCode {
     SHA2_512,
 }
 
+impl NoncerCode {
+    /// Keripy's table name for [`Salt128`](Self::Salt128) (`0A`), the code
+    /// that also carries a CESR 1.00 sequence number.
+    #[allow(
+        non_upper_case_globals,
+        reason = "names a code, matching the variants and keripy's `Salt_128`"
+    )]
+    pub const Salt_128: Self = Self::Salt128;
+}
+
 impl Sealed for NoncerCode {}
 
 impl CesrCode for NoncerCode {

@@ -53,9 +53,9 @@ pub enum CounterCodeV1 {
     TransLastIdxSigGroups,
     /// `-I` — Seal source triples (element count).
     SealSourceTriples,
-    /// `-L` — Pathed material couples (element count).
+    /// `-L` — Pathed material couples (quadlet count).
     PathedMaterialCouples,
-    /// `--L` — Big pathed material couples (element count).
+    /// `--L` — Big pathed material couples (quadlet count).
     BigPathedMaterialCouples,
     /// `-T` — Generic group (quadlet count).
     GenericGroup,

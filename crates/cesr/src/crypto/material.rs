@@ -5,7 +5,7 @@
 //! `Copy` arrays ([`CompactVerifyingKey`], the classical arms of
 //! [`SignaturePrimitive`]). ML-DSA public keys (1952/2592 bytes) and every
 //! post-quantum signature (3309–29792 bytes) are held in a reference-counted
-//! [`Bytes`] buffer whose length is fixed by the type ([`FixedBytes`]), so
+//! [`Bytes`](bytes::Bytes) buffer whose length is fixed by the type ([`FixedBytes`]), so
 //! moving or cloning the value never copies the material and the enums stay
 //! small enough to pass by value.
 

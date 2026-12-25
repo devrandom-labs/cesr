@@ -24,6 +24,11 @@
 //! Both frames enforce their fixed-width field invariants at construction,
 //! so rendering is infallible and `parse(render(x)) == x` holds by
 //! construction.
+//!
+//! [`Protocol`]: crate::core::version::Protocol
+//! [`SerializationKind`]: crate::core::version::SerializationKind
+//! [`VersionString`]: crate::core::version::VersionString
+//! [`VersionStringV2`]: crate::core::version::VersionStringV2
 
 use crate::b64::decode_int;
 use crate::b64::encode_int;
@@ -46,7 +51,7 @@ pub const VERSION_STRING_V2_LEN: usize = 19;
 /// Width of the V1 hex size field in characters.
 const SIZE_LEN: usize = 6;
 
-/// Largest event size encodable in the fixed [`SIZE_LEN`]-hex-digit size field.
+/// Largest event size encodable in the fixed `SIZE_LEN`-hex-digit size field.
 pub const VERSION_SIZE_MAX: u32 = 0x00FF_FFFF;
 
 /// Largest major/minor version encodable in one hex digit.

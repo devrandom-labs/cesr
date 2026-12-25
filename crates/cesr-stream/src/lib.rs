@@ -13,7 +13,7 @@
 //! element-counted group and `group::Frame<K>` every quadlet-counted framing
 //! group, each parameterized by a sealed kind (`GroupKind`/`FrameKind`) that
 //! declares the family's counter codes and element grammar. The concrete
-//! group types ([`ControllerIdxSigs`], `SealSourceCouples`, …) are type
+//! group types ([`ControllerIdxSigs`](group::ControllerIdxSigs), `SealSourceCouples`, …) are type
 //! aliases over those carriers, and the [`CesrEncode`] impls on the carriers
 //! make encoding a V2-only group with V1 counters a compile-time error.
 #![no_std]

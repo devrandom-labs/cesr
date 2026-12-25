@@ -10,6 +10,8 @@ pub mod matter_code;
 pub mod noncer;
 /// Typed CESR number codes (Short, Long, Tall, Big, Large, Great, Vast).
 pub mod number;
+/// Typed CESR pather (path/route) codes.
+pub mod pather;
 pub(crate) mod sealed;
 /// Typed CESR seed (private key) codes.
 pub mod seed;
@@ -28,6 +30,7 @@ pub use labeler::LabelerCode;
 pub use matter_code::MatterCode;
 pub use noncer::NoncerCode;
 pub use number::NumberCode;
+pub use pather::PatherCode;
 pub use seed::SeedCode;
 pub use signature::SignatureCode;
 pub use texter::TexterCode;

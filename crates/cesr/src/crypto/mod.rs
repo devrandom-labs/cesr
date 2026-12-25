@@ -11,8 +11,12 @@ use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 pub mod algo;
 /// Digest computation for all supported CESR hash algorithms.
 pub mod digest;
+/// External ECDSA signature and public-key encodings.
+pub mod ecdsa;
 /// Error types for signing, verification, key, and digest operations.
 pub mod error;
+/// JSON Web Key form of verification keys, with RFC 7638 thumbprints.
+pub mod jwk;
 /// Generic `KeyPair<A>` for Ed25519, secp256k1, and secp256r1.
 pub mod keypair;
 /// Validated, algorithm-tagged key and signature values.
@@ -33,15 +37,17 @@ pub mod verify;
 
 // Re-exports for convenience
 pub use algo::{
-    Algorithm, Ed25519, MlDsaParameterSet, Secp256k1, Secp256r1, SignatureAlgorithm,
-    SlhDsaParameterSet,
+    Algorithm, Ed25519, KeyTransferability, MlDsaParameterSet, Secp256k1, Secp256r1,
+    SignatureAlgorithm, SlhDsaParameterSet,
 };
 pub use digest::{DigestPrimitive, digest};
+pub use ecdsa::EcAffineCoords;
 pub use error::{
     ByteLengthError, CodeMismatchError, DigestError, DigestLengthError, IndexedVerifyError,
     KeyError, MaterialLengthError, MaterialVerifyError, MnemonicError, SaltError, SaltKeyError,
     SignatureError, VerificationError,
 };
+pub use jwk::{JwkError, PublicJwk};
 pub use keypair::KeyPair;
 pub use material::{CompactVerifyingKey, FixedBytes, SignaturePrimitive, VerifyingKeyMaterial};
 pub use ml_dsa::MlDsaSigningKey;

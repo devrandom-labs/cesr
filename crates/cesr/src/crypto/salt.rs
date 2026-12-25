@@ -6,7 +6,7 @@
 //! to keripy's `Salter.stretch` so a salt (or the passcode that produced it)
 //! yields the same keys — and therefore the same AID — in either stack.
 //!
-//! The raw salt is held in [`Zeroizing`] and never exposed by accessor; export
+//! The raw salt is held in [`Zeroizing`](zeroize::Zeroizing) and never exposed by accessor; export
 //! goes through [`Salt::primitive`] as a deliberate, visible act.
 
 mod bip39_words;

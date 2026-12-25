@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Said::from_urn`, `Said::to_urn` and `Said::URN_PREFIX`: the
+  `urn:said:<qb64>` form of a SAID. `from_urn` accepts exactly one digest;
+  `SaidUrnError` names what else it found (`MissingPrefix`, `EmptyDigest`,
+  `TrailingCharacters`, `InvalidCesr`, `NotDigestCode`).
+
 ## [0.7.0](https://github.com/devrandom-labs/cesr/compare/keri-events-v0.6.0...keri-events-v0.7.0) - 2026-12-22
 
 ### Added

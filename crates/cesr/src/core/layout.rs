@@ -26,6 +26,13 @@
 //! bytes and either domain for any valid layout — 0, 1 or 2 lead bytes, with
 //! or without code pad characters — and reject a non-zero pad bit or lead byte
 //! so no second encoding of the same raw value parses.
+//!
+//! [`Layout`]: crate::core::layout::Layout
+//! [`Layout::new`]: crate::core::layout::Layout::new
+//! [`Layout::write_qb64_body`]: crate::core::layout::Layout::write_qb64_body
+//! [`Layout::decode_qb64_body`]: crate::core::layout::Layout::decode_qb64_body
+//! [`Layout::qb2_raw`]: crate::core::layout::Layout::qb2_raw
+//! [`PrimitiveCodeSpec`]: crate::core::layout::PrimitiveCodeSpec
 
 #[allow(
     unused_imports,

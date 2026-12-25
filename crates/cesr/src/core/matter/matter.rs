@@ -5,7 +5,9 @@
 use super::code::{CesrCode, MatterCode};
 use super::error::ValidationError;
 use super::sizage::SizeType;
+use crate::b64::Qb64;
 use crate::b64::binary::ZeroLead;
+use crate::b64::error::Error as Base64Error;
 use alloc::borrow::Cow;
 #[cfg(feature = "alloc")]
 #[allow(
@@ -69,7 +71,7 @@ impl<C: CesrCode> Matter<'_, C> {
     ///
     /// Panics only on an internal-invariant break (a corrupt sizage table or a
     /// mis-sized output buffer) — impossible for any `Matter` built through the
-    /// validated builder. This mirrors [`Indexer::to_qb64`] and is the
+    /// validated builder. This mirrors [`Indexer::to_qb64`](crate::core::indexer::Indexer::to_qb64) and is the
     /// programmer-bug carve-out, not a data-validation path.
     #[must_use]
     pub fn to_qb64b(&self) -> Vec<u8> {
@@ -146,6 +148,29 @@ impl<C: CesrCode> Matter<'_, C> {
             unreachable!("qb64 bytes are ASCII (base64 alphabet + CESR code chars)")
         };
         s
+    }
+
+    /// Encodes this primitive into its qualified binary (qb2) CESR wire
+    /// format, the inverse of
+    /// [`from_qualified_binary`](super::builder::MatterBuilder::from_qualified_binary).
+    ///
+    /// # Errors
+    ///
+    /// [`Base64Error`] if the qb64 form does not transcode, which no
+    /// primitive built through the validated builder produces.
+    pub fn to_qb2(&self) -> Result<Vec<u8>, Base64Error> {
+        Qb64(&self.to_qb64b()).decode()
+    }
+
+    /// Borrows this typed primitive as an untyped `Matter<MatterCode>`, the
+    /// inverse of [`narrow`](Matter::narrow).
+    #[must_use]
+    pub fn to_wide(&self) -> Matter<'_, MatterCode> {
+        Matter::new(
+            self.code.to_matter_code(),
+            Cow::Borrowed(self.raw()),
+            Cow::Borrowed(self.soft()),
+        )
     }
 }
 

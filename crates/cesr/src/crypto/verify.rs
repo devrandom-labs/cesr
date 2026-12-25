@@ -16,7 +16,7 @@ use crate::crypto::signature::Signature;
 ///
 /// Generic over [`Signature`], so the *same* function verifies both non-indexed
 /// ([`Cigar`](crate::core::primitives::Cigar)) and indexed
-/// ([`Siger`](crate::core::primitives::Siger)) signatures — the caller never
+/// ([`Siger`]) signatures — the caller never
 /// branches on "indexed or not". It mirrors keripy's
 /// `siger.verfer.verify(siger.raw, ser)` while composing into lazy iterator
 /// chains over `stream`-parsed signature groups:
@@ -24,7 +24,7 @@ use crate::crypto::signature::Signature;
 ///
 /// `Ok(())` means valid. The check is strict: the signature's code must belong
 /// to `verfer`'s algorithm, otherwise [`CodeMismatchError`] is returned rather
-/// than a silent failure. (For a [`Siger`](crate::core::primitives::Siger) the
+/// than a silent failure. (For a [`Siger`] the
 /// index is CESR framing metadata and is not part of the signed payload.)
 ///
 /// # Errors
@@ -35,6 +35,9 @@ use crate::crypto::signature::Signature;
 /// [`VerificationError::Signature`] wrapping [`SignatureError::Invalid`] if
 /// the signature does not match — or another [`SignatureError`] if the key or
 /// signature bytes are malformed.
+///
+/// [`SignatureError`]: crate::crypto::error::SignatureError
+/// [`SignatureError::Invalid`]: crate::crypto::error::SignatureError::Invalid
 pub fn verify<S: Signature>(
     verfer: &Verfer<'_>,
     data: &[u8],

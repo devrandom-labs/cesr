@@ -84,7 +84,7 @@ pub use event::{
 pub use identifier::Identifier;
 pub use member_set::MemberSetError;
 pub use message_type::MessageType;
-pub use primitive::{BasicPrefix, Digest, Said, VerifyingKey};
+pub use primitive::{BasicPrefix, Digest, Said, SaidUrnError, VerifyingKey};
 pub use protocol::{ProtocolGenusVersion, RotationRevision};
 pub use receipt::Receipt;
 pub use role::Role;
