@@ -28,6 +28,7 @@
 use alloc::borrow::Cow;
 use core::fmt;
 
+use crate::codec::blindable::AcdcV2Version;
 use crate::codec::event::ParsedEvent;
 #[cfg(test)]
 use crate::error::{CodecError, SaidError};
@@ -58,9 +59,11 @@ use keri_events::{BasicPrefix, Identifier, KeriEvent, MessageType, Receipt, Said
 use crate::Exn;
 use crate::RoutedBody;
 
+mod blindable;
 mod frame;
 mod transposed;
 
+pub use blindable::BlindableTelMessage;
 pub use frame::{AttachmentRegion, CesrFrameLimits, FrameSpan, ParsedCesrFrame};
 pub use transposed::{
     EndorsementGroup, FirstSeenGroup, FirstSeenReplay, SadPathAttachment, TransposableAttachments,
@@ -400,6 +403,8 @@ pub enum Message<'a> {
     /// [`Message::parse_with_genus`] frames both; [`Message::parse`] frames
     /// KERI 1.0 bodies only.
     Routed(Box<RoutedMessage<'a>>),
+    /// An ACDC 2.00 blindable registry event message (`rip`/`bup`/`upd`).
+    BlindableTel(Box<BlindableTelMessage<'a>>),
 }
 
 impl<'a> Message<'a> {
@@ -477,6 +482,11 @@ impl<'a> Message<'a> {
         grammar: ExnAttachmentGrammar,
     ) -> Result<Self, MessageError> {
         let genus = grammar.genus();
+        if AcdcV2Version::peek_blindable_ilk(payload, json)?.is_some() {
+            return BlindableTelMessage::from_parts(payload, attachments, json, genus)
+                .map(|message| Self::BlindableTel(Box::new(message)))
+                .map_err(MessageError::BlindableTel);
+        }
         match ParsedEvent::peek_message_type(payload, json)? {
             MessageType::Rct => ReceiptMessage::from_parts(payload, attachments, json, genus)
                 .map(|message| Self::Receipt(Box::new(message)))

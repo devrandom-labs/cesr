@@ -24,6 +24,9 @@
 use alloc::{
     borrow::Cow, borrow::ToOwned, format, string::String, string::ToString, vec, vec::Vec,
 };
+use cesr::core::matter::builder::MatterBuilder;
+use cesr::core::matter::code::NoncerCode;
+use cesr::core::matter::error::ValidationError;
 use cesr::core::primitives::{Noncer, Number};
 use keri_events::acdc::{AcdcAttributes, AcdcField, AcdcFields, SadBlock};
 use keri_events::primitive::{BasicPrefix, Digest, Said, VerifyingKey};
@@ -734,10 +737,33 @@ fn lift_block_or_said<'a>(
 /// See [`deserialize_acdc`].
 fn build_acdc<'a>(p: &ParsedAcdc<'a>) -> Result<Acdc<'a>, CodecError> {
     let said = Field::new("d", p.said).decode::<Said>()?;
-    let nonce = p
-        .nonce
-        .map(|v| Field::new("u", v).decode::<Noncer>())
-        .transpose()?;
+    let nonce = match p.nonce {
+        None => None,
+        Some("") => {
+            let empty = MatterBuilder::new()
+                .with_code(NoncerCode::Empty)
+                .with_raw(Cow::<[u8]>::Borrowed(&[]))
+                .map_err(|source| InternalError::PlaceholderPrimitive {
+                    source: source.into(),
+                })?
+                .build()
+                .map_err(|source| InternalError::PlaceholderPrimitive { source })?;
+            Some(empty)
+        }
+        Some(wire) => {
+            let decoded = Field::new("u", wire).decode::<Noncer>()?;
+            if decoded.code() == &NoncerCode::Empty {
+                return Err(DeserializeError::InvalidPrimitive {
+                    field: "u",
+                    source: ValidationError::UnknownMatterCode(
+                        "empty ACDC nonce must be encoded as `\"\"`, not `\"1AAP\"`".to_owned(),
+                    ),
+                }
+                .into());
+            }
+            Some(decoded)
+        }
+    };
     let issuer = Field::new("i", p.issuer).decode::<Identifier>()?;
     let registry = p
         .registry

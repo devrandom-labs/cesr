@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `#![no_std]` + `alloc` `AcdcBuilder`, `AcdcDisclosure` (`Full`, `Compact`, `Metadata` emitting `"u":""` via `NoncerCode::Empty` and rejecting non-empty nonces with `BuilderError::MetadataForbidsNonEmptyNonce`, `Selective`), `SectionDisclosure`, `EdgeOperator` (`I2I`, `Di2I`, `Ni2I`), and `EdgeRule` for SAIDified targeted, untargeted, and dossier ACDC credentials (with `"u":""` wire encoding for `NoncerCode::Empty` in both top-level and `a` subject nonces).
+- `SadCodes::verify_nested_block` (verifying a block's single governing SAID slot — `d` when present, or digest `$id` when `d` is absent), iterative depth-bounded `SadCodes::verify_saidified_map` for V1 expanded rule/SAD trees, and `MostCompactForm::verify_saidified_map` for compact-form rule/field maps.
+- `CredentialSchema`, `#![no_std]` + `alloc` `SaidPinnedSchema` (`from_said`, `from_schema_bytes`), `SchemaError::CredentialSchemaMismatch`, `SchemaDisclosure` (`ExpandedOnly`, `Graduated`), and Draft 2020-12 support alongside Draft 7 in `VerifiedSchema` (gated behind `feature = "jsonschema"`, rejecting `$ref`, `$dynamicRef`, and `$recursiveRef` with `SchemaError::UnsupportedReference`).
+- `#![no_std]` + `alloc` RFC 8259 whitespace-tolerant `JsonObjectView` and `JsonValueView` backed by `serde_json` (`alloc`) with a `DeserializeSeed` visitor enforcing `JsonLimits` (`max_fields` across the whole document and `max_depth` capped at `MostCompactForm::MAX_DEPTH = 128`) and post-unescape unique object keys.
+- `SerializedExn::{frame_v1_with_pathed, frame_v2}`, `SerializedEvent::frame_tel_v1` (with `FrameError::NotTelEvent` guard), `SerializedAcdc::into_bytes`, and `ThresholdCodec::{encode_signing, decode_signing, encode_toad, decode_toad}`.
+- Blindable TEL builders (`BlindableRegistryInceptionBuilder`, `BlindedStateUpdateBuilder`, `BoundStateUpdateBuilder`), `SerializedBlindableEvent::{registry, sn, frame_v2}`, `BlindableTelMessage`, and `Message::BlindableTel` dispatch.
+- `IpexMessage::parse_any_revision` (KERI 1.0 and KERI 2.00 IPEX routes), `Exn::ipex_grant_blindable`, and `IpexGrant::blindable_iss`.
+
+### Changed
+
+- Moved `VerifiedSchema` from `feature = "std"` to opt-in `feature = "jsonschema"` (enabled by `default = ["std", "jsonschema"]`) so `#![no_std]` + `alloc` and `std`-only consumers do not compile the runtime JSON Schema validator; unified `SchemaDisclosure::ExpandedOnly` compact-section rejection (`a`, `e`, `r`) across `SaidPinnedSchema` and `VerifiedSchema`.
+
+### Fixed
+
+- ACDC nested-block SAID verification now blanks and verifies only each section's single governing SAID label (`$id` on `s` schemas, `d` on `ri`/`a`/`e`/`r` sections, and `d` before `$id` in `SadCodes::verify_nested_block`), and rejects non-string `d`/`$id` slots and non-empty non-digest `d` values with `SaidError::InvalidNestedSaid`.
+
 ## [0.11.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.10.0...keri-codec-v0.11.0) - 2026-12-22
 
 ### Added

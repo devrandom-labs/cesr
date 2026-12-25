@@ -66,6 +66,17 @@ impl VerifierKey for BasicPrefix<'_> {
     }
 }
 
+/// Evaluated signature subset and threshold verdict from [`Verifier::judge_with_keys`].
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "sibling authority module shares partial threshold evaluation without a public helper"
+)]
+pub(crate) struct ThresholdJudgment<'s> {
+    pub(crate) valid: Vec<&'s Siger<'s>>,
+    pub(crate) signers: ThresholdBitmask,
+    pub(crate) verdict: ThresholdVerdict,
+}
+
 /// Shared authentication work; associated methods respect the free-function ratchet.
 #[allow(
     clippy::redundant_pub_crate,
@@ -85,6 +96,27 @@ impl Verifier {
         bytes: &[u8],
         sigs: &'s [Siger<'s>],
     ) -> Result<Vec<&'s Siger<'s>>, Rejection> {
+        let judgment = Self::judge_with_keys(keys, threshold, bytes, sigs)?;
+        match judgment.verdict {
+            ThresholdVerdict::Satisfied => Ok(judgment.valid),
+            ThresholdVerdict::Unsatisfied => Err(Rejection::MissingSignatures {
+                verified: judgment.signers.positions().len(),
+            }),
+        }
+    }
+
+    /// Filter and verify `sigs` against `keys` without failing when the
+    /// verified subset falls short of `threshold`.
+    #[allow(
+        clippy::redundant_pub_crate,
+        reason = "sibling authority module shares partial threshold evaluation without a public helper"
+    )]
+    pub(crate) fn judge_with_keys<'s, K: VerifierKey>(
+        keys: &[K],
+        threshold: &SigningThreshold,
+        bytes: &[u8],
+        sigs: &'s [Siger<'s>],
+    ) -> Result<ThresholdJudgment<'s>, Rejection> {
         ThresholdBitmask::check_capacity(keys.len())?;
         let mut seen = SeenWireSignatures::default();
         let mut signers = ThresholdBitmask::new();
@@ -104,11 +136,11 @@ impl Verifier {
                 valid.push(sig);
             }
         }
-        match threshold.judge(signers) {
-            ThresholdVerdict::Satisfied => Ok(valid),
-            ThresholdVerdict::Unsatisfied => Err(Rejection::MissingSignatures {
-                verified: signers.positions().len(),
-            }),
-        }
+        let verdict = threshold.judge(signers);
+        Ok(ThresholdJudgment {
+            valid,
+            signers,
+            verdict,
+        })
     }
 }

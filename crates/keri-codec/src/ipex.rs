@@ -28,7 +28,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cesr::core::matter::code::{CesrCode, DigestCode};
-use cesr::core::version::CesrVersion;
+use cesr::core::version::{CesrVersion, Protocol, VersionField};
+use keri_events::BlindableTelEvent;
 use keri_events::Identifier;
 use keri_events::KeriEvent;
 use keri_events::ProtocolGenusVersion;
@@ -36,6 +37,7 @@ use keri_events::acdc::{Acdc, SadBlock};
 use keri_events::primitive::Said;
 use keri_events::tel::TelEvent;
 
+use crate::codec::field::Field;
 use crate::codec::scanner::Scanner;
 use crate::codec::{Encode, JsonWriter};
 use crate::exn::{Exn, ExnAttributes, ExnEmbeds, ExnRevision};
@@ -209,6 +211,10 @@ pub struct IpexGrant<'a> {
     acdc: Acdc<'a>,
     /// The credential's issuance TEL event, from the `e.iss` embed.
     iss: Option<TelEvent<'a>>,
+    /// The credential's blindable registry update (`bup` or `upd`), from the
+    /// `e.iss` embed when the credential is governed by an ACDC v2 blindable
+    /// registry.
+    blindable_iss: Option<BlindableTelEvent<'a>>,
     /// An anchoring KEL event's verified canonical body, from the `e.anc`
     /// embed. Stored as the body because `KeriEvent` exposes no derives —
     /// the typed event is validated at parse time and lifted on demand
@@ -241,6 +247,13 @@ impl IpexGrant<'_> {
     #[must_use]
     pub const fn iss(&self) -> Option<&TelEvent<'_>> {
         self.iss.as_ref()
+    }
+
+    /// The credential's blindable registry update (`bup` or `upd`), from the
+    /// `e.iss` embed when governed by a blindable registry.
+    #[must_use]
+    pub const fn blindable_iss(&self) -> Option<&BlindableTelEvent<'_>> {
+        self.blindable_iss.as_ref()
     }
 
     /// An anchoring KEL event's verified canonical body (from the `e.anc`
@@ -308,7 +321,7 @@ impl IpexSpurn<'_> {
 /// embeds, lifted from one [`Exn`] envelope.
 ///
 /// Parse from a deserialized envelope ([`IpexMessage::parse`]); build with
-/// the route's constructor ([`ipex_apply`] through [`ipex_spurn`]).
+/// the route's constructor ([`Exn::ipex_apply`] through [`Exn::ipex_spurn`]).
 #[allow(
     clippy::large_enum_variant,
     reason = "the six route payloads are the wire embeds' inline CESR models; the enum is matched once per message and never copied, so boxing would only add indirection"
@@ -359,6 +372,20 @@ impl<'a> IpexMessage<'a> {
         if exn.protocol() != ProtocolGenusVersion::Keri10 {
             return Err(VersionGrammarError::UnsupportedCesrVersion(CesrVersion::V2).into());
         }
+        Self::parse_any_revision(exn, limits)
+    }
+
+    /// Typed lift of one IPEX exn envelope in either KERI 1.0 or KERI 2.00
+    /// revision. Routes requiring an embedded credential (`offer`, `grant`)
+    /// fail with [`DeserializeError::MissingField`] on revisions without
+    /// embeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeserializeError::UnknownRoute`] for non-IPEX routes,
+    /// [`DeserializeError::MissingField`] when required embeds are absent, or
+    /// any canonical JSON / SAID error.
+    pub fn parse_any_revision(exn: &'a Exn<'a>, limits: JsonLimits) -> Result<Self, CodecError> {
         let route = IpexRoute::from_route(exn.route())
             .ok_or_else(|| DeserializeError::UnknownRoute(exn.route().to_owned()))?;
         let prior = exn.prior().cloned();
@@ -403,6 +430,7 @@ impl<'a> IpexMessage<'a> {
                     recipient,
                     acdc,
                     iss: embeds.iss,
+                    blindable_iss: embeds.blindable_iss,
                     anc: embeds.anc,
                     prior,
                 }))
@@ -423,6 +451,7 @@ impl<'a> IpexMessage<'a> {
 struct TypedEmbeds<'a> {
     acdc: Option<Acdc<'a>>,
     iss: Option<TelEvent<'a>>,
+    blindable_iss: Option<BlindableTelEvent<'a>>,
     anc: Option<SadBlock<'a>>,
 }
 
@@ -462,12 +491,14 @@ fn typed_embeds<'a>(
         return Ok(TypedEmbeds {
             acdc: None,
             iss: None,
+            blindable_iss: None,
             anc: None,
         });
     };
     let mut typed = TypedEmbeds {
         acdc: None,
         iss: None,
+        blindable_iss: None,
         anc: None,
     };
     for (label, block) in entries {
@@ -476,7 +507,12 @@ fn typed_embeds<'a>(
                 typed.acdc = Some(Acdc::deserialize(block.payload().as_bytes(), limits)?);
             }
             ("iss", IpexRoute::Grant) => {
-                typed.iss = Some(TelEvent::deserialize(block.payload().as_bytes(), limits)?);
+                let raw = block.payload().as_bytes();
+                if is_acdc_v2_head(raw) {
+                    typed.blindable_iss = Some(BlindableTelEvent::deserialize(raw, limits)?);
+                } else {
+                    typed.iss = Some(TelEvent::deserialize(raw, limits)?);
+                }
             }
             ("anc", IpexRoute::Grant) => {
                 // Typed validation only — the grant stores the verified
@@ -497,6 +533,14 @@ fn typed_embeds<'a>(
     Ok(typed)
 }
 
+fn is_acdc_v2_head(raw: &[u8]) -> bool {
+    raw.strip_prefix(b"{\"v\":\"")
+        .and_then(|tail| VersionField::parse(tail).ok())
+        .is_some_and(
+            |(field, _)| matches!(field, VersionField::V2(vs) if vs.proto() == Protocol::Acdc),
+        )
+}
+
 /// Strictly parse the apply payload `{m,s,a,i}` in wire order.
 ///
 /// # Errors
@@ -506,8 +550,6 @@ fn typed_embeds<'a>(
 fn apply_payload<'a>(
     sc: &mut Scanner<'a>,
 ) -> Result<(Cow<'a, str>, Said<'a>, SadBlock<'a>, Identifier<'a>), CodecError> {
-    use crate::codec::field::Field;
-
     sc.expect("{")?;
     sc.expect("\"m\":")?;
     let message = sc.json_text()?;
@@ -537,8 +579,6 @@ fn apply_payload<'a>(
 /// [`DeserializeError::NonCanonical`] on any deviation; [`CodecError`] for
 /// an undecodable identifier.
 fn grant_payload<'a>(sc: &mut Scanner<'a>) -> Result<(Cow<'a, str>, Identifier<'a>), CodecError> {
-    use crate::codec::field::Field;
-
     sc.expect("{")?;
     sc.expect("\"m\":")?;
     let message = sc.json_text()?;
@@ -636,7 +676,7 @@ impl Exn<'_> {
         limits: JsonLimits,
     ) -> Result<Exn<'static>, CodecError> {
         let payload = message_payload(message)?;
-        let embeds = embeds_map(&[("acdc", acdc)], limits)?;
+        let embeds = embeds_map(&[("acdc", acdc)], EmbedKind::V1Tel, limits)?;
         build_envelope(issuer, IpexRoute::Offer, dt, &payload, embeds, None, prior)
     }
 
@@ -706,7 +746,51 @@ impl Exn<'_> {
         if let Some(anc_block) = anc {
             labels.push(("anc", anc_block));
         }
-        let embeds = embeds_map(&labels, limits)?;
+        let embeds = embeds_map(&labels, EmbedKind::V1Tel, limits)?;
+        build_envelope(issuer, IpexRoute::Grant, dt, &payload, embeds, None, prior)
+    }
+
+    /// Build an `/ipex/grant` exn whose optional `iss` embed is an ACDC v2
+    /// blindable registry update (`bup` or `upd`).
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError`] when any embedded SAD fails typed deserialization/SAID
+    /// verification or when the embeds/envelope SAID cannot be computed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors the `ipex_grant` factory parameter list for blindable registries"
+    )]
+    pub fn ipex_grant_blindable(
+        issuer: &Identifier<'_>,
+        dt: &str,
+        message: &str,
+        recipient: &Identifier<'_>,
+        acdc: &SadBlock<'_>,
+        iss: Option<&SadBlock<'_>>,
+        anc: Option<&SadBlock<'_>>,
+        prior: Option<&Said<'_>>,
+        limits: JsonLimits,
+    ) -> Result<Exn<'static>, CodecError> {
+        let payload = render_payload(|buf| {
+            buf.push(b'{');
+            JsonWriter::write_str(buf, "m");
+            buf.push(b':');
+            JsonWriter::write_str(buf, message);
+            buf.push(b',');
+            JsonWriter::write_str(buf, "i");
+            buf.push(b':');
+            recipient.encode(buf);
+            buf.push(b'}');
+        })?;
+        let mut labels = vec![("acdc", acdc)];
+        if let Some(iss_block) = iss {
+            labels.push(("iss", iss_block));
+        }
+        if let Some(anc_block) = anc {
+            labels.push(("anc", anc_block));
+        }
+        let embeds = embeds_map(&labels, EmbedKind::BlindableTel, limits)?;
         build_envelope(issuer, IpexRoute::Grant, dt, &payload, embeds, None, prior)
     }
 
@@ -787,6 +871,13 @@ fn message_payload(message: &str) -> Result<String, CodecError> {
     })
 }
 
+/// Which TEL event grammar governs an embedded grant `"iss"` block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbedKind {
+    V1Tel,
+    BlindableTel,
+}
+
 /// Build the SAIDified embeds map for the labels, in wire order —
 /// `{"<label>":<payload>...,"d":<SAID>}` via the shared generic
 /// [`SadCodes::saidify`] path (the embeds map has no version string).
@@ -796,6 +887,7 @@ fn message_payload(message: &str) -> Result<String, CodecError> {
 /// [`CodecError`] when the map cannot be SAIDified.
 fn embeds_map(
     entries: &[(&str, &SadBlock<'_>)],
+    kind: EmbedKind,
     limits: JsonLimits,
 ) -> Result<ExnEmbeds<'static>, CodecError> {
     // Builders accept generic SadBlocks so hosts can pass exact embedded
@@ -806,16 +898,21 @@ fn embeds_map(
             "acdc" => {
                 Acdc::deserialize(block.payload().as_bytes(), limits)?;
             }
-            "iss" => {
-                TelEvent::deserialize(block.payload().as_bytes(), limits)?;
-            }
+            "iss" => match kind {
+                EmbedKind::V1Tel => {
+                    TelEvent::deserialize(block.payload().as_bytes(), limits)?;
+                }
+                EmbedKind::BlindableTel => {
+                    BlindableTelEvent::deserialize(block.payload().as_bytes(), limits)?;
+                }
+            },
             "anc" => {
                 KeriEvent::deserialize(block.payload().as_bytes(), limits)?;
             }
             _ => {
                 return Err(DeserializeError::UnknownEmbed {
                     route: IpexRoute::Grant.route().to_owned(),
-                    embed: label.to_owned(),
+                    embed: String::from(label),
                 }
                 .into());
             }

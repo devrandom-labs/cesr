@@ -29,19 +29,24 @@ use crate::error::{
     VersionGrammarError,
 };
 use crate::exn::Exn;
+use crate::message::TelSource;
 use crate::said::SadCodes;
 use crate::traits::Serialize;
 use bytes::BytesMut;
+use cesr::Pather;
 use cesr::core::counter::CounterCodeV1;
 use cesr::core::matter::code::CesrCode;
-use cesr::core::primitives::Saider;
-use cesr::core::version::{SerializationKind, VERSION_SIZE_MAX, VersionError, VersionField};
+use cesr::core::primitives::{Saider, Seqner};
+use cesr::core::version::{
+    CesrVersion, SerializationKind, VERSION_SIZE_MAX, VersionError, VersionField,
+};
 use cesr_stream::encode::EncodeCount;
 use cesr_stream::error::{ParseError, SpanKind};
 use cesr_stream::group::{
-    ControllerIdxSigs, NonTransReceiptCouples, TransIdxSigGroups, WitnessIdxSigs,
+    AttachmentGroup, ControllerIdxSigs, NonTransReceiptCouples, PathedMaterialCouples,
+    SealSourceCouples, TransIdxSigGroups, WitnessIdxSigs,
 };
-use cesr_stream::version::{CesrEncode, V1};
+use cesr_stream::version::{CesrEncode, V1, V2};
 
 // ---------------------------------------------------------------------------
 // The Serialize impls (the public write surface) over the single
@@ -164,12 +169,12 @@ impl Serialize for Receipt<'_> {
 /// render the body once with a placeholder in every digestive slot, then
 /// hand the buffer to the shared [`SadCodes::saidify`] core, which patches
 /// the version size, computes every digest, and splices. The digestive
-/// configuration comes from [`TelSadConfig::tel_sad_config`] — for `vcp`
+/// configuration comes from `TelSadConfig::tel_sad_config` — for `vcp`
 /// both `d` and `i` digest under one render (the registry identity IS the
 /// SAID, keripy's `makify` shape).
 ///
 /// The derivation code is the event's own `d` code
-/// ([`TelBodyRef::said_code`]): builders pin keripy's default (Blake3-256),
+/// (`TelBodyRef::said_code`): builders pin keripy's default (Blake3-256),
 /// parsed events re-serialize under their original algorithm.
 impl Serialize for TelEvent<'_> {
     type Output = SerializedEvent;
@@ -272,8 +277,9 @@ impl Serialize for Acdc<'_> {
 
 /// A fully serialized ACDC credential with computed SAID.
 ///
-/// Produced by the [`Serialize`] impl for [`Acdc`]; there is no public
-/// constructor.
+/// Produced by the [`Serialize`] impl for [`Acdc`] or [`crate::AcdcBuilder`];
+/// there is no public constructor.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerializedAcdc {
     pub(crate) raw: Vec<u8>,
     pub(crate) said: Said<'static>,
@@ -285,6 +291,12 @@ impl SerializedAcdc {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    /// Consume into the canonical JSON bytes.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.raw
     }
 
     /// The computed SAID for this credential.
@@ -389,16 +401,36 @@ impl SerializedExn {
     /// [`FrameError::Encode`] if a group count or the quadlet count
     /// exceeds its counter code's capacity.
     pub fn frame_v1(&self, sigs: &ControllerIdxSigs) -> Result<Vec<u8>, FrameError> {
-        let mut attachment = BytesMut::new();
-        if sigs.count() > 0 {
-            CesrEncode::<V1>::encode_cesr(sigs, &mut attachment)?;
-        }
-        if attachment.is_empty() {
+        self.frame_v1_with_pathed(sigs, &[])
+    }
+
+    /// Frames this envelope as a CESR V1 message (`-V` enclosure) with outer
+    /// controller indexed signatures (`-A`) followed by optional pathed
+    /// material couples (`-L`), one couple per `(path, material_qb64)` pair.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameError::MissingAuthenticator`] if `sigs` is empty, or
+    /// [`FrameError::Encode`] if any pathed material is empty/misaligned or a
+    /// counter exceeds capacity.
+    pub fn frame_v1_with_pathed(
+        &self,
+        sigs: &ControllerIdxSigs,
+        pathed: &[(&Pather<'_>, &[u8])],
+    ) -> Result<Vec<u8>, FrameError> {
+        if sigs.count() == 0 {
             return Err(FrameError::MissingAuthenticator);
         }
-        // Group qb64 is quadlet-aligned by construction; keripy still
-        // checks before counting (`eventing.py:1687-1689`), and so do we —
-        // a misaligned region must fail typed, never frame corrupt bytes.
+        let mut attachment = BytesMut::new();
+        CesrEncode::<V1>::encode_cesr(sigs, &mut attachment)?;
+        for &(path, material) in pathed {
+            if material.is_empty() {
+                return Err(FrameError::Encode(ParseError::Truncated { missing: 4 }));
+            }
+            let group =
+                PathedMaterialCouples::from_pathed_material(path, material, CesrVersion::V1)?;
+            CesrEncode::<V1>::encode_cesr(&group, &mut attachment)?;
+        }
         if !attachment.len().is_multiple_of(4) {
             return Err(FrameError::Encode(ParseError::Misaligned {
                 len: attachment.len(),
@@ -412,6 +444,40 @@ impl SerializedExn {
         msg.extend_from_slice(&counter);
         msg.extend_from_slice(&attachment);
         Ok(msg)
+    }
+
+    /// Frames this envelope as a CESR genus 2.00 message (`-C` / `--C`
+    /// enclosure) with outer controller indexed signatures (`-K`) followed by
+    /// optional pathed material couples (`-P`), one couple per `(path,
+    /// material_qb64)` pair.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameError::MissingAuthenticator`] if `sigs` is empty, or
+    /// [`FrameError::Encode`] if any pathed material is empty/misaligned or a
+    /// counter exceeds capacity.
+    pub fn frame_v2(
+        &self,
+        sigs: &ControllerIdxSigs,
+        pathed: &[(&Pather<'_>, &[u8])],
+    ) -> Result<Vec<u8>, FrameError> {
+        if sigs.count() == 0 {
+            return Err(FrameError::MissingAuthenticator);
+        }
+        let mut attachment = BytesMut::new();
+        CesrEncode::<V2>::encode_cesr(sigs, &mut attachment)?;
+        for &(path, material) in pathed {
+            if material.is_empty() {
+                return Err(FrameError::Encode(ParseError::Truncated { missing: 4 }));
+            }
+            let group =
+                PathedMaterialCouples::from_pathed_material(path, material, CesrVersion::V2)?;
+            CesrEncode::<V2>::encode_cesr(&group, &mut attachment)?;
+        }
+        let wrapped = AttachmentGroup::from_raw_bytes(attachment.freeze(), CesrVersion::V2)?;
+        let mut out = BytesMut::from(self.raw.as_slice());
+        CesrEncode::<V2>::encode_cesr(&wrapped, &mut out)?;
+        Ok(out.to_vec())
     }
 }
 
@@ -742,7 +808,7 @@ impl<'e> EventRef<'e> {
 
 /// A fully serialized KERI event with computed SAID.
 ///
-/// Produced by [`EventRef::serialize`]; there is no public constructor.
+/// Produced by `EventRef::serialize`; there is no public constructor.
 pub struct SerializedEvent {
     pub(crate) raw: Vec<u8>,
     pub(crate) said: Said<'static>,
@@ -841,6 +907,63 @@ impl SerializedEvent {
         // Group qb64 is quadlet-aligned by construction; keripy still
         // checks before counting (`eventing.py:1687-1689`), and so do we —
         // a misaligned region must fail typed, never frame corrupt bytes.
+        if !attachment.len().is_multiple_of(4) {
+            return Err(FrameError::Encode(ParseError::Misaligned {
+                len: attachment.len(),
+                unit: 4,
+            }));
+        }
+        let quadlets = u32::try_from(attachment.len() / 4)
+            .map_err(|_| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
+        let counter = CounterCodeV1::AttachmentGroup.encode_count_auto(quadlets)?;
+        let mut msg = self.raw.clone();
+        msg.extend_from_slice(&counter);
+        msg.extend_from_slice(&attachment);
+        Ok(msg)
+    }
+
+    /// Frames a V1 TEL registry event (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`)
+    /// with optional issuer controller signatures (`-A`), anchoring KEL source
+    /// couple (`-G` with 24-character `0A...` `Salt_128` sequence number), and
+    /// backer indexed receipts (`-B`) inside one `-V` attachment group.
+    ///
+    /// At least one attachment group must be non-empty (`source`, non-empty
+    /// `sigs`, or non-empty `backer_sigs`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameError::NotTelEvent`] if this serialized body is not a
+    /// TEL event, [`FrameError::MissingAuthenticator`] when all three
+    /// attachment inputs are absent/empty, or [`FrameError::Encode`] on counter
+    /// overflow.
+    pub fn frame_tel_v1(
+        &self,
+        sigs: Option<&ControllerIdxSigs>,
+        source: Option<&TelSource<'_>>,
+        backer_sigs: Option<&WitnessIdxSigs>,
+    ) -> Result<Vec<u8>, FrameError> {
+        if !self.message_type().is_tel() {
+            return Err(FrameError::NotTelEvent {
+                found: self.message_type(),
+            });
+        }
+        let mut attachment = BytesMut::new();
+        if let Some(controller_sigs) = sigs.filter(|s| s.count() > 0) {
+            CesrEncode::<V1>::encode_cesr(controller_sigs, &mut attachment)?;
+        }
+        if let Some(src) = source {
+            let couples = SealSourceCouples::from_v1_couples(&[(
+                Seqner::new(src.sn().value()),
+                src.said().as_matter().clone(),
+            )])?;
+            CesrEncode::<V1>::encode_cesr(&couples, &mut attachment)?;
+        }
+        if let Some(backers) = backer_sigs.filter(|b| b.count() > 0) {
+            CesrEncode::<V1>::encode_cesr(backers, &mut attachment)?;
+        }
+        if attachment.is_empty() {
+            return Err(FrameError::MissingAuthenticator);
+        }
         if !attachment.len().is_multiple_of(4) {
             return Err(FrameError::Encode(ParseError::Misaligned {
                 len: attachment.len(),

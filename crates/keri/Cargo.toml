@@ -19,13 +19,11 @@ default = ["std"]
 std = ["cesr/std", "keri-events/std"]
 alloc = ["cesr/alloc", "keri-events/alloc", "keri-codec?/alloc"]
 # Optional wire-edge adapter (the #128 "optional edge"): enables the
-# `keri-codec` crate so a parsed `keri_codec::EventMessage` converts straight
-# into `Signed`. Default features retain the sans-io core: it verifies exact
-# supplied bytes but does not parse the wire or depend on `keri-codec`.
+# `keri-codec` crate (`#![no_std]` + `alloc`) for wire framing, SAID-pinned
+# credential/DAG verification, and IPEX conversation state machines.
 wire = ["dep:keri-codec", "alloc"]
-# Schema and transitive chain verification is a separate opt-in edge. The
-# default core and ordinary wire feature do not pull JSON Schema dependencies.
-credential-verification = ["std", "wire", "keri-codec/std", "dep:serde_json"]
+# Full Draft 7 / Draft 2020-12 JSON Schema verification edge (`std` + `keri-codec/jsonschema`).
+credential-verification = ["std", "wire", "keri-codec/jsonschema"]
 
 [dependencies]
 # PUBLIC API ONLY. Must NOT enable cesr's `internals` or `test-utils` features
@@ -43,7 +41,6 @@ keri-codec = { path = "../keri-codec", version = "0.11", default-features = fals
 keri-events = { path = "../keri-events", version = "0.7", default-features = false, features = [
     "alloc",
 ] }
-serde_json = { version = "1.0.149", default-features = false, features = ["std"], optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

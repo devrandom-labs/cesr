@@ -22,6 +22,10 @@ use cesr::core::primitives::Prefixer;
 use cesr::core::primitives::Saider;
 use keri_events::SigningThreshold;
 
+/// ACDC v1 credential builder and disclosure forms.
+pub(crate) mod acdc;
+/// ACDC v2 blindable registry event builders.
+pub(crate) mod blindable;
 /// Inception event builder.
 pub(crate) mod icp;
 /// Interaction event builder.
@@ -37,6 +41,10 @@ mod establishment;
 /// Witness-set validation shared by the establishment-event builders.
 mod witness;
 
+pub use acdc::{AcdcBuilder, AcdcDisclosure, EdgeOperator, EdgeRule, SectionDisclosure};
+pub use blindable::{
+    BlindableRegistryInceptionBuilder, BlindedStateUpdateBuilder, BoundStateUpdateBuilder,
+};
 pub use icp::{DelegatedInceptionBuilder, InceptionBuilder};
 pub use ixn::InteractionBuilder;
 pub use rot::{DelegatedRotationBuilder, RotationBuilder};

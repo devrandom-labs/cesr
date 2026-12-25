@@ -30,6 +30,7 @@ PROFILES = (
     ("keri-events", "alloc", "alloc"),
     ("keri-events", "", "default"),
     ("keri-codec", "alloc", "alloc"),
+    ("keri-codec", "std", "std"),
     ("keri-codec", "", "default"),
     ("keri-rs", "", "core"),
     ("keri-rs", "", "default"),
@@ -37,6 +38,11 @@ PROFILES = (
     ("keri-rs", "std,wire", "std-wire"),
     ("keri-rs", "credential-verification", "credential"),
 )
+# The only profiles whose resolved graph may contain the JSON Schema engine.
+JSONSCHEMA_PROFILES = {("keri-codec", "default"), ("keri-rs", "credential")}
+WORKSPACE_CRATES = {"cesr-rs", "cesr-stream", "keri-events", "keri-codec", "keri-rs"}
+# Crates that must never link with `std` in a no-std profile.
+NO_STD_CRATES = WORKSPACE_CRATES | {"serde", "serde_json"}
 
 
 # Unchecked constructors that exist only behind keri-events `test-utils`: each
@@ -72,23 +78,40 @@ def crate_path(package):
     return ROOT / "crates" / directory
 
 
-def check_resolution(project, package, label, features):
+def target_resolved_features(project, target):
+    """Target-only normal dependency graph and enabled features (Cargo v2/v3 resolver)."""
     command = [
-        "cargo", "metadata", "--offline", "--format-version", "1",
-        "--manifest-path", str(project / "Cargo.toml"),
+        "cargo", "tree", "--offline", "-e", "normal", "--prefix", "none",
+        "--format", "{p}||{f}", "--manifest-path", str(project / "Cargo.toml"),
     ]
+    if target:
+        command.extend(("--target", target))
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         print(result.stderr, file=sys.stderr)
+        return None
+    resolved = {}
+    for line in result.stdout.splitlines():
+        if "||" not in line:
+            continue
+        pkg_part, feat_part = line.split("||", 1)
+        tokens = pkg_part.strip().split()
+        if not tokens:
+            continue
+        name = tokens[0]
+        feats = {f for f in feat_part.strip().split(",") if f}
+        resolved.setdefault(name, set()).update(feats)
+    return resolved
+
+
+def check_resolution(project, package, label, features, target):
+    resolved = target_resolved_features(project, target)
+    if resolved is None:
         return False
-    metadata = json.loads(result.stdout)
-    names = {item["id"]: item["name"] for item in metadata["packages"]}
-    resolved = {
-        names[node["id"]]: set(node["features"])
-        for node in metadata["resolve"]["nodes"]
-        if names[node["id"]] in {"cesr-rs", "cesr-stream", "keri-events", "keri-codec", "keri-rs"}
-    }
+    linked = set(resolved.keys())
     errors = []
+    if (package, label) not in JSONSCHEMA_PROFILES and "jsonschema" in linked:
+        errors.append(f"{package} {label} pulled jsonschema")
     for sealed in ("cesr-rs", "keri-events"):
         if "test-utils" in resolved.get(sealed, set()):
             errors.append(f"production consumer enabled {sealed}/test-utils")
@@ -102,8 +125,8 @@ def check_resolution(project, package, label, features):
         if "crypto" in resolved.get("cesr-rs", set()):
             errors.append("alloc-only cesr-stream pulled crypto")
     if label != "default" and "std" not in features.split(",") and "credential-verification" not in features.split(","):
-        for dependency, enabled in resolved.items():
-            if "std" in enabled:
+        for dependency in sorted(NO_STD_CRATES & linked):
+            if "std" in resolved[dependency]:
                 errors.append(f"{dependency} enabled std in a no-std profile")
     if errors:
         print("; ".join(errors), file=sys.stderr, flush=True)
@@ -126,7 +149,7 @@ def check_profile(directory, package, features, label, target):
     if target:
         command.extend(("--target", target))
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    resolution_ok = check_resolution(project, package, label, features)
+    resolution_ok = check_resolution(project, package, label, features, target)
     status = "PASS" if result.returncode == 0 and resolution_ok else "FAIL"
     print(f"{package:12} {label:20} {target or 'host':26} {status}", flush=True)
     if result.returncode:
@@ -187,8 +210,8 @@ def main():
     args = parser.parse_args()
     packages = {package for package, _, label in PROFILES if label == "default"}
     unique_profiles = {(package, label) for package, _, label in PROFILES}
-    if len(PROFILES) != 17 or len(unique_profiles) != 17 or len(packages) != 5:
-        raise SystemExit("expected 17 unique profiles and one default for each of five crates")
+    if len(PROFILES) != 18 or len(unique_profiles) != 18 or len(packages) != 5:
+        raise SystemExit("expected 18 unique profiles and one default for each of five crates")
     os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "feature-matrix"))
     with tempfile.TemporaryDirectory(prefix="cesr-feature-matrix-") as temp:
         directory = Path(temp)

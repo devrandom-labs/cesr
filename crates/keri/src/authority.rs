@@ -76,6 +76,61 @@ impl<'e> Authority<'e> {
             sigs: Verifier::with_keys(self.keys, self.threshold, bytes, sigs)?,
         })
     }
+
+    /// Verify `sigs` over `bytes` against this authority's indexed keys,
+    /// returning the distinct verified indices and threshold verdict.
+    ///
+    /// Uses the same deduplication and out-of-range/invalid signature skipping
+    /// rules as [`Self::verify`], so `partial.verdict() ==
+    /// ThresholdVerdict::Satisfied` agrees with `self.verify(bytes,
+    /// sigs).is_ok()` on every input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Rejection::SignerCapacity`] if the key list exceeds
+    /// [`ThresholdBitmask::CAPACITY`].
+    pub fn verify_partial<'s>(
+        &self,
+        bytes: &[u8],
+        sigs: &'s [Siger<'s>],
+    ) -> Result<PartialVerification<'s>, Rejection> {
+        let judgment = Verifier::judge_with_keys(self.keys, self.threshold, bytes, sigs)?;
+        Ok(PartialVerification {
+            sigs: judgment.valid,
+            verified_indices: judgment.signers,
+            verdict: judgment.verdict,
+        })
+    }
+}
+
+/// Partial signature verification outcome from [`Authority::verify_partial`].
+#[derive(Debug, Clone)]
+pub struct PartialVerification<'s> {
+    sigs: Vec<&'s Siger<'s>>,
+    verified_indices: ThresholdBitmask,
+    verdict: ThresholdVerdict,
+}
+
+impl<'s> PartialVerification<'s> {
+    /// Validated, deduplicated signatures that verified against their indexed
+    /// controlling keys.
+    #[must_use]
+    pub fn sigs(&self) -> &[&'s Siger<'s>] {
+        &self.sigs
+    }
+
+    /// Bitmask of distinct controlling-key positions that produced a valid
+    /// signature.
+    #[must_use]
+    pub const fn verified_indices(&self) -> ThresholdBitmask {
+        self.verified_indices
+    }
+
+    /// Whether the distinct verified indices satisfy the authority's signing
+    /// threshold.
+    pub const fn verdict(&self) -> ThresholdVerdict {
+        self.verdict
+    }
 }
 
 /// A valid subset from one [`Authority::verify`] call.

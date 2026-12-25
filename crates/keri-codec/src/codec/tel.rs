@@ -602,6 +602,10 @@ impl<'a> From<&'a TelEvent<'a>> for TelBodyRef<'a> {
 /// dummied body). A trait on `MessageType`, not a free fn: the fn-ratchet
 /// budget is spent, and the TEL grammar module owns the wire law.
 pub(crate) trait TelSadConfig {
+    /// Whether this message type is one of the six V1 TEL registry ilks
+    /// (`vcp`, `vrt`, `iss`, `rev`, `bis`, `brv`).
+    fn is_tel(&self) -> bool;
+
     /// The digestive-field configuration for this ilk under one derivation
     /// code, or an error for a non-TEL ilk.
     ///
@@ -613,6 +617,13 @@ pub(crate) trait TelSadConfig {
 }
 
 impl TelSadConfig for MessageType {
+    fn is_tel(&self) -> bool {
+        matches!(
+            self,
+            Self::Vcp | Self::Vrt | Self::Iss | Self::Rev | Self::Bis | Self::Brv
+        )
+    }
+
     fn tel_sad_config(&self, code: DigestCode) -> Result<crate::SadCodes, CodecError> {
         // Static shape: labels are never the reserved `v`, and the pair
         // count is within `SadCodes` capacity — a rejection would be a

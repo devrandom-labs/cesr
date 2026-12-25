@@ -98,6 +98,9 @@ enum Nested {
     Recompute,
     /// Compared with its computed value unless empty.
     Verify,
+    /// Compared with its computed value even when empty (every declared `d`
+    /// must already carry its verified SAID).
+    VerifyStrict,
 }
 
 /// What a map being rendered is, which decides how its members are read.
@@ -396,10 +399,7 @@ impl<'a> Walk<'a> {
             value: claimed,
             span: source,
         } = self.scanner.json_string()?;
-        let code = Self::code(claimed).map_err(|cause| CompactSaidError::NonDigestiveSaid {
-            path: self.path(),
-            source: cause,
-        })?;
+        let code = self.code(claimed)?;
         let placeholder = code
             .placeholder()
             .map_err(|e| InternalError::PlaceholderPrimitive { source: e.into() })?;
@@ -417,15 +417,66 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// keripy `Mapper` said-code rule: the present value's code, Blake3-256
-    /// for an empty or unparseable value.
-    fn code(claimed: &str) -> Result<DigestCode, ValidationError> {
+    /// keripy `Mapper` said-code rule under recomputation (and for a message's
+    /// outer `d` before its version size is checked): the present value's code,
+    /// or Blake3-256 for an empty or unparseable value. Under strict map
+    /// verification and nested block verification, any non-empty `d` must be a
+    /// valid exact-width CESR digest.
+    fn code(&self, claimed: &str) -> Result<DigestCode, CodecError> {
+        match self.nested {
+            Nested::Recompute => Self::permissive_code(&self.path(), claimed),
+            Nested::Verify if self.open.len() == 1 => Self::permissive_code(&self.path(), claimed),
+            Nested::Verify | Nested::VerifyStrict if claimed.is_empty() => {
+                Ok(DigestCode::Blake3_256)
+            }
+            Nested::Verify | Nested::VerifyStrict => Self::strict_code(&self.path(), claimed),
+        }
+    }
+
+    fn permissive_code(path: &str, claimed: &str) -> Result<DigestCode, CodecError> {
         MatterBuilder::new()
             .from_qualified_base64(claimed.as_bytes())
             .ok()
+            .filter(|matter| matter.to_qb64().len() == claimed.len())
             .map_or(Ok(DigestCode::Blake3_256), |matter| {
-                DigestCode::try_from(*matter.code())
+                DigestCode::try_from(*matter.code()).map_err(|source| {
+                    CompactSaidError::NonDigestiveSaid {
+                        path: path.to_owned(),
+                        source,
+                    }
+                    .into()
+                })
             })
+    }
+
+    fn strict_code(path: &str, claimed: &str) -> Result<DigestCode, CodecError> {
+        if claimed.as_bytes().contains(&b'\\') {
+            return Err(CompactSaidError::NonDigestiveSaid {
+                path: path.to_owned(),
+                source: ValidationError::UnknownMatterCode(claimed.to_owned()),
+            }
+            .into());
+        }
+        let matter = MatterBuilder::new()
+            .from_qualified_base64(claimed.as_bytes())
+            .map_err(|err| CompactSaidError::NonDigestiveSaid {
+                path: path.to_owned(),
+                source: ValidationError::UnknownMatterCode(format!("{err}")),
+            })?;
+        if matter.to_qb64().len() != claimed.len() {
+            return Err(CompactSaidError::NonDigestiveSaid {
+                path: path.to_owned(),
+                source: ValidationError::UnknownMatterCode(claimed.to_owned()),
+            }
+            .into());
+        }
+        DigestCode::try_from(*matter.code()).map_err(|source| {
+            CompactSaidError::NonDigestiveSaid {
+                path: path.to_owned(),
+                source,
+            }
+            .into()
+        })
     }
 
     /// keripy's dotted path of the innermost open map.
@@ -474,7 +525,12 @@ impl<'a> Walk<'a> {
         let mut path = self.path();
         path.push('.');
         path.push_str(frame.label);
-        if self.nested == Nested::Verify && !slot.claimed.is_empty() && slot.claimed != computed {
+        let should_verify = match self.nested {
+            Nested::Recompute => false,
+            Nested::Verify => !slot.claimed.is_empty(),
+            Nested::VerifyStrict => true,
+        };
+        if should_verify && slot.claimed != computed {
             return Err(CompactSaidError::NestedSaidMismatch {
                 path,
                 claimed: slot.claimed.to_owned(),
@@ -528,6 +584,44 @@ impl MostCompactForm {
             path: String::new(),
             said: own,
         }));
+        Ok(Self { raw, said, leaves })
+    }
+
+    /// Verify that a SAIDified rule/field map carries a non-empty top-level
+    /// `d` and that every nested map declaring `d` matches its compacted SAID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CompactSaidError::MissingField`] if the root map has no `d`
+    /// or its `d` is empty, [`CompactSaidError::NestedSaidMismatch`] if any
+    /// nested `d` is empty or differs from its compacted digest, or any
+    /// canonical-JSON / non-string / non-digest SAID rejection.
+    pub fn verify_saidified_map(map: &[u8], limits: JsonLimits) -> Result<Self, CodecError> {
+        Self::validate(map, limits)?;
+        let SealedRoot {
+            raw,
+            sealed,
+            mut leaves,
+        } = Walk::render(map, Section::Block, Nested::VerifyStrict)?.seal()?;
+        let Some(root) = sealed else {
+            return Err(CompactSaidError::MissingField { label: SAID }.into());
+        };
+        if root.claimed.is_empty() {
+            return Err(CompactSaidError::MissingField { label: SAID }.into());
+        }
+        let computed = root.said.to_qb64();
+        if root.claimed != computed {
+            return Err(SaidError::SaidMismatch {
+                expected: root.claimed.to_owned(),
+                computed,
+            }
+            .into());
+        }
+        let said = Some(root.said.clone());
+        leaves.push(CompactLeaf {
+            path: String::new(),
+            said: root.said,
+        });
         Ok(Self { raw, said, leaves })
     }
 

@@ -48,9 +48,10 @@ exclude = [
 ]
 
 [features]
-default = ["std"]
-std = ["alloc", "cesr/std", "cesr-stream/std", "keri-events/std", "thiserror/std", "dep:jsonschema", "dep:serde_json"]
-alloc = ["cesr/alloc", "cesr-stream/alloc", "keri-events/alloc"]
+default = ["std", "jsonschema"]
+std = ["alloc", "cesr/std", "cesr-stream/std", "keri-events/std", "thiserror/std", "serde/std", "serde_json/std"]
+alloc = ["cesr/alloc", "cesr-stream/alloc", "keri-events/alloc", "dep:serde", "dep:serde_json"]
+jsonschema = ["std", "dep:jsonschema"]
 
 [dependencies]
 bytes = { version = "1.10.1", default-features = false }
@@ -62,10 +63,12 @@ cesr = { package = "cesr-rs", path = "../cesr", version = "0.13", default-featur
 cesr-stream = { path = "../cesr-stream", version = "0.8", default-features = false }
 jsonschema = { version = "0.67.0", default-features = false, features = ["arbitrary-precision"], optional = true }
 keri-events = { path = "../keri-events", version = "0.7", default-features = false }
+serde = { version = "1.0.228", default-features = false, features = ["alloc"], optional = true }
 serde_json = { version = "1.0.149", default-features = false, features = [
-    "std",
+    "alloc",
     "float_roundtrip",
     "arbitrary_precision",
+    "unbounded_depth",
 ], optional = true }
 smallvec = { version = "1.16.2", default-features = false }
 thiserror = { workspace = true }

@@ -17,11 +17,75 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use cesr::core::matter::error::ValidationError;
 
-use crate::codec::field::FromWire;
+use crate::codec::field::{Field, FromWire};
 use crate::codec::scanner::Scanner;
 use crate::codec::{Decode, Encode, JsonWriter};
-use crate::error::{CodecError, DeserializeError};
+use crate::error::{BuilderError, CodecError, DeserializeError};
 use keri_events::{SigningThreshold, ThresholdForm, Toad, Weight, WeightedThreshold};
+
+/// Public codec for standalone `kt`/`nt` signing thresholds and `bt` witness
+/// thresholds (`Toad`) in both hex-string and integer wire forms.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThresholdCodec;
+
+impl ThresholdCodec {
+    /// Encode a [`SigningThreshold`] in `form` (`HexString` or `Integer`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuilderError::IntegerFormOverflow`] when `threshold` is a
+    /// simple threshold exceeding `u32::MAX` under [`ThresholdForm::Integer`].
+    pub fn encode_signing(
+        threshold: &SigningThreshold,
+        form: ThresholdForm,
+    ) -> Result<Vec<u8>, CodecError> {
+        if let (SigningThreshold::Simple(value), ThresholdForm::Integer) = (threshold, form)
+            && u32::try_from(*value).is_err()
+        {
+            return Err(BuilderError::IntegerFormOverflow { value: *value }.into());
+        }
+        let mut out = Vec::new();
+        ThresholdField { threshold, form }.encode(&mut out);
+        Ok(out)
+    }
+
+    /// Decode a [`SigningThreshold`] from its exact canonical JSON wire bytes,
+    /// rejecting any trailing bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] on non-canonical JSON, trailing bytes, malformed
+    /// hex/decimal numbers, or out-of-range weight fractions.
+    pub fn decode_signing(raw: &[u8]) -> Result<SigningThreshold, CodecError> {
+        let mut sc = Scanner::new(raw);
+        let parsed = ParsedTholder::decode(&mut sc)?;
+        sc.finish()?;
+        Ok(Field::new("kt", &parsed).decode()?)
+    }
+
+    /// Encode a witness threshold ([`Toad`]) in `form` (`HexString` or `Integer`).
+    #[must_use]
+    pub fn encode_toad(toad: Toad, form: ThresholdForm) -> Vec<u8> {
+        let mut out = Vec::new();
+        CountField { toad, form }.encode(&mut out);
+        out
+    }
+
+    /// Decode a witness threshold ([`Toad`]) from its exact canonical JSON wire
+    /// bytes, rejecting values above `u32::MAX` or trailing bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] on non-canonical JSON, trailing bytes, or values
+    /// outside `0..=u32::MAX`.
+    pub fn decode_toad(raw: &[u8]) -> Result<Toad, CodecError> {
+        let mut sc = Scanner::new(raw);
+        let parsed = ParsedCount::decode(&mut sc)?;
+        sc.finish()?;
+        let count: u32 = Field::new("bt", &parsed).decode()?;
+        Ok(Toad::from_wire(count))
+    }
+}
 
 /// A `kt`/`nt` threshold value as it appears on the wire.
 #[derive(Debug)]
