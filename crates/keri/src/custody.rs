@@ -9,7 +9,8 @@
 //! backends — lives above this trait.
 //!
 //! Salty custody is split by cost. [`SaltyStretcher`] is the one-time
-//! Argon2id policy: root [`Salt`], cost [`Tier`] and derivation-path
+//! Argon2id policy: root [`Salt`](cesr::crypto::salt::Salt), cost
+//! [`Tier`](cesr::crypto::salt::Tier) and derivation-path
 //! convention. keripy keys Argon2id by derivation path (`Salter.stretch`
 //! hashes the path with the root salt as Argon2 salt, `signing.py:446`), so
 //! every key is stretched exactly once, when it enters custody, into a

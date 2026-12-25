@@ -88,7 +88,7 @@ mod authority;
 mod blindable_registry;
 /// Credential issuer, registry and TEL-status judgments.
 pub mod credential;
-#[cfg(feature = "credential-verification")]
+#[cfg(feature = "wire")]
 pub mod credential_wire;
 /// Key custody: the `Custodian` boundary and salty deterministic derivation (K7).
 pub mod custody;
@@ -100,7 +100,7 @@ pub mod discovery;
 pub mod duplicity;
 /// Validation verdict types.
 pub mod error;
-#[cfg(feature = "credential-verification")]
+#[cfg(feature = "wire")]
 pub mod ipex;
 mod kram;
 /// Out-of-band receipt validation as pure judgments (K5).
@@ -118,21 +118,25 @@ mod wire;
 #[cfg(feature = "wire")]
 pub use wire::{AuthenticatedLogsQuery, DiscoveryJudge};
 
-pub use authority::{Authority, Commitment, Establishment, Verified, Witnessing};
+pub use authority::{
+    Authority, Commitment, Establishment, PartialVerification, Verified, Witnessing,
+};
 pub use blindable_registry::{
     BlindableRegistryRejection, BlindableRegistryState, RegistryHeadState,
 };
 pub use credential::{CredentialError, CredentialVerifier};
-#[cfg(feature = "credential-verification")]
+#[cfg(feature = "wire")]
 pub use credential_wire::{
-    ChainCredential, CredentialEvidence, CredentialVerificationError, CredentialVerificationLimits,
+    ChainCredential, CredentialEvidence, CredentialProfile, CredentialVerificationError,
+    CredentialVerificationLimits, Di2iSupport, EdgePolicy, IssueePresence, RegistryRequirement,
+    RulePolicy, VerifiedCredentialGraph, VerifiedGraphEdge, VerifiedGraphNode,
 };
 pub use custody::{
     Custodian, CustodyError, CustodyPhase, InceptionKeySpec, KeyCommitment, KeyCoordinates,
     KeySuite, PathConvention, RotationKeySpec, SaltyCustodian, SaltyParams, SaltyStretcher,
     StretchedKey,
 };
-pub use delegation::{AnchoredDelegation, DelegationEvidence};
+pub use delegation::{AnchoredDelegation, DelegationEvidence, VerifiedDelegation};
 pub use discovery::{
     DiscoveryError, DiscoveryReply, DiscoverySigner, DiscoveryVerdict, ReplyVersion,
 };
@@ -141,8 +145,10 @@ pub use error::{
     DelegationError, Disposition, EvidenceKind, ExchangeError, RegistryRejection,
     RegistryStructuralError, Rejection, StructuralError, TransferabilityError, WitnessSetError,
 };
-#[cfg(feature = "credential-verification")]
-pub use ipex::{IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits};
+#[cfg(feature = "wire")]
+pub use ipex::{
+    BlindableGrantEvidence, IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits,
+};
 pub use kram::{
     KramAcceptance, KramAuth, KramError, KramPolicy, KramPolicyError, KramRequest, KramTransaction,
     KramWindows,

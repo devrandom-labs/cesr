@@ -46,6 +46,8 @@ use crate::error::{
 };
 use crate::serialize::VersionSlot;
 
+mod nested;
+
 /// Byte form of the self-addressing placeholder character
 /// ([`cesr::core::matter::code::DUMMY_CHAR`], the `#` convention) for in-place
 /// span filling.
@@ -219,6 +221,26 @@ const VERSION_LABEL: &str = "v";
 #[cfg(feature = "alloc")]
 pub const SAD_CODES_MAX: usize = 4;
 
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConfiguredSlot {
+    label: &'static str,
+    code: DigestCode,
+}
+
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone)]
+struct LabeledSpan {
+    label: &'static str,
+    span: Range<usize>,
+}
+
+#[cfg(feature = "alloc")]
+struct DigestSpan {
+    span: Range<usize>,
+    code: DigestCode,
+}
+
 /// Per-label digest-code configuration for the generic SAD path.
 ///
 /// Maps top-level JSON labels to the [`DigestCode`] that labels the field's
@@ -229,8 +251,8 @@ pub const SAD_CODES_MAX: usize = 4;
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SadCodes {
-    /// The `(label, code)` slots, in configuration order.
-    slots: [Option<(&'static str, DigestCode)>; SAD_CODES_MAX],
+    /// The configured slots, in configuration order.
+    slots: [Option<ConfiguredSlot>; SAD_CODES_MAX],
 }
 
 #[cfg(feature = "alloc")]
@@ -246,11 +268,11 @@ impl SadCodes {
             return Err(SadCodesError::Capacity);
         }
         let mut slots = [None; SAD_CODES_MAX];
-        for (slot, (label, code)) in slots.iter_mut().zip(pairs) {
-            if *label == VERSION_LABEL {
+        for (slot, &(label, code)) in slots.iter_mut().zip(pairs) {
+            if label == VERSION_LABEL {
                 return Err(SadCodesError::ReservedVersionLabel);
             }
-            *slot = Some((*label, *code));
+            *slot = Some(ConfiguredSlot { label, code });
         }
         Ok(Self { slots })
     }
@@ -260,14 +282,14 @@ impl SadCodes {
     pub fn code_for(&self, label: &str) -> Option<DigestCode> {
         self.index_of(label)
             .and_then(|index| self.slots.get(index))
-            .and_then(|slot| slot.as_ref().map(|(_, code)| *code))
+            .and_then(|slot| slot.as_ref().map(|configured| configured.code))
     }
 
     /// The slot index of a configured label, if configured.
     fn index_of(&self, label: &str) -> Option<usize> {
         self.slots
             .iter()
-            .position(|slot| slot.is_some_and(|(l, _)| l == label))
+            .position(|slot| slot.is_some_and(|configured| configured.label == label))
     }
 
     /// Overwrite a fixed-width slot in place, verifying bounds and width.
@@ -344,13 +366,13 @@ impl SadCodes {
         // Dummy every digestive span, digest every field over the ONE shared
         // render, then splice — splicing an earlier result before computing a
         // later digest would corrupt that digest.
-        for (span, _) in &fields {
-            fill_span(sad, span)?;
+        for field in &fields {
+            fill_span(sad, &field.span)?;
         }
         let computed = compute_said_fields(sad, &fields)?;
-        for ((span, _), said_matter) in fields.iter().zip(computed.iter()) {
+        for (field, said_matter) in fields.iter().zip(computed.iter()) {
             let said_qb64 = said_matter.to_qb64();
-            Self::patch_slot(sad, span, said_qb64.as_bytes())?;
+            Self::patch_slot(sad, &field.span, said_qb64.as_bytes())?;
         }
 
         Ok(ParsedSad {
@@ -396,13 +418,13 @@ impl SadCodes {
 
         let fields = scan_fields(self, &scan);
         let mut scratch = raw.to_vec();
-        for (span, _) in &fields {
-            fill_span(&mut scratch, span)?;
+        for field in &fields {
+            fill_span(&mut scratch, &field.span)?;
         }
         let computed = compute_said_fields(&scratch, &fields)?;
-        for ((span, _), said_matter) in fields.iter().zip(computed.iter()) {
+        for (field, said_matter) in fields.iter().zip(computed.iter()) {
             let claimed_bytes = raw
-                .get(span.clone())
+                .get(field.span.clone())
                 .ok_or(InternalError::EventLayout("digestive span out of bounds"))?;
             // [`Scanner::string`] validated UTF-8 at scan time; a scanned
             // span cannot fail this conversion.
@@ -432,8 +454,8 @@ impl SadCodes {
 #[derive(Debug, Clone)]
 pub struct ParsedSad<'a> {
     raw: &'a [u8],
-    /// The configured `(label, span)` pairs that were found, in slot order.
-    fields: Vec<(&'static str, Range<usize>)>,
+    /// The configured digestive spans that were found, in slot order.
+    fields: Vec<LabeledSpan>,
 }
 
 #[cfg(feature = "alloc")]
@@ -452,8 +474,8 @@ impl ParsedSad<'_> {
         let span = self
             .fields
             .iter()
-            .find(|(field_label, _)| *field_label == label)
-            .map(|(_, span)| span.clone())?;
+            .find(|entry| entry.label == label)
+            .map(|entry| entry.span.clone())?;
         // [`Scanner::string`] validated UTF-8 at scan time; a scanned span
         // cannot fail this conversion.
         let value = self.raw.get(span)?;
@@ -461,31 +483,37 @@ impl ParsedSad<'_> {
     }
 }
 
-/// The found digestive fields as configured `(label, span)` pairs — what
+/// The found digestive fields as configured [`LabeledSpan`] entries — what
 /// [`ParsedSad`] stores, in slot order.
 #[cfg(feature = "alloc")]
-fn scan_fields_labeled(codes: &SadCodes, scan: &SadScan) -> Vec<(&'static str, Range<usize>)> {
+fn scan_fields_labeled(codes: &SadCodes, scan: &SadScan) -> Vec<LabeledSpan> {
     codes
         .slots
         .iter()
         .zip(scan.spans.iter())
         .filter_map(|(configured, scanned)| match (configured, scanned) {
-            (Some((label, _)), Some(found)) => Some((*label, found.clone())),
+            (Some(slot), Some(found)) => Some(LabeledSpan {
+                label: slot.label,
+                span: found.clone(),
+            }),
             _ => None,
         })
         .collect()
 }
 
-/// The found digestive fields as (span, code) digest fields — the shape
+/// The found digestive fields as [`DigestSpan`] entries — the shape
 /// [`compute_said_fields`] consumes, in slot order.
 #[cfg(feature = "alloc")]
-fn scan_fields(codes: &SadCodes, scan: &SadScan) -> Vec<(Range<usize>, DigestCode)> {
+fn scan_fields(codes: &SadCodes, scan: &SadScan) -> Vec<DigestSpan> {
     codes
         .slots
         .iter()
         .zip(scan.spans.iter())
         .filter_map(|(configured, scanned)| match (configured, scanned) {
-            (Some((_, code)), Some(found)) => Some((found.clone(), *code)),
+            (Some(slot), Some(found)) => Some(DigestSpan {
+                span: found.clone(),
+                code: slot.code,
+            }),
             _ => None,
         })
         .collect()
@@ -498,11 +526,11 @@ fn scan_fields(codes: &SadCodes, scan: &SadScan) -> Vec<(Range<usize>, DigestCod
 #[cfg(feature = "alloc")]
 fn compute_said_fields(
     render: &[u8],
-    fields: &[(Range<usize>, DigestCode)],
+    fields: &[DigestSpan],
 ) -> Result<Vec<Saider<'static>>, SaidError> {
     fields
         .iter()
-        .map(|(_, code)| Saider::digest(*code, render).map_err(SaidError::from))
+        .map(|field| Saider::digest(field.code, render).map_err(SaidError::from))
         .collect()
 }
 
@@ -511,9 +539,9 @@ fn compute_said_fields(
 #[cfg(feature = "alloc")]
 fn require_all_configured(codes: &SadCodes, scan: &SadScan) -> Result<(), SaidError> {
     for (slot, span) in codes.slots.iter().zip(scan.spans.iter()) {
-        if let (Some((label, _)), None) = (slot, span) {
+        if let (Some(configured), None) = (slot, span) {
             return Err(SaidError::MissingDigestiveField {
-                label: String::from(*label),
+                label: String::from(configured.label),
             });
         }
     }
@@ -528,8 +556,9 @@ fn require_all_configured(codes: &SadCodes, scan: &SadScan) -> Result<(), SaidEr
 #[cfg(feature = "alloc")]
 fn require_slot_widths(sad: &[u8], codes: &SadCodes, scan: &SadScan) -> Result<(), CodecError> {
     for (configured, scanned) in codes.slots.iter().zip(scan.spans.iter()) {
-        if let (Some((label, code)), Some(span)) = (configured, scanned) {
-            let expected = code
+        if let (Some(slot), Some(span)) = (configured, scanned) {
+            let expected = slot
+                .code
                 .placeholder()
                 .map_err(|e| InternalError::PlaceholderPrimitive { source: e.into() })?
                 .len();
@@ -539,7 +568,7 @@ fn require_slot_widths(sad: &[u8], codes: &SadCodes, scan: &SadScan) -> Result<(
                 .len();
             if found != expected {
                 return Err(SaidError::InvalidSlotWidth {
-                    label: String::from(*label),
+                    label: String::from(slot.label),
                     expected,
                     found,
                 }
@@ -624,68 +653,7 @@ fn scan_sad(raw: &[u8], codes: &SadCodes) -> Result<SadScan, CodecError> {
     Ok(scan)
 }
 
-// ---------------------------------------------------------------------------
-// Generic nested-SAD verification
-// ---------------------------------------------------------------------------
-
-impl SadCodes {
-    /// Verify one nested SAD's own top-level SAID.
-    ///
-    /// The generic machinery is configured from the block's own digest label and
-    /// value: keripy `SAIDifies` the attributes subject under `d`
-    /// (`proving.py:87`), while schema blocks carry `$id` — the label that
-    /// appears first with a qb64 digest value wins, and a block with neither
-    /// (or a `$id` that is a URI reference rather than a qb64) verifies
-    /// trivially. Shared by every read path that lifts verbatim canonical
-    /// blocks: ACDC block-or-SAID fields and exn embeds.
-    ///
-    /// # Errors
-    ///
-    /// [`SaidError::SaidMismatch`] when the digest does not verify;
-    /// [`InternalError::EventLayout`] for configuration breakage (unreachable
-    /// for a single-slot configuration).
-    pub(crate) fn verify_nested_block(payload: &[u8]) -> Result<(), CodecError> {
-        let Some((label, code)) = nested_said_slot(payload) else {
-            return Ok(());
-        };
-        let config = Self::from_pairs(&[(label, code)])
-            .map_err(|_| InternalError::EventLayout("nested block SAID configuration rejected"))?;
-        config.verify(payload).map(|_| ())
-    }
-}
-
-/// A nested block's digestive label and code, detected from its top-level
-/// keys. Scans one canonical JSON object's key/value pairs (values skipped
-/// via the scanner's canonical walker) looking for `d` or `$id` holding a
-/// qb64 digest string.
-fn nested_said_slot(payload: &[u8]) -> Option<(&'static str, DigestCode)> {
-    let mut sc = Scanner::new(payload);
-    sc.expect("{").ok()?;
-    if sc.take_lit("}").ok()? {
-        return None;
-    }
-    loop {
-        let Ok(key) = sc.json_string() else {
-            return None;
-        };
-        sc.expect(":").ok()?;
-        if matches!(key.value, "d" | "$id") {
-            // Canonical SADs have unique keys: the first `d`/`$id` is the
-            // only one, so its digest-ness decides the whole block.
-            let Ok(value) = sc.string() else { return None };
-            let Ok(code) = infer_digest_code(value.value) else {
-                return None;
-            };
-            let label = if key.value == "d" { "d" } else { "$id" };
-            return Some((label, code));
-        }
-        sc.canonical_value(&mut Vec::new()).ok()?;
-        if sc.take_lit(",").ok()? {
-            continue;
-        }
-        return None;
-    }
-}
+// Generic nested-SAD and iterative map verification lives in `said::nested`.
 
 /// Test-only convenience: parse `raw`, then verify the SAID on the resulting
 /// [`ParsedEvent`]. Shared by builder/serialize/codec tests that check a

@@ -881,6 +881,7 @@ dependencies = [
  "cesr-stream",
  "jsonschema",
  "keri-events",
+ "serde",
  "serde_json",
  "smallvec",
  "thiserror",

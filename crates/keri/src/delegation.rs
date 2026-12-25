@@ -14,7 +14,7 @@
 //! (3418-3492) is the superseding cascade, which K3 models as the
 //! host-supplied [`DelegationContest`](crate::DelegationContest) slice;
 //! acceptance itself needs exactly one delegating event.
-use keri_events::{ConfigTrait, Identifier, KeriEvent};
+use keri_events::{ConfigTrait, Identifier, KeriEvent, Seal};
 
 use crate::error::DelegationError;
 use crate::state::KeyState;
@@ -81,5 +81,91 @@ impl DelegationEvidence<'_> {
             return Err(DelegationError::SealNotFound);
         }
         Ok(())
+    }
+}
+
+/// A cryptographically anchored, accepted single-hop delegation link
+/// (`delegate` authorized by `delegator`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedDelegation {
+    delegate: Identifier<'static>,
+    delegator: Identifier<'static>,
+}
+
+impl VerifiedDelegation {
+    /// Establish a verified delegation link from an accepted delegated
+    /// [`KeyState`] and the delegator's [`AnchoredDelegation`] evidence.
+    ///
+    /// Verifies that `delegate` is a delegated identifier naming
+    /// `anchor.delegator`, that `anchor.delegating_event` belongs to
+    /// `anchor.delegator` within its accepted KEL horizon, that the delegator
+    /// has not declared `DND`, and that `anchor.delegating_event` seals
+    /// `delegate`'s governing establishment event `(prefix, sn, said)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegationError::DelegatorUnknown`] when `delegate` is not a
+    /// delegated identifier, [`DelegationError::DelegatorMismatch`] when the
+    /// delegator state or event belongs to another prefix,
+    /// [`DelegationError::Denied`] when `DND` is active, or
+    /// [`DelegationError::SealNotFound`] when the sealing event does not anchor
+    /// `delegate`'s establishment coordinate.
+    pub fn from_anchored(
+        delegate: &KeyState<'_>,
+        anchor: &AnchoredDelegation<'_>,
+    ) -> Result<Self, DelegationError> {
+        let expected_delegator = delegate
+            .delegator()
+            .ok_or(DelegationError::DelegatorUnknown)?;
+        if anchor.delegator.prefix() != expected_delegator
+            || anchor.delegating_event.prefix() != anchor.delegator.prefix()
+        {
+            return Err(DelegationError::DelegatorMismatch);
+        }
+        if anchor
+            .delegator
+            .config()
+            .iter()
+            .any(|c| matches!(c, ConfigTrait::DoNotDelegate))
+        {
+            return Err(DelegationError::Denied);
+        }
+        let event_sn = anchor.delegating_event.sn().value();
+        let state_sn = anchor.delegator.sn().value();
+        if event_sn > state_sn
+            || (event_sn == state_sn
+                && anchor.delegating_event.said() != anchor.delegator.latest_said())
+        {
+            return Err(DelegationError::SealNotFound);
+        }
+        let est = delegate.last_establishment();
+        let sealed = anchor.delegating_event.anchors().iter().any(|seal| {
+            matches!(
+                seal,
+                Seal::Event { i, s, d }
+                    if i == delegate.prefix()
+                        && s.value() == est.sn.value()
+                        && d == est.said
+            )
+        });
+        if !sealed {
+            return Err(DelegationError::SealNotFound);
+        }
+        Ok(Self {
+            delegate: delegate.prefix().clone().into_static(),
+            delegator: expected_delegator.clone().into_static(),
+        })
+    }
+
+    /// The delegated identifier prefix.
+    #[must_use]
+    pub const fn delegate(&self) -> &Identifier<'static> {
+        &self.delegate
+    }
+
+    /// The authorizing delegator identifier prefix.
+    #[must_use]
+    pub const fn delegator(&self) -> &Identifier<'static> {
+        &self.delegator
     }
 }

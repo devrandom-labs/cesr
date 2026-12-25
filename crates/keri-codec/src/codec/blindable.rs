@@ -20,13 +20,23 @@ use crate::codec::field::Field;
 use crate::codec::scanner::{Scanner, Spanned};
 use crate::codec::{Encode as _, JsonWriter};
 use crate::error::{
-    BlindableCodecError, CodecError, DeserializeError, InternalError, VersionGrammarError,
+    BlindableCodecError, CodecError, DeserializeError, FrameError, InternalError,
+    VersionGrammarError,
 };
+use crate::message::TelSource;
 use crate::said::{SadCodes, infer_digest_code};
 use crate::traits::{Deserialize, JsonLimits, Serialize};
+use bytes::BytesMut;
 use cesr::core::matter::code::{CesrCode as _, DigestCode};
 use cesr::core::primitives::{Noncer, Number, Ordinal as _};
-use cesr::core::version::{Protocol, SerializationKind, VersionField, VersionStringV2};
+use cesr::core::version::{
+    CesrVersion, Protocol, SerializationKind, VersionField, VersionStringV2,
+};
+use cesr_stream::group::{
+    AttachmentGroup, BlindedStateQuadruples, BoundStateSextuples, ControllerIdxSigs,
+    SealSourceCouples, TypedMediaQuadruples,
+};
+use cesr_stream::version::{CesrEncode, V2};
 use keri_events::{
     BlindableIlk, BlindableRegistryInception, BlindableTelEvent, BlindedStateUpdate, Identifier,
     RegistryUpdateHeader, Said, StateUpdate, TransactionDisclosure, TransactionState,
@@ -38,11 +48,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// The canonical bytes of a serialized blindable registry event and its
-/// computed SAID.
+/// computed SAID, governing registry identifier, and sequence number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerializedBlindableEvent {
     raw: Vec<u8>,
     said: Said<'static>,
+    registry: Said<'static>,
+    sn: Number,
 }
 
 impl SerializedBlindableEvent {
@@ -58,10 +70,69 @@ impl SerializedBlindableEvent {
         &self.said
     }
 
+    /// The governing blindable registry identifier (`d` on `rip`, `rd` on `bup`/`upd`).
+    #[must_use]
+    pub const fn registry(&self) -> &Said<'static> {
+        &self.registry
+    }
+
+    /// The event's sequence number (`0` on `rip`, `n` on `bup`/`upd`).
+    #[must_use]
+    pub const fn sn(&self) -> Number {
+        self.sn
+    }
+
     /// Consume into the canonical JSON bytes.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
         self.raw
+    }
+
+    /// Frame this blindable registry event with its CESR genus 2.00 attachment
+    /// groups inside one `-C` (or `--C`) attachment enclosure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameError::MissingAuthenticator`] when every optional
+    /// attachment group is absent or empty, or [`FrameError::Encode`] if any
+    /// group count or quadlet count exceeds its counter capacity.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one optional argument per CESR v2 blindable TEL attachment group"
+    )]
+    pub fn frame_v2(
+        &self,
+        source: Option<&TelSource<'_>>,
+        sigs: Option<&ControllerIdxSigs>,
+        blinded: Option<&BlindedStateQuadruples>,
+        bound: Option<&BoundStateSextuples>,
+        media: Option<&TypedMediaQuadruples>,
+    ) -> Result<Vec<u8>, FrameError> {
+        let mut attachment = BytesMut::new();
+        if let Some(src) = source {
+            let couples =
+                SealSourceCouples::from_v2_couples(&[(src.sn(), src.said().as_matter().clone())])?;
+            CesrEncode::<V2>::encode_cesr(&couples, &mut attachment)?;
+        }
+        if let Some(sig_group) = sigs.filter(|g| g.count() > 0) {
+            CesrEncode::<V2>::encode_cesr(sig_group, &mut attachment)?;
+        }
+        if let Some(blinded_group) = blinded.filter(|g| g.count() > 0) {
+            CesrEncode::<V2>::encode_cesr(blinded_group, &mut attachment)?;
+        }
+        if let Some(bound_group) = bound.filter(|g| g.count() > 0) {
+            CesrEncode::<V2>::encode_cesr(bound_group, &mut attachment)?;
+        }
+        if let Some(media_group) = media.filter(|g| g.count() > 0) {
+            CesrEncode::<V2>::encode_cesr(media_group, &mut attachment)?;
+        }
+        if attachment.is_empty() {
+            return Err(FrameError::MissingAuthenticator);
+        }
+        let wrapped = AttachmentGroup::from_raw_bytes(attachment.freeze(), CesrVersion::V2)?;
+        let mut out = BytesMut::from(self.raw.as_slice());
+        CesrEncode::<V2>::encode_cesr(&wrapped, &mut out)?;
+        Ok(out.to_vec())
     }
 }
 
@@ -329,6 +400,34 @@ impl AcdcV2Version {
         }
         Ok(())
     }
+
+    /// Peek whether `raw` opens with an ACDC protocol v2 head, and if so
+    /// validate its version string and `t` ilk (`rip`, `bup`, `upd`).
+    ///
+    /// Returns `Ok(None)` when `raw` does not open with an ACDC protocol
+    /// version string so KERI-protocol dispatch continues untouched.
+    pub(crate) fn peek_blindable_ilk(
+        raw: &[u8],
+        limits: JsonLimits,
+    ) -> Result<Option<BlindableIlk>, CodecError> {
+        let Some(tail) = raw.strip_prefix(b"{\"v\":\"") else {
+            return Ok(None);
+        };
+        let Ok((field, _)) = VersionField::parse(tail) else {
+            return Ok(None);
+        };
+        if field.proto() != Protocol::Acdc {
+            return Ok(None);
+        }
+        let mut sc = ParsedBlindable::head(raw, limits)?;
+        let ilk = sc.string()?.value;
+        match ilk {
+            "rip" => Ok(Some(BlindableIlk::Rip)),
+            "bup" => Ok(Some(BlindableIlk::Bup)),
+            "upd" => Ok(Some(BlindableIlk::Upd)),
+            other => Err(DeserializeError::UnknownMessageType(String::from(other)).into()),
+        }
+    }
 }
 
 /// A blindable event borrowed for rendering.
@@ -433,7 +532,19 @@ impl Serialize for BlindableTelEvent<'_> {
         )
         .decode::<Said>()?
         .into_static();
-        Ok(SerializedBlindableEvent { raw, said })
+        let (registry, sn) = match self {
+            Self::Inception(_) => (said.clone(), Number::new(0)),
+            Self::BlindedUpdate(bup) => {
+                (bup.header().registry.clone().into_static(), bup.header().sn)
+            }
+            Self::Update(upd) => (upd.header().registry.clone().into_static(), upd.header().sn),
+        };
+        Ok(SerializedBlindableEvent {
+            raw,
+            said,
+            registry,
+            sn,
+        })
     }
 }
 

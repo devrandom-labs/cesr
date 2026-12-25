@@ -36,7 +36,8 @@ use core::num::TryFromIntError;
 use keri_events::toad::ToadError;
 use keri_events::{
     BackedAnchorError, DelegatedPrefixError, InceptionError, InceptionIdentityError,
-    MemberSetError, RegistryInceptionError, RotationError, SigningThresholdError, WeightError,
+    MemberSetError, MessageType, RegistryInceptionError, RotationError, SigningThresholdError,
+    WeightError,
 };
 use keri_events::{EmptyTransactionState, InceptionSequenceError};
 
@@ -162,6 +163,16 @@ pub enum SaidError {
         /// The slot's actual width.
         found: usize,
     },
+
+    /// A nested block's SAID field (`d` or `$id`) is malformed or carries a
+    /// non-digest primitive.
+    #[error("invalid nested SAID in `{label}`: {reason}")]
+    InvalidNestedSaid {
+        /// The digestive label (`d` or `$id`).
+        label: &'static str,
+        /// Why the value cannot be verified as a SAID.
+        reason: String,
+    },
 }
 
 /// [`SadCodes`](crate::SadCodes) construction failures: the per-label digest
@@ -171,7 +182,7 @@ pub enum SaidError {
 /// SAID computation failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SadCodesError {
-    /// More labels than the fixed slot capacity ([`SAD_CODES_MAX`]).
+    /// More labels than the fixed slot capacity ([`crate::SAD_CODES_MAX`]).
     #[error("too many digestive labels for the fixed slot capacity")]
     Capacity,
 
@@ -234,7 +245,7 @@ pub enum DeserializeError {
 
     /// A `vcp` backer threshold read off the wire is out of bounds for its
     /// own backer set — the read-path counterpart of
-    /// [`BuilderError::Toad`](crate::error::BuilderError::Toad) at build
+    /// [`BuilderError::Toad`] at build
     /// time. Same well-formedness rule as the KEL read path's kt/nt check:
     /// 0 iff the set is empty, else 1..=len.
     #[error("{field} threshold: {source}")]
@@ -481,6 +492,30 @@ pub enum BuilderError {
     IntegerFormOverflow {
         /// The oversized threshold value.
         value: u64,
+    },
+
+    /// Metadata ACDC disclosure compacts every section and emits `"u":""`
+    /// (`NoncerCode::Empty`), forbidding any non-empty correlatable top-level
+    /// nonce.
+    #[error("metadata ACDC disclosure forbids a non-empty top-level nonce (`u`)")]
+    MetadataForbidsNonEmptyNonce,
+
+    /// Extra section fields attempted to shadow a reserved section label.
+    #[error("ACDC `{section}` section cannot shadow reserved field `{field}`")]
+    ReservedSectionField {
+        /// The section label (`a`, `e`, or `r`).
+        section: &'static str,
+        /// The reserved field name.
+        field: String,
+    },
+
+    /// A section carries duplicate top-level labels.
+    #[error("ACDC `{section}` section contains duplicate field `{field}`")]
+    DuplicateSectionField {
+        /// The section label (`a`, `e`, or `r`).
+        section: &'static str,
+        /// The duplicated field name.
+        field: String,
     },
 }
 
@@ -845,6 +880,14 @@ pub enum EventMessageError {
 /// the write mirror of [`EventMessageError`].
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
+    /// [`SerializedEvent::frame_tel_v1`](crate::SerializedEvent::frame_tel_v1)
+    /// was called on a non-TEL event body.
+    #[error("cannot frame `{}` as a TEL message; expected a TEL ilk", found.code())]
+    NotTelEvent {
+        /// The serialized event's non-TEL message type.
+        found: MessageType,
+    },
+
     /// Both signature groups are empty — a message must attach at least one
     /// authenticator (keripy's `messagize` refuses the same shape,
     /// `eventing.py:1582-1583` at the pin).
@@ -996,6 +1039,11 @@ pub enum MessageError {
     /// The body is a routed query or reply and its message parse failed.
     #[error(transparent)]
     Routed(ReceiptMessageError),
+
+    /// The body is an ACDC v2 blindable registry event (`rip`/`bup`/`upd`)
+    /// and its message parse failed.
+    #[error(transparent)]
+    BlindableTel(EventMessageError),
 }
 
 /// A frame region that cannot be represented as a [`FrameSpan`](crate::FrameSpan)

@@ -30,7 +30,7 @@ use crate::codec::scanner::Scanner;
 use crate::error::{CodecError, InternalError, VersionGrammarError};
 use crate::said::SadCodes;
 use crate::traits::JsonLimits;
-use cesr::core::matter::code::DigestCode;
+use cesr::core::matter::code::{DigestCode, NoncerCode};
 use cesr::core::version::{Protocol, SerializationKind, VersionString};
 use keri_events::Acdc;
 use keri_events::acdc::{AcdcField, SadBlock};
@@ -113,9 +113,11 @@ impl<'a> ParsedAcdc<'a> {
     /// [`SaidError::SaidMismatch`] when a nested block's digest does not
     /// verify; [`InternalError::EventLayout`] for configuration breakage.
     pub(crate) fn verify_nested_blocks(&self) -> Result<(), CodecError> {
-        let spans = [
+        if let AcdcFieldSpan::Block(payload) = &self.schema {
+            SadCodes::verify_nested_schema_block(payload)?;
+        }
+        let said_sections = [
             self.registry.as_ref(),
-            Some(&self.schema),
             match &self.attributes {
                 Some(AcdcAttributesSpan::Section(section)) => Some(section),
                 Some(AcdcAttributesSpan::Aggregate(_)) | None => None,
@@ -123,9 +125,9 @@ impl<'a> ParsedAcdc<'a> {
             self.edges.as_ref(),
             self.rules.as_ref(),
         ];
-        for span in spans.into_iter().flatten() {
+        for span in said_sections.into_iter().flatten() {
             if let AcdcFieldSpan::Block(payload) = span {
-                SadCodes::verify_nested_block(payload)?;
+                SadCodes::verify_nested_said_block(payload)?;
             }
         }
         Ok(())
@@ -293,7 +295,11 @@ impl AcdcBodyRef<'_> {
 
         if let Some(nonce) = self.0.nonce() {
             buf.extend_from_slice(b",\"u\":");
-            nonce.encode(buf);
+            if nonce.code() == &NoncerCode::Empty {
+                buf.extend_from_slice(b"\"\"");
+            } else {
+                nonce.encode(buf);
+            }
         }
         buf.extend_from_slice(b",\"i\":");
         self.0.issuer().encode(buf);

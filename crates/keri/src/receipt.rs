@@ -13,7 +13,7 @@
 //!
 //! - **Couples** (eventing.py:4534-4559): a non-transferable endorser's
 //!   prefix IS the verification key, so signature checking itself is plain
-//!   [`cesr::crypto::verify`] over the receipted event's bytes — no
+//!   [`cesr::crypto::verify()`] over the receipted event's bytes — no
 //!   wrapper. If the endorser prefix is in the governing witness set, the
 //!   couple promotes to an indexed witness receipt at that position
 //!   ([`Witnessing::witness_index`], eventing.py:4553-4557); otherwise it
@@ -103,7 +103,7 @@ pub struct ReceiptorEstablishment<'e> {
 ///
 /// This is a *membership* witness, not a cryptographic proof:
 /// [`Witnessing::witness_index`] mints one from set membership alone (the
-/// couple's signature check is the separate [`cesr::crypto::verify`] call),
+/// couple's signature check is the separate [`cesr::crypto::verify()`] call),
 /// and [`Witnessing::accounted_by`] re-checks range defensively because a
 /// minted value binds to *a* witness set, not necessarily the one being
 /// judged.
@@ -243,7 +243,7 @@ impl Witnessing<'_> {
     ///
     /// The full couple recipe is two calls: first verify the endorsement
     /// signature over the receipted event's bytes with the couple's prefix
-    /// as the key — plain [`cesr::crypto::verify`], no wrapper needed (the
+    /// as the key — plain [`cesr::crypto::verify()`], no wrapper needed (the
     /// prefix IS the key, eventing.py:4541-4551) — then promote a
     /// verifying couple into the witness set with this lookup. `None` is
     /// the non-witness endorser case (a watcher etc.): the endorsement

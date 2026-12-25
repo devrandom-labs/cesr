@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Authority::verify_partial` and `PartialVerification` returning the cryptographically verified signer subset, `ThresholdBitmask`, and `ThresholdVerdict` even below threshold.
+- `#![no_std]` + `alloc` `credential_wire` and `ipex` under `feature = "wire"` (no longer requiring `std` or `serde_json`, accepting `&dyn CredentialSchema` across `SaidPinnedSchema` and `VerifiedSchema`).
+- Three-way `IssueePresence` (`Targeted`, `Untargeted`, `Undisclosed`), `VerifiedDelegation::from_anchored`, `CredentialProfile` (`strict_v1`, `standard`, `with_max_edges_per_credential`), `Di2iSupport`, `EdgePolicy` (`StrictV1` accepting legacy unsealed `"d": ""` or `SadCodes`-verified `e.d` while forbidding `e.o` and `e.*.s`; `Standard` requiring non-empty verified `e.d` and enabling `e.o` and `e.*.s`), `RegistryRequirement`, `RulePolicy`, `CredentialEvidence::with_blindable_registry`, `VerifiedCredentialGraph` / `VerifiedGraphNode` / `VerifiedGraphEdge`, and `CredentialVerifier::{verify_with_profile, verify_graph_with_profile}` supporting SAIDified `e`/`r` blocks (with multi-level expanded rule-tree verification via `SadCodes::verify_saidified_map`), edge `"s"` schema SAID constraints, top-level `"o"`, per-credential edge fan-out budgets, bounded `DI2I` transitive delegation chains, fail-closed compact-`a` `Undisclosed` enforcement, blindable TEL status, and depth-sound diamond DAG node-fact memoization.
+- `BlindableGrantEvidence` and `IpexConversation::{begin_with_profile, begin_direct, begin_direct_with_blindable, ingest_with_blindable_mut, applicant, issuer, schema, offered_credential, last_sender}` for KERI 1.0 and KERI 2.00 IPEX exchanges, direct `/ipex/offer` and `/ipex/grant` openers, V1 graduated-disclosure compact-offer to full/selective-grant reveals (requiring salty top-level and subject blinders), untargeted dossier grants, blindable-registry grants anchored by issuer KEL interactions, and `Pather`-derived multi-pathed proof verification (`["e", "acdc"]` and `["e", "iss"]`).
+
 ## [0.2.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.1.0...keri-rs-v0.2.0) - 2026-12-22
 
 ### Added

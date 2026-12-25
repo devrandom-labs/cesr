@@ -53,6 +53,9 @@ pub(crate) mod event_strategies;
 pub mod exn;
 /// The typed IPEX routes over the exn envelope.
 pub mod ipex;
+/// Iterative RFC 8259 whitespace-tolerant JSON object view.
+#[cfg(feature = "alloc")]
+mod json_view;
 /// The read spine: wire bytes → typed event + attached signatures.
 pub(crate) mod message;
 /// Strict V1 routed query and reply bodies.
@@ -63,8 +66,8 @@ pub mod routed;
     reason = "pub(crate) is intentional — the enclosing module is crate-internal and `unreachable_pub` denies plain `pub`"
 )]
 pub(crate) mod said;
-/// Draft 7 schema validation of V1 ACDC credential bodies (standard-library profile).
-#[cfg(feature = "std")]
+/// Schema verification of V1 ACDC credential bodies (`SaidPinnedSchema` under `alloc`, `VerifiedSchema` under `jsonschema`).
+#[cfg(feature = "alloc")]
 pub mod schema;
 /// Event serialization to canonical JSON with SAID computation.
 #[allow(
@@ -85,11 +88,14 @@ pub use traits::{Deserialize, JsonLimits, Serialize};
 
 pub use blid::{BlidCommitment, BlindingSalt, RevealCandidates};
 pub use builder::{
-    BackedIssueBuilder, BackedRevokeBuilder, DelegatedInceptionBuilder, DelegatedRotationBuilder,
-    InceptionBuilder, InteractionBuilder, IssueBuilder, RegistryInceptionBuilder,
-    RegistryRotationBuilder, RevokeBuilder, RotationBuilder,
+    AcdcBuilder, AcdcDisclosure, BackedIssueBuilder, BackedRevokeBuilder,
+    BlindableRegistryInceptionBuilder, BlindedStateUpdateBuilder, BoundStateUpdateBuilder,
+    DelegatedInceptionBuilder, DelegatedRotationBuilder, EdgeOperator, EdgeRule, InceptionBuilder,
+    InteractionBuilder, IssueBuilder, RegistryInceptionBuilder, RegistryRotationBuilder,
+    RevokeBuilder, RotationBuilder, SectionDisclosure,
 };
 pub use codec::blindable::SerializedBlindableEvent;
+pub use codec::threshold::ThresholdCodec;
 pub use compact::{CompactLeaf, MostCompactForm};
 pub use error::{
     BuilderError, CodecError, CompactSaidError, DeserializeError, EventMessageError, FrameError,
@@ -100,19 +106,23 @@ pub use exn::{Exn, ExnAttributes, ExnDraft, ExnEmbeds, ExnRevision};
 pub use ipex::{
     IpexAdmit, IpexAgree, IpexApply, IpexGrant, IpexMessage, IpexOffer, IpexRoute, IpexSpurn,
 };
+#[cfg(feature = "alloc")]
+pub use json_view::{JsonObjectView, JsonValueView};
 pub use message::{
-    AttachmentRegion, CesrFrameLimits, EndorsementGroup, EventMessage, ExnMessage, FirstSeenGroup,
-    FirstSeenReplay, FrameSpan, Message, MessageLimits, ParsedCesrFrame, PathedAttachment,
-    ReceiptCouple, ReceiptMessage, RoutedMessage, SadPathAttachment, TelMessage, TelSource,
-    TransferableReceipt, TransposableAttachments,
+    AttachmentRegion, BlindableTelMessage, CesrFrameLimits, EndorsementGroup, EventMessage,
+    ExnMessage, FirstSeenGroup, FirstSeenReplay, FrameSpan, Message, MessageLimits,
+    ParsedCesrFrame, PathedAttachment, ReceiptCouple, ReceiptMessage, RoutedMessage,
+    SadPathAttachment, TelMessage, TelSource, TransferableReceipt, TransposableAttachments,
 };
 pub use routed::{
     DiscoveryClaim, KeyStateNotice, LogsQuery, RoutedBody, RoutedDraft, RoutedRevision,
 };
 pub use said::{ParsedSad, SAD_CODES_MAX, SadCodes};
-#[cfg(feature = "std")]
-pub use schema::{SchemaError, VerifiedSchema};
+#[cfg(feature = "jsonschema")]
+pub use schema::VerifiedSchema;
+#[cfg(feature = "alloc")]
+pub use schema::{CredentialSchema, SaidPinnedSchema, SchemaDisclosure, SchemaError};
 // Version-string types moved to `core::version` (#spine-1); re-exported here
 // so codec imports keep one obvious home.
 pub use cesr::core::version::{Protocol, SerializationKind, VersionString};
-pub use serialize::{EventRef, SerializedEvent, SerializedExn, SerializedReceipt};
+pub use serialize::{EventRef, SerializedAcdc, SerializedEvent, SerializedExn, SerializedReceipt};
