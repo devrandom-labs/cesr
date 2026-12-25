@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.11.0...keri-codec-v0.12.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add AcdcBuilder, Blindable TEL framing, #![no_std] ACDC DAG verifier, and graduated IPEX ([#319](https://github.com/devrandom-labs/cesr/pull/319))
+
 ### Added
 
 - `#![no_std]` + `alloc` `AcdcBuilder`, `AcdcDisclosure` (`Full`, `Compact`, `Metadata` emitting `"u":""` via `NoncerCode::Empty` and rejecting non-empty nonces with `BuilderError::MetadataForbidsNonEmptyNonce`, `Selective`), `SectionDisclosure`, `EdgeOperator` (`I2I`, `Di2I`, `Ni2I`), and `EdgeRule` for SAIDified targeted, untargeted, and dossier ACDC credentials (with `"u":""` wire encoding for `NoncerCode::Empty` in both top-level and `a` subject nonces).

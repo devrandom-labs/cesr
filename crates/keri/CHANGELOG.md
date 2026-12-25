@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.2.0...keri-rs-v0.3.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add AcdcBuilder, Blindable TEL framing, #![no_std] ACDC DAG verifier, and graduated IPEX ([#319](https://github.com/devrandom-labs/cesr/pull/319))
+
 ### Added
 
 - `Authority::verify_partial` and `PartialVerification` returning the cryptographically verified signer subset, `ThresholdBitmask`, and `ThresholdVerdict` even below threshold.
