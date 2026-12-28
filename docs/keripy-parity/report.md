@@ -8,14 +8,14 @@
 
 | table | keripy | cesr | gap | cesr-extra |
 |-------|-------:|-----:|----:|-----------:|
-| Matter — primitives | 107 | 110 | 1 | 4 |
+| Matter — primitives | 107 | 134 | 1 | 28 |
 | Counter v1 — CESR 1.0 groups | 22 | 22 | 0 | 0 |
 | Counter v2 — CESR 2.0 groups | 59 | 59 | 0 | 0 |
-| Indexer — indexed signatures | 19 | 16 | 0 | 0 |
+| Indexer — indexed signatures | 19 | 40 | 0 | 24 |
 
 ## Matter — primitives
 
-keripy `MatterCodex`: 107 codes · cesr: 110 codes · **gap: 1**
+keripy `MatterCodex`: 107 codes · cesr: 134 codes · **gap: 1**
 
 ### Gap — in keripy, not in cesr
 
@@ -25,7 +25,7 @@ keripy `MatterCodex`: 107 codes · cesr: 110 codes · **gap: 1**
 
 Test vectors for these live in keripy [`tests/core/test_coring.py`](https://github.com/WebOfTrust/keripy/blob/v2.1.0.dev0/tests/core/test_coring.py).
 
-<details><summary>cesr has 4 code(s) keripy lacks (awareness): `0P`, `0Q`, `0R`, `0S`</summary></details>
+<details><summary>cesr has 28 code(s) keripy lacks (awareness): `0P`, `0Q`, `0R`, `0S`, `1AAV`, `1AAW`, `1AAX`, `1AAZ`, `1AAd`, `1AAh`, `1AAm`, `1AAn`, `1AAv`, `2AAA`, `2AAB`, `2AAC`, `2AAD`, `2AAE`, `2AAF`, `2AAI`, `2AAJ`, `2AAP`, `2AAR`, `3AAA`, `3AAB`, `3AAC`, `3AAF`, `3AAG`</summary></details>
 
 ## Counter v1 — CESR 1.0 groups
 
@@ -41,9 +41,11 @@ _No gap — cesr implements every keripy code in this table._
 
 ## Indexer — indexed signatures
 
-keripy `IndexerCodex`: 19 codes · cesr: 16 codes · **gap: 0**
+keripy `IndexerCodex`: 19 codes · cesr: 40 codes · **gap: 0**
 
 _No gap — cesr implements every keripy code in this table._
 
 _Skipped 3 keripy placeholder/TBD slot(s): `0z` (TBD0), `1z` (TBD1), `4z` (TBD4)._
+
+<details><summary>cesr has 24 code(s) keripy lacks (awareness): `0G`, `0H`, `0O`, `0P`, `1A`, `1B`, `1E`, `1F`, `1I`, `1J`, `2G`, `2H`, `3G`, `3H`, `3O`, `3P`, `4A`, `4B`, `4E`, `4F`, `4I`, `4J`, `G`, `H`</summary></details>
 
