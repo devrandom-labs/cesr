@@ -64,7 +64,7 @@ impl SigningKeyMaterial {
             SignatureAlgorithm::Ed25519 => seed
                 .try_into()
                 .map(|bytes| Self::Ed25519(KeyPair::from_seed_bytes(bytes)))
-                .map_err(|_| KeyError::InvalidSeedLength {
+                .map_err(|_err| KeyError::InvalidSeedLength {
                     expected,
                     actual: seed.len(),
                 }),
@@ -79,7 +79,7 @@ impl SigningKeyMaterial {
             SignatureAlgorithm::MlDsa(set) => seed
                 .try_into()
                 .map(|xi| Self::MlDsa(MlDsaSigningKey::from_seed(set, xi)))
-                .map_err(|_| KeyError::InvalidSeedLength {
+                .map_err(|_err| KeyError::InvalidSeedLength {
                     expected,
                     actual: seed.len(),
                 }),

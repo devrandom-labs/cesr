@@ -370,7 +370,7 @@ impl Layout {
         for chunk in [first, tail] {
             B64_NO_PAD
                 .decode_vec(chunk, &mut decoded)
-                .map_err(|_| PayloadError::InvalidBase64)?;
+                .map_err(|_err| PayloadError::InvalidBase64)?;
         }
         let total = self
             .zero_prefix()

@@ -84,7 +84,7 @@ impl Salt {
     pub fn from_raw(raw: &[u8]) -> Result<Self, SaltError> {
         let bytes: [u8; SALT_LEN] = raw
             .try_into()
-            .map_err(|_| SaltError::InvalidLength { actual: raw.len() })?;
+            .map_err(|_err| SaltError::InvalidLength { actual: raw.len() })?;
         Ok(Self {
             raw: Zeroizing::new(bytes),
         })

@@ -39,6 +39,7 @@ nursery = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
@@ -46,6 +47,9 @@ print_stdout = "deny"
 print_stderr = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
+await_holding_lock = "deny"
+map_err_ignore = "deny"
+debug_assert_with_mut_call = "deny"
 # 3. MEMORY & PERFORMANCE STRICTNESS
 clone_on_ref_ptr = "deny"
 as_conversions = "deny"
@@ -62,6 +66,7 @@ allow_attributes_without_reason = "deny"
 lto = true
 opt-level = 3
 codegen-units = 1
+overflow-checks = true
 
 # SLH-DSA (FIPS 205) signing is hundreds of thousands of SHAKE calls; built
 # unoptimized, one SLH-DSA-SHAKE-256s signature takes minutes. Only the

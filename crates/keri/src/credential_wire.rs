@@ -3,15 +3,12 @@
 //! Validates exact credential bytes against host-accepted KEL/TEL evidence.
 //! Retrieval and durable acceptance belong to the host.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use cesr::core::matter::builder::MatterBuilder;
-use cesr::core::matter::code::DigestCode;
 use keri_codec::{
-    CredentialSchema, EdgeOperator, JsonLimits, JsonObjectView, JsonValueView, SadCodes,
-    SchemaDisclosure, SchemaError,
+    CredentialSchema, JsonLimits, JsonObjectView, SadCodes, SchemaDisclosure, SchemaError,
 };
 use keri_events::acdc::{Acdc, AcdcField};
 use keri_events::{BlidAttributeBlock, Identifier, Said, TransactionState};
@@ -21,10 +18,14 @@ use crate::credential::{CredentialError, CredentialVerifier};
 use crate::delegation::VerifiedDelegation;
 use crate::error::{Disposition, EvidenceKind};
 use crate::registry::{CredentialState, RegistryState};
-use crate::state::KeyState;
+use crate::state::{KeyState, Transferability};
 
 mod graph;
-pub use graph::{IssueePresence, VerifiedCredentialGraph, VerifiedGraphEdge, VerifiedGraphNode};
+use graph::EdgeSectionValidator;
+pub use graph::{
+    EdgeAuthority, IssueePresence, OperatorSource, ResolvedEdgeOperator, VerifiedCredentialGraph,
+    VerifiedGraphEdge, VerifiedGraphNode,
+};
 
 /// Registry-backing policy for [`CredentialProfile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +79,20 @@ pub enum RulePolicy {
     Saidified,
 }
 
+/// Subject issuee (`a.i`) transferability policy for [`CredentialProfile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IssueePolicy {
+    /// A targeted issuee (`a.i`) may be a non-transferable basic prefix (`B...`)
+    /// or a transferable identifier.
+    BasicLeafAllowed,
+    /// Every targeted issuee (`a.i`) must be transferable (`id.is_transferable()`),
+    /// as required by the GLEIF vLEI Ecosystem Governance Framework.
+    TransferableOnly,
+}
+
 /// Verification policy governing disclosure, registry requirement, `DI2I`
-/// delegation evidence, `e` edges, per-credential edge fan-out, and `r` rules.
+/// delegation evidence, `e` edges, per-credential edge fan-out, `r` rules,
+/// and subject issuee transferability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialProfile<'a> {
     schema_disclosure: SchemaDisclosure,
@@ -88,12 +101,13 @@ pub struct CredentialProfile<'a> {
     edge_policy: EdgePolicy,
     rule_policy: RulePolicy,
     max_edges_per_credential: usize,
+    issuee_policy: IssueePolicy,
 }
 
 impl<'a> CredentialProfile<'a> {
     /// Conservative V1 profile used by [`CredentialVerifier::verify`]: expanded
     /// inline attributes only, mandatory registry status, strict V1 edges,
-    /// empty/absent rules, and no `DI2I` edges.
+    /// empty/absent rules, basic leaves allowed, and no `DI2I` edges.
     #[must_use]
     pub const fn strict_v1() -> Self {
         Self {
@@ -103,14 +117,16 @@ impl<'a> CredentialProfile<'a> {
             edge_policy: EdgePolicy::StrictV1,
             rule_policy: RulePolicy::EmptyOnly,
             max_edges_per_credential: usize::MAX,
+            issuee_policy: IssueePolicy::BasicLeafAllowed,
         }
     }
 
     /// Standard ACDC verification profile.
     ///
     /// Enables graduated schema disclosure, mandatory registry status (V1 TEL
-    /// or ACDC v2 blindable registry), `SAIDified` edges and rules, and `DI2I`
-    /// evaluation (0 delegation links until configured with [`Self::with_di2i`]).
+    /// or ACDC v2 blindable registry), `SAIDified` edges and rules, basic leaf
+    /// issuees allowed, and `DI2I` evaluation (0 delegation links until
+    /// configured with [`Self::with_di2i`]).
     #[must_use]
     pub const fn standard() -> Self {
         Self {
@@ -123,7 +139,15 @@ impl<'a> CredentialProfile<'a> {
             edge_policy: EdgePolicy::Standard,
             rule_policy: RulePolicy::Saidified,
             max_edges_per_credential: usize::MAX,
+            issuee_policy: IssueePolicy::BasicLeafAllowed,
         }
+    }
+
+    /// GLEIF vLEI verification profile: [`Self::standard`] enforcing
+    /// [`IssueePolicy::TransferableOnly`] on every targeted subject issuee.
+    #[must_use]
+    pub const fn gleif_vlei() -> Self {
+        Self::standard().with_issuee_policy(IssueePolicy::TransferableOnly)
     }
 
     /// Override the schema disclosure policy.
@@ -169,6 +193,13 @@ impl<'a> CredentialProfile<'a> {
         self
     }
 
+    /// Override the subject issuee (`a.i`) transferability policy.
+    #[must_use]
+    pub const fn with_issuee_policy(mut self, policy: IssueePolicy) -> Self {
+        self.issuee_policy = policy;
+        self
+    }
+
     /// Selected schema disclosure policy.
     #[must_use]
     pub const fn schema_disclosure(&self) -> SchemaDisclosure {
@@ -204,6 +235,12 @@ impl<'a> CredentialProfile<'a> {
     pub const fn max_edges_per_credential(&self) -> usize {
         self.max_edges_per_credential
     }
+
+    /// Selected subject issuee (`a.i`) transferability policy.
+    #[must_use]
+    pub const fn issuee_policy(&self) -> IssueePolicy {
+        self.issuee_policy
+    }
 }
 
 /// Accepted host evidence for one exact ACDC body. Each state must have been
@@ -215,6 +252,7 @@ pub struct CredentialEvidence<'a, 'k> {
     registry: Option<&'a RegistryState>,
     credential_state: Option<&'a CredentialState>,
     issuer_state: Option<&'a KeyState<'k>>,
+    issuee_key_state: Option<&'a KeyState<'k>>,
     blindable_registry: Option<&'a BlindableRegistryState>,
     revealed_block: Option<&'a BlidAttributeBlock<'a>>,
 }
@@ -236,9 +274,23 @@ impl<'a, 'k> CredentialEvidence<'a, 'k> {
             registry,
             credential_state,
             issuer_state,
+            issuee_key_state: None,
             blindable_registry: None,
             revealed_block: None,
         }
+    }
+
+    /// Attach accepted KEL state for the targeted subject issuee (`a.i`).
+    #[must_use]
+    pub const fn with_issuee_key_state(mut self, state: &'a KeyState<'k>) -> Self {
+        self.issuee_key_state = Some(state);
+        self
+    }
+
+    /// Accepted KEL state supplied for the targeted subject issuee (`a.i`), if any.
+    #[must_use]
+    pub const fn issuee_key_state(&self) -> Option<&'a KeyState<'k>> {
+        self.issuee_key_state
     }
 
     /// Attach accepted ACDC v2 blindable-registry state and an optional
@@ -321,6 +373,13 @@ pub enum CredentialVerificationError {
     /// An I2I edge does not bind the current issuer to the node's issuee.
     #[error("I2I chain node was not issued to the current issuer")]
     WrongIssuee,
+    /// A targeted subject issuee (`a.i`) is non-transferable under
+    /// [`IssueePolicy::TransferableOnly`].
+    #[error("credential issuee must be transferable under the selected profile")]
+    NonTransferableIssuee,
+    /// Supplied issuee KEL state does not match the credential's targeted issuee (`a.i`).
+    #[error("supplied issuee KEL state does not match credential issuee")]
+    IssueeStateMismatch,
     /// The chain revisits a credential on its current path.
     #[error("credential chain cycle")]
     Cycle,
@@ -348,6 +407,8 @@ impl CredentialVerificationError {
             | Self::UndisclosedIssuee
             | Self::UnverifiedDelegation
             | Self::WrongIssuee
+            | Self::NonTransferableIssuee
+            | Self::IssueeStateMismatch
             | Self::Cycle
             | Self::ResourceLimit => Disposition::Terminal,
         }
@@ -483,6 +544,11 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
             return Err(CredentialVerificationError::Cycle);
         }
         let issuee = IssueePresence::extract(&credential)?;
+        check_issuee_policy(
+            &issuee,
+            evidence.issuee_key_state,
+            self.profile.issuee_policy,
+        )?;
         check_rules(&credential, self.profile, self.limits)?;
         check_status(&credential, evidence, self.profile.registry_requirement)?;
         let AcdcField::Said(schema_said) = credential.schema() else {
@@ -493,7 +559,7 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
         let schema_said_owned = schema_said.clone().into_static();
 
         self.path.push(said_qb64.clone());
-        let subtree_outcome = self.edges(&credential, depth);
+        let subtree_outcome = self.edges(&credential, evidence.issuer_state, depth);
         self.path.pop();
         let EdgesWalkOutcome {
             max_subtree_depth,
@@ -519,6 +585,7 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
     fn edges(
         &mut self,
         credential: &Acdc<'_>,
+        child_issuer_state: Option<&KeyState<'_>>,
         depth: usize,
     ) -> Result<EdgesWalkOutcome, CredentialVerificationError> {
         let Some(edges_field) = credential.edges() else {
@@ -534,29 +601,8 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
             return Err(CredentialVerificationError::ResourceLimit);
         }
         let map = JsonObjectView::parse(block.payload().as_bytes(), self.limits.json)
-            .map_err(|_| CredentialVerificationError::MalformedEdge)?;
-
-        let Some(d_str) = map.get("d").and_then(JsonValueView::as_str) else {
-            return Err(CredentialVerificationError::UnsupportedForm);
-        };
-        if self.profile.edge_policy == EdgePolicy::Standard && d_str.is_empty() {
-            return Err(CredentialVerificationError::UnsupportedForm);
-        }
-        let top_operator = match map.get("o") {
-            None => None,
-            Some(op_val) => {
-                let op_str = op_val
-                    .as_str()
-                    .ok_or(CredentialVerificationError::MalformedEdge)?;
-                if self.profile.edge_policy == EdgePolicy::StrictV1 {
-                    return Err(CredentialVerificationError::UnsupportedForm);
-                }
-                Some(
-                    EdgeOperator::from_wire(op_str)
-                        .ok_or(CredentialVerificationError::UnsupportedOperator)?,
-                )
-            }
-        };
+            .map_err(|_err| CredentialVerificationError::MalformedEdge)?;
+        let top_operator = EdgeSectionValidator::parse_header(&map, self.profile.edge_policy)?;
 
         let mut max_subtree: usize = 0;
         let mut edge_count: usize = 0;
@@ -573,7 +619,8 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
                 return Err(CredentialVerificationError::ResourceLimit);
             }
 
-            let parsed_edge = parse_edge_entry(node_value, top_operator, self.profile)?;
+            let parsed_edge =
+                EdgeSectionValidator::parse_entry(node_value, top_operator, self.profile)?;
             let target_facts = self.resolve_edge_target(parsed_edge.target, depth)?;
 
             if let Some(expected_schema) = &parsed_edge.expected_schema
@@ -582,11 +629,18 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
                 return Err(CredentialVerificationError::EdgeSchemaMismatch);
             }
 
-            check_operator_binding(
+            let binding = EdgeSectionValidator::check_operator_binding(
                 &target_facts.issuee,
                 credential.issuer(),
-                parsed_edge.effective_operator,
+                parsed_edge.stated_operator,
                 self.profile.di2i,
+            )?;
+            check_delegating_issuee_transferability(
+                &binding,
+                &target_facts.issuee,
+                credential.issuer(),
+                child_issuer_state,
+                self.profile,
             )?;
 
             let branch_depth = target_facts
@@ -600,7 +654,9 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
                 label: String::from(label),
                 target_said: parsed_edge.target_said,
                 expected_schema: parsed_edge.expected_schema,
-                effective_operator: parsed_edge.effective_operator,
+                operator: binding.operator,
+                operator_source: binding.operator_source,
+                authority: binding.authority,
             });
         }
         Ok(EdgesWalkOutcome {
@@ -644,164 +700,69 @@ impl<'a, 'k> VerificationWalk<'a, 'k, '_, '_> {
     }
 }
 
-struct ParsedEdge<'a> {
-    target: &'a str,
-    target_said: Said<'static>,
-    expected_schema: Option<Said<'static>>,
-    effective_operator: Option<EdgeOperator>,
-}
-
-fn parse_edge_entry<'a>(
-    node_value: &'a JsonValueView,
-    top_operator: Option<EdgeOperator>,
+fn check_delegating_issuee_transferability(
+    binding: &graph::EdgeBinding,
+    target_issuee: &IssueePresence,
+    child_issuer: &Identifier<'_>,
+    child_issuer_state: Option<&KeyState<'_>>,
     profile: &CredentialProfile<'_>,
-) -> Result<ParsedEdge<'a>, CredentialVerificationError> {
-    let node = node_value
-        .as_object()
-        .ok_or(CredentialVerificationError::MalformedEdge)?;
-    if node.iter().any(|(key, _)| !matches!(key, "n" | "s" | "o")) {
-        return Err(CredentialVerificationError::MalformedEdge);
-    }
-    let target = node
-        .get_str("n")
-        .ok_or(CredentialVerificationError::MalformedEdge)?;
-    let target_matter = MatterBuilder::new()
-        .from_qualified_base64(target.as_bytes())
-        .map_err(|_| CredentialVerificationError::MalformedEdge)?;
-    if target_matter.to_qb64().len() != target.len() {
-        return Err(CredentialVerificationError::MalformedEdge);
-    }
-    let target_digest = target_matter
-        .narrow::<DigestCode>()
-        .map_err(|_| CredentialVerificationError::MalformedEdge)?
-        .into_static();
-    let target_said = Said::from_matter(target_digest);
-
-    let expected_schema = match node.get("s") {
-        None => None,
-        Some(schema_val) => {
-            let schema_str = schema_val
-                .as_str()
-                .ok_or(CredentialVerificationError::MalformedEdge)?;
-            if profile.edge_policy == EdgePolicy::StrictV1 {
-                return Err(CredentialVerificationError::UnsupportedForm);
-            }
-            let schema_matter = MatterBuilder::new()
-                .from_qualified_base64(schema_str.as_bytes())
-                .map_err(|_| CredentialVerificationError::MalformedEdge)?;
-            if schema_matter.to_qb64().len() != schema_str.len() {
-                return Err(CredentialVerificationError::MalformedEdge);
-            }
-            let digest = schema_matter
-                .narrow::<DigestCode>()
-                .map_err(|_| CredentialVerificationError::MalformedEdge)?
-                .into_static();
-            Some(Said::from_matter(digest))
-        }
-    };
-
-    let edge_operator = match node.get("o") {
-        None => None,
-        Some(op_val) => {
-            let op_str = op_val
-                .as_str()
-                .ok_or(CredentialVerificationError::MalformedEdge)?;
-            Some(
-                EdgeOperator::from_wire(op_str)
-                    .ok_or(CredentialVerificationError::UnsupportedOperator)?,
-            )
-        }
-    };
-    let effective_operator = edge_operator.or(top_operator);
-    if effective_operator == Some(EdgeOperator::Di2I)
-        && matches!(profile.di2i, Di2iSupport::Unsupported)
-    {
-        return Err(CredentialVerificationError::UnsupportedOperator);
-    }
-
-    Ok(ParsedEdge {
-        target,
-        target_said,
-        expected_schema,
-        effective_operator,
-    })
-}
-
-fn check_operator_binding(
-    parent_issuee: &IssueePresence,
-    child_issuer: &Identifier<'_>,
-    operator: Option<EdgeOperator>,
-    di2i: Di2iSupport<'_>,
 ) -> Result<(), CredentialVerificationError> {
-    match (parent_issuee, operator) {
-        (_, Some(EdgeOperator::Ni2I)) | (IssueePresence::Untargeted, None) => Ok(()),
-        (IssueePresence::Undisclosed, None | Some(EdgeOperator::I2I | EdgeOperator::Di2I)) => {
-            Err(CredentialVerificationError::UndisclosedIssuee)
-        }
-        (IssueePresence::Untargeted, Some(EdgeOperator::I2I | EdgeOperator::Di2I)) => {
-            Err(CredentialVerificationError::WrongIssuee)
-        }
-        (IssueePresence::Targeted(issuee), None | Some(EdgeOperator::I2I)) => {
-            if issuee == child_issuer {
-                Ok(())
-            } else {
-                Err(CredentialVerificationError::WrongIssuee)
-            }
-        }
-        (IssueePresence::Targeted(issuee), Some(EdgeOperator::Di2I)) => {
-            let Di2iSupport::Verified {
-                delegations,
-                max_delegation_depth,
-            } = di2i
-            else {
-                return Err(CredentialVerificationError::UnsupportedOperator);
-            };
-            if issuee == child_issuer {
-                return Ok(());
-            }
-            if is_transitively_delegated(child_issuer, issuee, delegations, max_delegation_depth) {
-                Ok(())
-            } else {
-                Err(CredentialVerificationError::UnverifiedDelegation)
-            }
-        }
+    if binding.authority != EdgeAuthority::Delegating
+        || profile.issuee_policy != IssueePolicy::TransferableOnly
+    {
+        return Ok(());
     }
+    let IssueePresence::Targeted(issuee_id) = target_issuee else {
+        return Ok(());
+    };
+    let frozen_child = issuee_id == child_issuer
+        && child_issuer_state.is_some_and(|state| !state.is_transferable());
+    let frozen_delegation_evidence = matches!(
+        profile.di2i,
+        Di2iSupport::Verified { delegations, .. }
+            if delegations.iter().any(|link| {
+                link.delegator() == issuee_id
+                    && link.delegator_transferability() == Transferability::NonTransferable
+            })
+    );
+    if frozen_child || frozen_delegation_evidence {
+        return Err(CredentialVerificationError::NonTransferableIssuee);
+    }
+    Ok(())
 }
 
-fn is_transitively_delegated(
-    child_issuer: &Identifier<'_>,
-    target_delegator: &Identifier<'_>,
-    delegations: &[VerifiedDelegation],
-    max_depth: usize,
-) -> bool {
-    if max_depth == 0 {
-        return false;
-    }
-    let mut visited: Vec<&Identifier<'_>> = Vec::new();
-    let mut queue: VecDeque<(&Identifier<'_>, usize)> = VecDeque::new();
-    visited.push(child_issuer);
-    queue.push_back((child_issuer, 0));
-
-    while let Some((current, hops)) = queue.pop_front() {
-        let next_hops = match hops.checked_add(1) {
-            Some(n) if n <= max_depth => n,
-            _ => continue,
-        };
-        for link in delegations {
-            if link.delegate() != current {
-                continue;
+fn check_issuee_policy(
+    issuee: &IssueePresence,
+    issuee_key_state: Option<&KeyState<'_>>,
+    policy: IssueePolicy,
+) -> Result<(), CredentialVerificationError> {
+    if policy == IssueePolicy::TransferableOnly {
+        match issuee {
+            IssueePresence::Targeted(id) if !id.is_transferable() => {
+                return Err(CredentialVerificationError::NonTransferableIssuee);
             }
-            let parent = link.delegator();
-            if parent == target_delegator {
-                return true;
+            IssueePresence::Undisclosed => {
+                return Err(CredentialVerificationError::UndisclosedIssuee);
             }
-            if next_hops < max_depth && !visited.contains(&parent) {
-                visited.push(parent);
-                queue.push_back((parent, next_hops));
-            }
+            IssueePresence::Targeted(_) | IssueePresence::Untargeted => {}
         }
     }
-    false
+    let Some(state) = issuee_key_state else {
+        return Ok(());
+    };
+    match issuee {
+        IssueePresence::Undisclosed => Err(CredentialVerificationError::UndisclosedIssuee),
+        IssueePresence::Untargeted => Err(CredentialVerificationError::IssueeStateMismatch),
+        IssueePresence::Targeted(id) => {
+            if state.prefix() != id {
+                return Err(CredentialVerificationError::IssueeStateMismatch);
+            }
+            if policy == IssueePolicy::TransferableOnly && !state.is_transferable() {
+                return Err(CredentialVerificationError::NonTransferableIssuee);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn check_rules(
@@ -826,7 +787,7 @@ fn check_rules(
                 return Err(CredentialVerificationError::ResourceLimit);
             }
             let map = JsonObjectView::parse(block.payload().as_bytes(), limits.json)
-                .map_err(|_| CredentialVerificationError::UnsupportedForm)?;
+                .map_err(|_err| CredentialVerificationError::UnsupportedForm)?;
             if map.is_empty() {
                 Ok(())
             } else {
@@ -838,7 +799,7 @@ fn check_rules(
                 return Err(CredentialVerificationError::ResourceLimit);
             }
             SadCodes::verify_saidified_map(block.payload().as_bytes(), limits.json)
-                .map_err(|_| CredentialVerificationError::UnsupportedForm)
+                .map_err(|_err| CredentialVerificationError::UnsupportedForm)
         }
     }
 }
@@ -923,7 +884,7 @@ fn check_blindable_status(
             let block = revealed_block.ok_or(CredentialError::MissingCredentialState)?;
             let disclosure = registry
                 .reveal(block)
-                .map_err(|_| CredentialError::CredentialStateMismatch)?;
+                .map_err(|_err| CredentialError::CredentialStateMismatch)?;
             if disclosure.acdc.as_ref() != Some(credential.said()) {
                 return Err(CredentialError::CredentialStateMismatch);
             }

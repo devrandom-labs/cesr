@@ -430,7 +430,7 @@ impl<'a> Scanner<'a> {
             .input
             .get(start..self.pos)
             .ok_or(InternalError::EventLayout("JSON number span out of bounds"))?;
-        str::from_utf8(bytes).map_err(|_| self.err_at(start, "ASCII JSON number").into())
+        str::from_utf8(bytes).map_err(|_err| self.err_at(start, "ASCII JSON number").into())
     }
 
     /// A canonical JSON integer: `0` or `[1-9][0-9]*`. No sign, no leading
@@ -460,7 +460,7 @@ impl<'a> Scanner<'a> {
             .get(start..self.pos)
             .ok_or(InternalError::EventLayout("integer span out of bounds"))?;
         // Defensively unreachable: every scanned byte is 0x30–0x39 by construction.
-        str::from_utf8(bytes).map_err(|_| self.err_at(start, "ASCII integer").into())
+        str::from_utf8(bytes).map_err(|_err| self.err_at(start, "ASCII integer").into())
     }
 
     /// The input must be fully consumed.

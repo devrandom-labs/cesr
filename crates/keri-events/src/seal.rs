@@ -133,6 +133,10 @@ impl<'a> OpaqueSeal<'a> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use alloc::borrow::Cow;

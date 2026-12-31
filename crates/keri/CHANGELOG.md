@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.3.0...keri-rs-v0.4.0) - 2026-12-31
+
+### Added
+
+- Typed edge-authority classification (`ResolvedEdgeOperator`, `OperatorSource`, `EdgeAuthority`) distinguishing delegating `I2I`/`DI2I` edges from reference/evidence-only `NI2I` and untargeted-defaulted edges (`W0-1`).
+- `IssueePolicy` (`BasicLeafAllowed`, `TransferableOnly`), `CredentialProfile::{with_issuee_policy, issuee_policy, gleif_vlei}`, and `CredentialVerificationError::NonTransferableIssuee` (`Disposition::Terminal`), preserved across `IpexConversation` profile storage (`W0-5a`).
+- `#![no_std]` + `alloc` bounded meet semilattice capability caveats (`caveat` module under `feature = "wire"`): `CaveatSet`, `CaveatCore`, `OpBitmask`, `ResourcePrefix`, `PrefixRelation`, `PrefixSet`, `ResourceScope`, `AudienceSet`, `AudienceScope`, `NumericCeiling`, `CeilingSet`, `CeilingSpend`, `CaveatRequest`, `CaveatDenial`, `CaveatVerdict`, `AttenuationViolation`, `CaveatError`, and `VerifiedCredentialGraph::effective_caveats` folding authority strictly along `EdgeAuthority::Delegating` edges (`W0-2`).
+- Format-1 self-framing CESR qb64 persistence for `BlindableRegistryState` in core `keri` (`StoredBlindableRegistry`, `StoredBlindableField`, `StoredStateError`, `BlindableRegistryState::{to_stored, from_stored}`) and `BlindableRegistryRejection::is_replay_of_head` (`W0-3`).
+- `EndpointAuthorizationJudge`, `EndpointAuthorizationPolicy`, `EndpointAuthorizationEvidence`, `VerifiedEndpointAuthorization`, and `EndpointAuthorizationError` under `feature = "wire"` joining authorizer-signed `/end/role/add` and endpoint-signed `/loc/scheme` BADA replies with replay and freshness enforcement (`W0-4`).
+- `agid` module under `feature = "wire"` matching `keripy` `Aggor` byte-for-byte (`AgidElement`, `AttributeAggregate`, `BulkCredentialSlot`, `BulkIssuanceAggregate`, `AgidError`) (`W0-5b`).
+- `did_webs` module under `feature = "wire"` (`DidWebsPathPolicy`, `DidWebsUri`, `DidLifecycleStatus`, `DidWebsLimits`, `VerifiedDidWebsDocument`, `DidWebsError`, `DidWebsProjector`, `DidWebsResolver`) for sans-IO `did:webs` URI validation, DID Document projection, and KEL + Designated Aliases equivalence verification (`W0-5b`).
+
+### Changed
+
+- [**breaking**] `VerifiedGraphEdge::effective_operator() -> Option<EdgeOperator>` is replaced in place by `operator() -> ResolvedEdgeOperator`, `operator_source() -> OperatorSource`, and `authority() -> EdgeAuthority`.
+- [**breaking**] `CredentialVerificationError` gains `NonTransferableIssuee`.
+- Updated optional `keri-codec` dependency to `0.13`.
+
 ## [0.3.0](https://github.com/devrandom-labs/cesr/compare/keri-rs-v0.2.0...keri-rs-v0.3.0) - 2026-12-25
 
 ### Added

@@ -3,14 +3,20 @@
 //! The host supplies accepted historical KEL state and the previously
 //! accepted reply version. This module fetches and stores nothing.
 
+#[cfg(feature = "wire")]
+use alloc::string::String;
 use cesr::core::primitives::{Cigar, Number, Siger};
 use cesr::crypto::verify;
+#[cfg(feature = "wire")]
+use keri_codec::{DiscoveryClaim, RoutedMessage};
 use keri_events::{BasicPrefix, Identifier, Said};
 
 use crate::authority::Authority;
 use crate::error::{Disposition, EvidenceKind};
 use crate::state::KeyState;
 use crate::timestamp::{TimestampError, UtcTimestamp};
+#[cfg(feature = "wire")]
+use crate::wire::DiscoveryJudge;
 
 /// One unverified signer attachment for a routed reply.
 #[derive(Debug, Clone, Copy)]
@@ -182,8 +188,11 @@ impl DiscoveryReply<'_> {
         }
         let establishment_sn = match self.signer {
             DiscoverySigner::Nontransferable { prefix, signature } => {
+                if prefix.as_matter().code().is_transferable() {
+                    return Err(DiscoveryError::WrongSigner);
+                }
                 verify(prefix.as_matter(), self.body, signature)
-                    .map_err(|_| DiscoveryError::BadSignature)?;
+                    .map_err(|_err| DiscoveryError::BadSignature)?;
                 0
             }
             DiscoverySigner::Transferable {
@@ -203,7 +212,7 @@ impl DiscoveryReply<'_> {
                 }
                 Authority::new(state.keys(), state.threshold())
                     .verify(self.body, signatures)
-                    .map_err(|_| DiscoveryError::BadSignature)?;
+                    .map_err(|_err| DiscoveryError::BadSignature)?;
                 establishment
             }
         };
@@ -217,5 +226,247 @@ impl DiscoveryReply<'_> {
             establishment_sn,
             utc_nanos,
         })
+    }
+}
+
+/// Role, transport scheme, and freshness policy for [`EndpointAuthorizationJudge`].
+#[cfg(feature = "wire")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndpointAuthorizationPolicy<'a> {
+    /// Required endpoint role in `/end/role/add` (e.g. `"agent"`).
+    pub role: &'a str,
+    /// Required location scheme in `/loc/scheme` (e.g. `"selo-tls"` or `"https"`).
+    pub scheme: &'a str,
+    /// Maximum permitted age of the `/end/role/add` timestamp in nanoseconds (`>= 0`).
+    pub max_age_nanos: i128,
+}
+
+/// Host-accepted KEL states, replay watermarks, and evaluation clock for
+/// [`EndpointAuthorizationJudge`].
+#[cfg(feature = "wire")]
+#[derive(Clone, Copy, Debug)]
+pub struct EndpointAuthorizationEvidence<'a, 'k> {
+    /// Accepted historical KEL state of the authorizing controller (`None` for basic `B...` AIDs).
+    pub authorizer_state: Option<&'a KeyState<'k>>,
+    /// Accepted historical KEL state of the endpoint (`None` for basic `B...` AIDs).
+    pub endpoint_state: Option<&'a KeyState<'k>>,
+    /// Previously accepted BADA version for `(cid, role, eid)`, if any.
+    pub previous_end_role: Option<ReplyVersion>,
+    /// Previously accepted BADA version for `(eid, scheme)`, if any.
+    pub previous_location: Option<ReplyVersion>,
+    /// Evaluation timestamp in UTC nanoseconds since Unix epoch.
+    pub now_utc_nanos: i128,
+}
+
+/// Verified two-record BADA endpoint authorization (`/end/role/add` + `/loc/scheme`).
+#[cfg(feature = "wire")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedEndpointAuthorization {
+    /// Authorizing controller identifier (`cid`).
+    pub authorizer: Identifier<'static>,
+    /// Authorized endpoint identifier (`eid`).
+    pub endpoint: Identifier<'static>,
+    /// Authenticated location URL (`url`).
+    pub location: String,
+    /// Accepted BADA version of the `/end/role/add` reply.
+    pub authorized: ReplyVersion,
+    /// Accepted BADA version of the `/loc/scheme` reply.
+    pub located: ReplyVersion,
+}
+
+/// Rejection from [`EndpointAuthorizationJudge::verify`].
+#[cfg(feature = "wire")]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EndpointAuthorizationError {
+    /// Underlying discovery reply authentication or BADA replay check failed.
+    #[error(transparent)]
+    Discovery(#[from] DiscoveryError),
+    /// First reply is `/end/role/cut` instead of `/end/role/add`.
+    #[error("endpoint role reply is not /end/role/add")]
+    NotAnAdd,
+    /// `/end/role/add` names a different role than `policy.role`.
+    #[error("endpoint role does not match policy")]
+    WrongRole,
+    /// `/loc/scheme` names a different scheme than `policy.scheme`.
+    #[error("location scheme does not match policy")]
+    WrongScheme,
+    /// `/end/role/add` and `/loc/scheme` name different endpoint AIDs.
+    #[error("endpoint role and location replies name different endpoints")]
+    EndpointMismatch,
+    /// `policy.max_age_nanos` is negative.
+    #[error("endpoint authorization max_age_nanos must be non-negative")]
+    InvalidPolicyAge,
+    /// `/end/role/add` timestamp lies strictly after `evidence.now_utc_nanos`.
+    #[error("endpoint authorization timestamp is in the future")]
+    FutureTimestamp,
+    /// `/end/role/add` age strictly exceeds `policy.max_age_nanos`.
+    #[error("endpoint authorization reply exceeded max_age_nanos")]
+    Expired,
+}
+
+#[cfg(feature = "wire")]
+impl EndpointAuthorizationError {
+    /// Classify missing evidence (`Awaiting`) versus terminal rejection.
+    #[must_use]
+    pub const fn disposition(&self) -> Disposition {
+        match self {
+            Self::Discovery(err) => err.disposition(),
+            Self::NotAnAdd
+            | Self::WrongRole
+            | Self::WrongScheme
+            | Self::EndpointMismatch
+            | Self::InvalidPolicyAge
+            | Self::FutureTimestamp
+            | Self::Expired => Disposition::Terminal,
+        }
+    }
+}
+
+/// Pure BADA-RUN judge joining an authorizer-signed `/end/role/add` reply with
+/// an endpoint-signed `/loc/scheme` reply.
+#[cfg(feature = "wire")]
+pub struct EndpointAuthorizationJudge;
+
+#[cfg(feature = "wire")]
+struct VerifiedEndRole<'a> {
+    controller: Identifier<'a>,
+    endpoint: Identifier<'a>,
+    version: ReplyVersion,
+}
+
+#[cfg(feature = "wire")]
+struct VerifiedLocation<'a> {
+    url: &'a str,
+    version: ReplyVersion,
+}
+
+#[cfg(feature = "wire")]
+impl EndpointAuthorizationJudge {
+    /// Verify a paired `/end/role/add` and `/loc/scheme` against `evidence` and `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EndpointAuthorizationError`] if either reply is malformed,
+    /// unauthenticated, stale, mismatched on `eid`/role/scheme, in the future,
+    /// or older than `policy.max_age_nanos`.
+    pub fn verify(
+        end_role: &RoutedMessage<'_>,
+        location: &RoutedMessage<'_>,
+        evidence: &EndpointAuthorizationEvidence<'_, '_>,
+        policy: &EndpointAuthorizationPolicy<'_>,
+    ) -> Result<VerifiedEndpointAuthorization, EndpointAuthorizationError> {
+        if policy.max_age_nanos < 0 {
+            return Err(EndpointAuthorizationError::InvalidPolicyAge);
+        }
+        let role_auth = Self::verify_end_role(end_role, evidence, policy.role)?;
+        let loc_auth =
+            Self::verify_location(location, &role_auth.endpoint, evidence, policy.scheme)?;
+        Self::check_freshness(
+            role_auth.version.utc_nanos,
+            evidence.now_utc_nanos,
+            policy.max_age_nanos,
+        )?;
+        Ok(VerifiedEndpointAuthorization {
+            authorizer: role_auth.controller.into_static(),
+            endpoint: role_auth.endpoint.into_static(),
+            location: String::from(loc_auth.url),
+            authorized: role_auth.version,
+            located: loc_auth.version,
+        })
+    }
+
+    fn verify_end_role<'a>(
+        end_role: &'a RoutedMessage<'a>,
+        evidence: &EndpointAuthorizationEvidence<'_, '_>,
+        expected_role: &str,
+    ) -> Result<VerifiedEndRole<'a>, EndpointAuthorizationError> {
+        let claim = end_role
+            .routed()
+            .discovery_claim()
+            .map_err(|_err| DiscoveryError::MalformedRoute)?
+            .ok_or(DiscoveryError::UnsupportedRoute)?;
+        let DiscoveryClaim::EndpointRole {
+            add,
+            controller,
+            endpoint,
+            role,
+        } = claim
+        else {
+            return Err(DiscoveryError::UnsupportedRoute.into());
+        };
+        if !add {
+            return Err(EndpointAuthorizationError::NotAnAdd);
+        }
+        if role != expected_role {
+            return Err(EndpointAuthorizationError::WrongRole);
+        }
+        let DiscoveryVerdict::Authenticated(version) = DiscoveryJudge::reply(
+            end_role,
+            evidence.authorizer_state,
+            None,
+            evidence.previous_end_role,
+        )?
+        else {
+            return Err(DiscoveryError::UnsupportedRoute.into());
+        };
+        Ok(VerifiedEndRole {
+            controller,
+            endpoint,
+            version,
+        })
+    }
+
+    fn verify_location<'a>(
+        location: &'a RoutedMessage<'a>,
+        expected_endpoint: &Identifier<'_>,
+        evidence: &EndpointAuthorizationEvidence<'_, '_>,
+        expected_scheme: &str,
+    ) -> Result<VerifiedLocation<'a>, EndpointAuthorizationError> {
+        let claim = location
+            .routed()
+            .discovery_claim()
+            .map_err(|_err| DiscoveryError::MalformedRoute)?
+            .ok_or(DiscoveryError::UnsupportedRoute)?;
+        let DiscoveryClaim::Location {
+            endpoint,
+            scheme,
+            url,
+        } = claim
+        else {
+            return Err(DiscoveryError::UnsupportedRoute.into());
+        };
+        if &endpoint != expected_endpoint {
+            return Err(EndpointAuthorizationError::EndpointMismatch);
+        }
+        if scheme != expected_scheme {
+            return Err(EndpointAuthorizationError::WrongScheme);
+        }
+        let DiscoveryVerdict::Authenticated(version) = DiscoveryJudge::reply(
+            location,
+            evidence.endpoint_state,
+            None,
+            evidence.previous_location,
+        )?
+        else {
+            return Err(DiscoveryError::UnsupportedRoute.into());
+        };
+        Ok(VerifiedLocation { url, version })
+    }
+
+    const fn check_freshness(
+        authorized_nanos: i128,
+        now_nanos: i128,
+        max_age_nanos: i128,
+    ) -> Result<(), EndpointAuthorizationError> {
+        if authorized_nanos > now_nanos {
+            return Err(EndpointAuthorizationError::FutureTimestamp);
+        }
+        let Some(age) = now_nanos.checked_sub(authorized_nanos) else {
+            return Err(EndpointAuthorizationError::Expired);
+        };
+        if age > max_age_nanos {
+            return Err(EndpointAuthorizationError::Expired);
+        }
+        Ok(())
     }
 }

@@ -30,7 +30,7 @@ impl Tritet {
     /// Uses the top 3 bits (`byte >> 5`) to determine the encoding domain.
     /// This is the same classification used by keripy's `Coldage`.
     #[must_use]
-    pub fn detect(byte: u8) -> Self {
+    pub const fn detect(byte: u8) -> Self {
         match byte >> 5 {
             0 => Self::AnB64,
             1 => Self::CtB64,
@@ -39,8 +39,7 @@ impl Tritet {
             4 => Self::Mgpk1,
             5 => Self::Cbor,
             6 => Self::Mgpk2,
-            7 => Self::CtOpB2,
-            _ => unreachable!(),
+            7..=u8::MAX => Self::CtOpB2,
         }
     }
 }

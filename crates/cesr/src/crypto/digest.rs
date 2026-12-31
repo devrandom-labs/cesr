@@ -93,8 +93,8 @@ impl DigestPrimitive {
             expected: Self::output_len(code),
             actual: raw.len(),
         };
-        let narrow = || <[u8; 32]>::try_from(raw).map_err(|_| error());
-        let broad = || <[u8; 64]>::try_from(raw).map_err(|_| error());
+        let narrow = || <[u8; 32]>::try_from(raw).map_err(|_err| error());
+        let broad = || <[u8; 64]>::try_from(raw).map_err(|_err| error());
         Ok(match code {
             DigestCode::Blake3_256 => Self::Blake3_256(narrow()?),
             DigestCode::Blake2b_256 => Self::Blake2b256(narrow()?),

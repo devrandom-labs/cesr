@@ -500,6 +500,11 @@ pub enum BuilderError {
     #[error("metadata ACDC disclosure forbids a non-empty top-level nonce (`u`)")]
     MetadataForbidsNonEmptyNonce,
 
+    /// Aggregate attributes (`A`) carry no inline `a` block and cannot be
+    /// combined with a subject attributes nonce (`a.u`).
+    #[error("aggregate ACDC attributes (`A`) forbid a subject nonce (`a.u`)")]
+    AggregateForbidsSubjectNonce,
+
     /// Extra section fields attempted to shadow a reserved section label.
     #[error("ACDC `{section}` section cannot shadow reserved field `{field}`")]
     ReservedSectionField {

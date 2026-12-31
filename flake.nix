@@ -17,7 +17,6 @@
   };
   outputs =
     {
-      self,
       nixpkgs,
       utils,
       crane,
@@ -134,12 +133,19 @@
             cd ${./.}
             PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/keripy-sync
           '';
-          cesr-audit = craneLib.cargoAudit { inherit src version advisory-db; };
+          # Keep cargo-audit aligned with the triaged ignore list in deny.toml:
+          # - RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend bug (unused on stable 1.95)
+          # - RUSTSEC-2026-0387: crypto-bigint 0.5.5 via RustCrypto p256/k256 0.13
+          cesr-audit = craneLib.cargoAudit {
+            inherit src version advisory-db;
+            cargoAuditExtraArgs = "--ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0387";
+          };
           cesr-deny = craneLib.cargoDeny { inherit src version; };
           cesr-nextest = craneLib.cargoNextest (
             commonArgs
             // {
               inherit cargoArtifacts;
+              CARGO_PROFILE = "";
               partitions = 1;
               partitionType = "count";
             }
@@ -390,8 +396,9 @@
             covLlvm = craneLib.cargoLlvmCov (
               commonArgs
               // {
-                inherit cargoArtifacts;
-                cargoLlvmCovCommand = "test";
+                cargoArtifacts = null;
+                nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ cargo-nextest ];
+                cargoLlvmCovCommand = "nextest";
                 cargoLlvmCovExtraArgs = "--html --output-dir $out";
               }
             );
@@ -402,7 +409,8 @@
           };
 
         devShells.default = craneLib.devShell {
-          checks = self.checks.${system};
+          inputsFrom = [ ];
+          inherit (commonArgs) buildInputs nativeBuildInputs;
           # Point git at the tracked hooks, then greet with the same figlet +
           # lolcat + cowsay banner nexus uses — one shared dev-shell ritual.
           shellHook = ''

@@ -17,7 +17,7 @@
 use keri_events::{ConfigTrait, Identifier, KeriEvent, Seal};
 
 use crate::error::DelegationError;
-use crate::state::KeyState;
+use crate::state::{KeyState, Transferability};
 
 /// Everything the fold needs from the delegator's side. That
 /// `delegating_event` is ACCEPTED in the delegator's KEL is host-asserted —
@@ -90,6 +90,7 @@ impl DelegationEvidence<'_> {
 pub struct VerifiedDelegation {
     delegate: Identifier<'static>,
     delegator: Identifier<'static>,
+    delegator_transferability: Transferability,
 }
 
 impl VerifiedDelegation {
@@ -151,9 +152,15 @@ impl VerifiedDelegation {
         if !sealed {
             return Err(DelegationError::SealNotFound);
         }
+        let delegator_transferability = if anchor.delegator.is_transferable() {
+            Transferability::Transferable
+        } else {
+            Transferability::NonTransferable
+        };
         Ok(Self {
             delegate: delegate.prefix().clone().into_static(),
             delegator: expected_delegator.clone().into_static(),
+            delegator_transferability,
         })
     }
 
@@ -167,5 +174,11 @@ impl VerifiedDelegation {
     #[must_use]
     pub const fn delegator(&self) -> &Identifier<'static> {
         &self.delegator
+    }
+
+    /// Whether the authorizing delegator's accepted KEL state can rotate.
+    #[must_use]
+    pub const fn delegator_transferability(&self) -> Transferability {
+        self.delegator_transferability
     }
 }

@@ -241,7 +241,7 @@ fn decode_key(input: &[u8], start: usize, end: usize) -> Result<String, OpaqueSc
             .get(chunk_start..pos)
             .ok_or(OpaqueScanError::Truncated)?;
         result.push_str(
-            from_utf8(chunk).map_err(|_| OpaqueScanError::UnexpectedByte {
+            from_utf8(chunk).map_err(|_err| OpaqueScanError::UnexpectedByte {
                 offset: chunk_start,
             })?,
         );
@@ -287,7 +287,7 @@ fn decode_key(input: &[u8], start: usize, end: usize) -> Result<String, OpaqueSc
         .get(chunk_start..content_end)
         .ok_or(OpaqueScanError::Truncated)?;
     result.push_str(
-        from_utf8(chunk).map_err(|_| OpaqueScanError::UnexpectedByte {
+        from_utf8(chunk).map_err(|_err| OpaqueScanError::UnexpectedByte {
             offset: chunk_start,
         })?,
     );

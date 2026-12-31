@@ -17,7 +17,7 @@ use cesr::core::matter::code::{CesrCode as _, DigestCode, NoncerCode};
 use cesr::core::primitives::Noncer;
 use keri_events::Identifier;
 use keri_events::acdc::{Acdc, AcdcAttributes, AcdcField, AcdcFields, SadBlock};
-use keri_events::primitive::Said;
+use keri_events::primitive::{Digest, Said};
 
 use super::dummy_saider;
 use crate::codec::field::Field;
@@ -213,6 +213,14 @@ struct AttributesSpec {
     extra_members: String,
 }
 
+/// Exclusive attribute configuration on [`AcdcBuilder`]: either an `a` section
+/// or a top-level `A` aggregate digest (`AGID`).
+#[derive(Debug, Clone)]
+enum BuilderAttributes {
+    Section(AttributesSpec),
+    Aggregate(Digest<'static>),
+}
+
 /// A sealed section ready to emit either expanded or compacted.
 #[derive(Debug, Clone)]
 struct SealedSection {
@@ -238,7 +246,7 @@ pub struct AcdcBuilder {
     nonce: Option<Noncer<'static>>,
     subject_nonce: Option<Noncer<'static>>,
     registry: Option<AcdcField<'static, SadBlock<'static>>>,
-    attributes: Option<AttributesSpec>,
+    attributes: Option<BuilderAttributes>,
     edges: Option<SealedSection>,
     rules: Option<SealedSection>,
     disclosure: AcdcDisclosure,
@@ -301,10 +309,10 @@ impl AcdcBuilder {
             Some(extra) => extract_extra_attribute_members(extra)?,
             None => String::new(),
         };
-        self.attributes = Some(AttributesSpec {
+        self.attributes = Some(BuilderAttributes::Section(AttributesSpec {
             issuee: Some(issuee.into_static()),
             extra_members,
-        });
+        }));
         Ok(self)
     }
 
@@ -318,11 +326,18 @@ impl AcdcBuilder {
     /// shadowing the reserved `"d"`, `"u"`, or `"i"` slots.
     pub fn untargeted_attributes(mut self, extra_json: &str) -> Result<Self, CodecError> {
         let extra_members = extract_extra_attribute_members(extra_json)?;
-        self.attributes = Some(AttributesSpec {
+        self.attributes = Some(BuilderAttributes::Section(AttributesSpec {
             issuee: None,
             extra_members,
-        });
+        }));
         Ok(self)
+    }
+
+    /// Configure top-level aggregate attributes (`A`) carrying `agid`
+    /// (`keripy` `Aggor` AGID), replacing any `a` attributes section.
+    pub fn aggregate_attributes(mut self, agid: Digest<'_>) -> Self {
+        self.attributes = Some(BuilderAttributes::Aggregate(agid.into_static()));
+        self
     }
 
     /// Configure and `SAIDify` the `e` edges section from typed [`EdgeRule`]s.
@@ -411,7 +426,7 @@ impl AcdcBuilder {
         let said = sealed.said.ok_or(DeserializeError::MissingField("d"))?;
         SadCodes::verify_saidified_map(&sealed.bytes, BUILDER_JSON_LIMITS)?;
         let payload = from_utf8(&sealed.bytes)
-            .map_err(|_| InternalError::EventLayout("sealed rule block is not UTF-8"))?
+            .map_err(|_err| InternalError::EventLayout("sealed rule block is not UTF-8"))?
             .to_owned();
         self.rules = Some(SealedSection {
             said,
@@ -457,11 +472,17 @@ impl AcdcBuilder {
         let disclosures = self.disclosure.sections();
 
         let attributes = match self.attributes {
-            Some(spec) => {
+            Some(BuilderAttributes::Section(spec)) => {
                 let sealed = build_attributes_section(&spec, self.subject_nonce.as_ref())?;
                 Some(AcdcAttributes::Section(
                     sealed.into_field(disclosures.attributes),
                 ))
+            }
+            Some(BuilderAttributes::Aggregate(agid)) => {
+                if self.subject_nonce.is_some() {
+                    return Err(BuilderError::AggregateForbidsSubjectNonce.into());
+                }
+                Some(AcdcAttributes::Aggregate(agid))
             }
             None => None,
         };
@@ -588,7 +609,7 @@ fn saidify_section(mut buf: Vec<u8>) -> Result<SealedSection, CodecError> {
         .ok_or(DeserializeError::MissingField("d"))?;
     let said = Field::new("d", said_str).decode::<Said>()?.into_static();
     let payload = from_utf8(&buf)
-        .map_err(|_| InternalError::EventLayout("SAIDified section is not UTF-8"))?
+        .map_err(|_err| InternalError::EventLayout("SAIDified section is not UTF-8"))?
         .to_owned();
     Ok(SealedSection {
         said,

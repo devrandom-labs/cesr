@@ -275,10 +275,11 @@ impl<'a> FromWire<&'a ParsedTholder<'a>> for SigningThreshold {
     fn from_wire(field: &'static str, t: &'a ParsedTholder<'a>) -> Result<Self, DeserializeError> {
         match t {
             ParsedTholder::Hex(s) => Ok(Self::Simple(
-                u64::from_str_radix(s, 16).map_err(|_| threshold_num_err(field, s))?,
+                u64::from_str_radix(s, 16).map_err(|_err| threshold_num_err(field, s))?,
             )),
             ParsedTholder::Number(s) => Ok(Self::Simple(
-                s.parse::<u64>().map_err(|_| threshold_num_err(field, s))?,
+                s.parse::<u64>()
+                    .map_err(|_err| threshold_num_err(field, s))?,
             )),
             ParsedTholder::Weighted(clauses) => {
                 let nested: Vec<Vec<Weight>> = clauses
@@ -298,10 +299,12 @@ impl<'a> FromWire<&'a ParsedTholder<'a>> for SigningThreshold {
 impl<'a> FromWire<&'a ParsedCount<'a>> for u32 {
     fn from_wire(field: &'static str, c: &'a ParsedCount<'a>) -> Result<Self, DeserializeError> {
         let n: u128 = match c {
-            ParsedCount::Hex(s) => u128::from_str_radix(s, 16).map_err(|_| count_err(field, s))?,
-            ParsedCount::Number(s) => s.parse::<u128>().map_err(|_| count_err(field, s))?,
+            ParsedCount::Hex(s) => {
+                u128::from_str_radix(s, 16).map_err(|_err| count_err(field, s))?
+            }
+            ParsedCount::Number(s) => s.parse::<u128>().map_err(|_err| count_err(field, s))?,
         };
-        Self::try_from(n).map_err(|_| count_err(field, &format!("{n} exceeds u32::MAX")))
+        Self::try_from(n).map_err(|_err| count_err(field, &format!("{n} exceeds u32::MAX")))
     }
 }
 
@@ -324,7 +327,10 @@ fn count_err(field: &'static str, s: &str) -> DeserializeError {
 /// denominator or a value above one is [`DeserializeError::InvalidWeight`]
 /// (keripy `Tholder.weight` requires `0 <= w <= 1`).
 fn parse_weight(field: &'static str, s: &str) -> Result<Weight, DeserializeError> {
-    let decimal = |part: &str| part.parse::<u64>().map_err(|_| threshold_num_err(field, s));
+    let decimal = |part: &str| {
+        part.parse::<u64>()
+            .map_err(|_err| threshold_num_err(field, s))
+    };
     let (num, den) = match s.split_once('/') {
         Some((num, den)) => (decimal(num)?, decimal(den)?),
         None => (decimal(s)?, 1),
@@ -333,6 +339,10 @@ fn parse_weight(field: &'static str, s: &str) -> Result<Weight, DeserializeError
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use crate::codec::field::Field;

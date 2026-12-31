@@ -1,6 +1,6 @@
 [package]
 name = "keri-codec"
-version = "0.12.0"
+version = "0.13.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,17 +14,22 @@ keywords = ["keri", "cesr", "identity", "cryptography"]
 # make the coordinated release graph cyclic. Keep the tests in the checkout
 # and in the full workspace gate; ship only self-contained codec tests.
 exclude = [
+    "tests/*.proptest-regressions",
     "tests/a10_auth_work.rs",
     "tests/a15_baseline.rs",
     "tests/a26_discovery.rs",
     "tests/a27_credential.rs",
     "tests/a28_ipex.rs",
+    "tests/blindable_registry_fsm.rs",
     "tests/custody_chain.rs",
     "tests/custody_stretch.rs",
     "tests/delegation.rs",
     "tests/differential.rs",
     "tests/duplicity.rs",
+    "tests/duplicity_fsm.rs",
     "tests/inception_identity.rs",
+    "tests/keri20_kel.rs",
+    "tests/keri20_routed.rs",
     "tests/keripy_acdc.rs",
     "tests/keripy_custody.rs",
     "tests/keripy_delegation.rs",
@@ -34,13 +39,16 @@ exclude = [
     "tests/keripy_receipts.rs",
     "tests/keripy_semantics.rs",
     "tests/keripy_tel.rs",
+    "tests/kram.rs",
     "tests/message_allocation.rs",
     "tests/parsed_frame.rs",
     "tests/properties.rs",
     "tests/registry_fold.rs",
     "tests/review_numeric.jsonl",
     "tests/review_security.rs",
+    "tests/rotation_traits.rs",
     "tests/snapshot.rs",
+    "tests/snapshot_bytes.rs",
     "tests/spine.rs",
     "tests/spine_write.rs",
     "tests/transitions.rs",

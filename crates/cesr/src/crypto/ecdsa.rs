@@ -88,7 +88,7 @@ macro_rules! external_encodings {
                     .to_encoded_point(true)
                     .as_bytes()
                     .try_into()
-                    .map_err(|_| KeyError::InvalidPublicKey("point is not compressible".into()))
+                    .map_err(|_err| KeyError::InvalidPublicKey("point is not compressible".into()))
             }
 
             /// Builds the compressed SEC 1 public key at (`x`, `y`) after

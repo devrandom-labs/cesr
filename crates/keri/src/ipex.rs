@@ -17,7 +17,7 @@ use keri_events::{BlidAttributeBlock, Identifier, Said};
 use crate::blindable_registry::BlindableRegistryState;
 use crate::credential_wire::{
     ChainCredential, CredentialProfile, CredentialVerificationError, CredentialVerificationLimits,
-    Di2iSupport, EdgePolicy, IssueePresence, RegistryRequirement, RulePolicy,
+    Di2iSupport, EdgePolicy, IssueePolicy, IssueePresence, RegistryRequirement, RulePolicy,
 };
 use crate::delegation::VerifiedDelegation;
 use crate::error::{Disposition, EvidenceKind, ExchangeError};
@@ -71,6 +71,36 @@ impl<'a, 'k> IpexEvidence<'a, 'k> {
             chain: &[],
         }
     }
+
+    /// Pair this evidence with the accepted KEL state of the intended recipient
+    /// (`a.i`) for issuer-opened direct offers or grants.
+    #[must_use]
+    pub const fn with_recipient_state(
+        self,
+        recipient_state: &'a KeyState<'k>,
+    ) -> IpexRecipientEvidence<'a, 'k> {
+        IpexRecipientEvidence {
+            evidence: self,
+            recipient_state: Some(recipient_state),
+        }
+    }
+}
+
+/// [`IpexEvidence`] augmented with optional accepted recipient [`KeyState`] for
+/// issuer-initiated direct `/ipex/offer` and `/ipex/grant` verification.
+pub struct IpexRecipientEvidence<'a, 'k> {
+    /// Base IPEX message, schema, status, and chain evidence.
+    pub evidence: IpexEvidence<'a, 'k>,
+    /// Accepted KEL state of the intended holder / issuee, if available.
+    pub recipient_state: Option<&'a KeyState<'k>>,
+}
+
+impl<'a, 'k> IpexRecipientEvidence<'a, 'k> {
+    /// Accepted KEL state of the intended holder / issuee, if supplied.
+    #[must_use]
+    pub const fn recipient_state(&self) -> Option<&'a KeyState<'k>> {
+        self.recipient_state
+    }
 }
 
 /// Accepted ACDC v2 blindable-registry state and optional BLID opening for an
@@ -100,7 +130,7 @@ impl IpexRevisionPolicy {
             Self::V1Only => IpexMessage::parse(exn, limits),
             Self::AnyRevision => IpexMessage::parse_any_revision(exn, limits),
         }
-        .map_err(|_| IpexDecisionError::MalformedRoute)
+        .map_err(|_err| IpexDecisionError::MalformedRoute)
     }
 }
 
@@ -121,6 +151,7 @@ struct StoredProfile {
     edge_policy: EdgePolicy,
     rule_policy: RulePolicy,
     max_edges_per_credential: usize,
+    issuee_policy: IssueePolicy,
 }
 
 impl StoredProfile {
@@ -142,6 +173,7 @@ impl StoredProfile {
             edge_policy: profile.edge_policy(),
             rule_policy: profile.rule_policy(),
             max_edges_per_credential: profile.max_edges_per_credential(),
+            issuee_policy: profile.issuee_policy(),
         }
     }
 
@@ -163,6 +195,7 @@ impl StoredProfile {
             .with_edge_policy(self.edge_policy)
             .with_rule_policy(self.rule_policy)
             .with_max_edges_per_credential(self.max_edges_per_credential)
+            .with_issuee_policy(self.issuee_policy)
     }
 }
 
@@ -304,6 +337,11 @@ impl IpexConversation {
             return Err(IpexDecisionError::InvalidPathedProof);
         }
         authenticate(msg, sender_state)?;
+        if profile.issuee_policy() == IssueePolicy::TransferableOnly
+            && sender_state.is_some_and(|state| !state.is_transferable())
+        {
+            return Err(CredentialVerificationError::NonTransferableIssuee.into());
+        }
         if msg.exn().issuer() == apply.recipient() {
             return Err(IpexDecisionError::WrongRecipient);
         }
@@ -364,6 +402,63 @@ impl IpexConversation {
         profile: &CredentialProfile<'_>,
         limits: IpexLimits,
     ) -> Result<Self, IpexDecisionError> {
+        Self::begin_direct_inner(
+            msg,
+            intended_holder,
+            evidence,
+            None,
+            blindable,
+            profile,
+            limits,
+        )
+    }
+
+    /// Start a two-party IPEX conversation directly from an issuer-initiated
+    /// `/ipex/offer` or `/ipex/grant` (`prior == None`) bound to
+    /// `intended_holder` under `profile`, validating optional recipient KEL
+    /// state from [`IpexRecipientEvidence`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-opener routes, non-empty `prior`, self-addressed exchanges,
+    /// mismatched or non-transferable recipient KEL state under
+    /// [`IssueePolicy::TransferableOnly`], or credential verification failures.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "public direct-opener contract takes message, intended holder, recipient-augmented evidence, optional blindable evidence, profile, and limits"
+    )]
+    pub fn begin_direct_to_recipient(
+        msg: &ExnMessage<'_>,
+        intended_holder: &Identifier<'_>,
+        evidence: &IpexRecipientEvidence<'_, '_>,
+        blindable: Option<BlindableGrantEvidence<'_>>,
+        profile: &CredentialProfile<'_>,
+        limits: IpexLimits,
+    ) -> Result<Self, IpexDecisionError> {
+        Self::begin_direct_inner(
+            msg,
+            intended_holder,
+            &evidence.evidence,
+            evidence.recipient_state,
+            blindable,
+            profile,
+            limits,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal direct-opener entry threads optional recipient KEL state and blindable registry evidence"
+    )]
+    fn begin_direct_inner<'k>(
+        msg: &ExnMessage<'_>,
+        intended_holder: &Identifier<'_>,
+        evidence: &IpexEvidence<'_, 'k>,
+        recipient_state: Option<&KeyState<'k>>,
+        blindable: Option<BlindableGrantEvidence<'_>>,
+        profile: &CredentialProfile<'_>,
+        limits: IpexLimits,
+    ) -> Result<Self, IpexDecisionError> {
         let typed = IpexRevisionPolicy::AnyRevision.parse(msg.exn(), limits.json)?;
         if msg.exn().prior().is_some() {
             return Err(IpexDecisionError::WrongPrior);
@@ -372,6 +467,16 @@ impl IpexConversation {
         let issuer = msg.exn().issuer();
         if issuer == intended_holder {
             return Err(IpexDecisionError::WrongRecipient);
+        }
+        if let Some(holder_state) = recipient_state {
+            if holder_state.prefix() != intended_holder {
+                return Err(CredentialVerificationError::IssueeStateMismatch.into());
+            }
+            if profile.issuee_policy() == IssueePolicy::TransferableOnly
+                && !holder_state.is_transferable()
+            {
+                return Err(CredentialVerificationError::NonTransferableIssuee.into());
+            }
         }
         let said = msg.exn().said().ok_or(IpexDecisionError::MalformedRoute)?;
 
@@ -394,6 +499,7 @@ impl IpexConversation {
                     expected_schema: None,
                     prior_offer: PriorOffer::DirectGrant,
                     evidence,
+                    recipient_state,
                     blindable,
                     profile,
                     limits,
@@ -451,7 +557,7 @@ impl IpexConversation {
                 profile.schema_disclosure(),
                 limits.json,
             )
-            .map_err(|_| IpexDecisionError::InvalidCredential)?;
+            .map_err(|_err| IpexDecisionError::InvalidCredential)?;
         if credential.said() != offer.acdc().said() || credential.issuer() != issuer {
             return Err(IpexDecisionError::WrongCredential);
         }
@@ -460,9 +566,15 @@ impl IpexConversation {
         };
         let schema_owned = schema_said.clone().into_static();
         match IssueePresence::extract(&credential)
-            .map_err(|_| IpexDecisionError::WrongCredential)?
+            .map_err(|_err| IpexDecisionError::WrongCredential)?
         {
-            IssueePresence::Targeted(subject_aid) if &subject_aid == intended_holder => {}
+            IssueePresence::Targeted(subject_aid) if &subject_aid == intended_holder => {
+                if profile.issuee_policy() == IssueePolicy::TransferableOnly
+                    && !subject_aid.is_transferable()
+                {
+                    return Err(CredentialVerificationError::NonTransferableIssuee.into());
+                }
+            }
             IssueePresence::Undisclosed
                 if is_blinded_compact_offer(&credential, profile.schema_disclosure()) => {}
             _ => return Err(IpexDecisionError::WrongRecipient),
@@ -545,6 +657,14 @@ impl IpexConversation {
         if !allowed_response(self.route, route) {
             return Err(IpexDecisionError::InvalidTransition);
         }
+        if matches!(route, IpexRoute::Agree | IpexRoute::Admit)
+            && self.profile.issuee_policy == IssueePolicy::TransferableOnly
+            && evidence
+                .sender_state
+                .is_some_and(|state| !state.is_transferable())
+        {
+            return Err(CredentialVerificationError::NonTransferableIssuee.into());
+        }
         let offered = match typed {
             IpexMessage::Offer(offer) => {
                 Some(self.verify_offer_response(msg, &offer, evidence, limits.json)?)
@@ -559,6 +679,7 @@ impl IpexConversation {
                     expected_schema: Some(&self.schema),
                     prior_offer: PriorOffer::Negotiated(self.offered_body.as_ref()),
                     evidence,
+                    recipient_state: None,
                     blindable,
                     profile: &active_profile,
                     limits,
@@ -603,13 +724,13 @@ impl IpexConversation {
                 self.profile.schema_disclosure,
                 limits,
             )
-            .map_err(|_| IpexDecisionError::InvalidCredential)?;
+            .map_err(|_err| IpexDecisionError::InvalidCredential)?;
         bind_offer_credential(
             &credential,
             &self.issuer,
             &self.applicant,
             &self.schema,
-            self.profile.schema_disclosure,
+            &self.profile,
         )?;
         if credential.said() != offer.acdc().said() {
             return Err(IpexDecisionError::WrongCredential);
@@ -762,7 +883,7 @@ fn bind_offer_credential(
     issuer: &Identifier<'_>,
     applicant: &Identifier<'_>,
     schema: &Said<'_>,
-    disclosure: SchemaDisclosure,
+    profile: &StoredProfile,
 ) -> Result<(), IpexDecisionError> {
     if credential.issuer() != issuer {
         return Err(IpexDecisionError::WrongCredential);
@@ -770,9 +891,20 @@ fn bind_offer_credential(
     if !matches!(credential.schema(), AcdcField::Said(said) if said == schema) {
         return Err(IpexDecisionError::WrongSchema);
     }
-    match IssueePresence::extract(credential).map_err(|_| IpexDecisionError::WrongCredential)? {
-        IssueePresence::Targeted(subject_aid) if &subject_aid == applicant => Ok(()),
-        IssueePresence::Undisclosed if is_blinded_compact_offer(credential, disclosure) => Ok(()),
+    match IssueePresence::extract(credential).map_err(|_err| IpexDecisionError::WrongCredential)? {
+        IssueePresence::Targeted(subject_aid) if &subject_aid == applicant => {
+            if profile.issuee_policy == IssueePolicy::TransferableOnly
+                && !subject_aid.is_transferable()
+            {
+                return Err(CredentialVerificationError::NonTransferableIssuee.into());
+            }
+            Ok(())
+        }
+        IssueePresence::Undisclosed
+            if is_blinded_compact_offer(credential, profile.schema_disclosure) =>
+        {
+            Ok(())
+        }
         _ => Err(IpexDecisionError::WrongCredential),
     }
 }

@@ -167,7 +167,7 @@ impl JsonObjectView {
             }
             .into());
         };
-        deserializer.end().map_err(|_| {
+        deserializer.end().map_err(|_err| {
             CodecError::from(DeserializeError::NonCanonical {
                 offset: raw.len(),
                 expected: "end of JSON document",

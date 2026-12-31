@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.12.0...keri-codec-v0.13.0) - 2026-12-31
+
+### Added
+
+- `AcdcBuilder::aggregate_attributes` emitting top-level `A` aggregate attributes (`AcdcAttributes::Aggregate`) and rejecting conflicting `subject_nonce` (`a.u`) configurations with `BuilderError::AggregateForbidsSubjectNonce`.
+
+### Changed
+
+- [**breaking**] `SchemaDisclosure::Graduated` now admits top-level `A` aggregate attributes (`credential.aggregate_attributes().is_some()`) in both `SaidPinnedSchema` and `VerifiedSchema`, while `SchemaDisclosure::ExpandedOnly` continues to reject `A` with `SchemaError::UnsupportedDisclosure`.
+- [**breaking**] `BuilderError` gains `AggregateForbidsSubjectNonce`.
+
 ## [0.12.0](https://github.com/devrandom-labs/cesr/compare/keri-codec-v0.11.0...keri-codec-v0.12.0) - 2026-12-25
 
 ### Added

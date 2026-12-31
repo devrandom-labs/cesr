@@ -27,18 +27,18 @@ use keri::{
     AnchoredDelegation, Authority, BlindableGrantEvidence, BlindableRegistryState, ChainCredential,
     CredentialError, CredentialEvidence, CredentialProfile, CredentialState,
     CredentialVerificationError, CredentialVerificationLimits, CredentialVerifier, DelegationError,
-    DelegationEvidence, Di2iSupport, Disposition, EdgePolicy, EvidenceKind, IpexConversation,
-    IpexDecisionError, IpexEvidence, IpexLimits, KeyState, KeyStateSnapshot, PartialVerification,
-    RegistryRequirement, RegistryState, RulePolicy, Signed, SignedTel, TelAnchorCoordinate,
-    TelEvidence, VerifiedCredentialGraph, VerifiedDelegation, VerifiedGraphEdge, VerifiedGraphNode,
+    DelegationEvidence, Di2iSupport, Disposition, EdgeAuthority, EdgePolicy, EvidenceKind,
+    IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits, KeyState, KeyStateSnapshot,
+    OperatorSource, PartialVerification, RegistryRequirement, RegistryState, ResolvedEdgeOperator,
+    RulePolicy, Signed, SignedTel, TelAnchorCoordinate, TelEvidence, VerifiedCredentialGraph,
+    VerifiedDelegation, VerifiedGraphEdge, VerifiedGraphNode,
 };
 use keri_codec::{
     BlidCommitment, BlindableRegistryInceptionBuilder, BlindedStateUpdateBuilder,
     BoundStateUpdateBuilder, CesrFrameLimits, CredentialSchema, DelegatedInceptionBuilder,
-    Deserialize, EdgeOperator, Exn, ExnDraft, ExnMessage, ExnRevision, InceptionBuilder,
-    InteractionBuilder, IssueBuilder, JsonLimits, MessageLimits, RegistryInceptionBuilder,
-    SadCodes, SaidPinnedSchema, SchemaDisclosure, SchemaError, Serialize, SerializedEvent,
-    VerifiedSchema,
+    Deserialize, Exn, ExnDraft, ExnMessage, ExnRevision, InceptionBuilder, InteractionBuilder,
+    IssueBuilder, JsonLimits, MessageLimits, RegistryInceptionBuilder, SadCodes, SaidPinnedSchema,
+    SchemaDisclosure, SchemaError, Serialize, SerializedEvent, VerifiedSchema,
 };
 use keri_events::acdc::{Acdc, SadBlock};
 use keri_events::threshold::{Weight, WeightedThreshold};
@@ -1776,30 +1776,36 @@ fn verified_node<'g>(
         .ok_or_else(|| format!("graph misses {}", node.said).into())
 }
 
-/// `(label, target, expected schema, effective operator)` of one edge.
-type EdgeFacts = (String, String, Option<String>, Option<EdgeOperator>);
+/// `(label, target, expected schema, operator, source, authority)` of one edge.
+type EdgeFacts = (
+    String,
+    String,
+    Option<String>,
+    ResolvedEdgeOperator,
+    OperatorSource,
+    EdgeAuthority,
+);
 
 fn edge_facts(edge: &VerifiedGraphEdge) -> EdgeFacts {
     (
         edge.label().to_owned(),
         edge.target_said().to_qb64(),
         edge.expected_schema().map(|said| said.to_qb64()),
-        edge.effective_operator(),
+        edge.operator(),
+        edge.operator_source(),
+        edge.authority(),
     )
 }
 
-#[test]
-fn verified_graph_reports_each_diamond_node_once() -> Fallible<()> {
-    let (graph, root) = diamond(
-        false,
-        1,
-        |graph, mid| edge("mid", mid, Some(&graph.schemas[0].1), None),
-        false,
-    )?;
+fn expected_diamond_nodes(graph: &Graph) -> [(usize, IssueePresence, Vec<EdgeFacts>); 4] {
     let [mid, left, right, top] = [0, 1, 2, 3];
-    assert_eq!(root, top);
     let said = |node: usize| graph.nodes[node].said.clone();
-    let expected: [(usize, IssueePresence, Vec<EdgeFacts>); 4] = [
+    let stated_i2i = (
+        ResolvedEdgeOperator::I2I,
+        OperatorSource::Stated,
+        EdgeAuthority::Delegating,
+    );
+    [
         (
             mid,
             IssueePresence::Targeted(graph.aid(1).clone()),
@@ -1808,7 +1814,14 @@ fn verified_graph_reports_each_diamond_node_once() -> Fallible<()> {
         (
             left,
             IssueePresence::Targeted(graph.aid(0).clone()),
-            vec![("mid".to_owned(), said(mid), None, Some(EdgeOperator::I2I))],
+            vec![(
+                "mid".to_owned(),
+                said(mid),
+                None,
+                stated_i2i.0,
+                stated_i2i.1,
+                stated_i2i.2,
+            )],
         ),
         (
             right,
@@ -1817,18 +1830,46 @@ fn verified_graph_reports_each_diamond_node_once() -> Fallible<()> {
                 "mid".to_owned(),
                 said(mid),
                 Some(graph.schemas[0].1.clone()),
-                None,
+                ResolvedEdgeOperator::I2I,
+                OperatorSource::DefaultedTargeted,
+                EdgeAuthority::Delegating,
             )],
         ),
         (
             top,
             IssueePresence::Untargeted,
             vec![
-                ("a".to_owned(), said(left), None, Some(EdgeOperator::I2I)),
-                ("b".to_owned(), said(right), None, Some(EdgeOperator::I2I)),
+                (
+                    "a".to_owned(),
+                    said(left),
+                    None,
+                    stated_i2i.0,
+                    stated_i2i.1,
+                    stated_i2i.2,
+                ),
+                (
+                    "b".to_owned(),
+                    said(right),
+                    None,
+                    stated_i2i.0,
+                    stated_i2i.1,
+                    stated_i2i.2,
+                ),
             ],
         ),
-    ];
+    ]
+}
+
+#[test]
+fn verified_graph_reports_each_diamond_node_once() -> Fallible<()> {
+    let (graph, root) = diamond(
+        false,
+        1,
+        |g, mid| edge("mid", mid, Some(&g.schemas[0].1), None),
+        false,
+    )?;
+    assert_eq!(root, 3);
+    let expected = expected_diamond_nodes(&graph);
 
     let pinned = pinned_schemas(&graph)?;
     let profile = CredentialProfile::standard();
@@ -1916,11 +1957,28 @@ fn edge_budget_bounds_each_credential() -> Fallible<()> {
     let operators: Vec<_> = verified_node(&verified, &pair.nodes[pair_root])?
         .edges()
         .iter()
-        .map(|edge| (edge.label(), edge.effective_operator()))
+        .map(|edge| {
+            (
+                edge.label(),
+                edge.operator(),
+                edge.operator_source(),
+                edge.authority(),
+            )
+        })
         .collect();
     assert_eq!(operators.len(), 2);
-    assert!(operators.contains(&("p0", Some(EdgeOperator::Ni2I))));
-    assert!(operators.contains(&("p1", Some(EdgeOperator::I2I))));
+    assert!(operators.contains(&(
+        "p0",
+        keri::ResolvedEdgeOperator::Ni2I,
+        keri::OperatorSource::Stated,
+        keri::EdgeAuthority::EvidenceOnly,
+    )));
+    assert!(operators.contains(&(
+        "p1",
+        keri::ResolvedEdgeOperator::I2I,
+        keri::OperatorSource::Stated,
+        keri::EdgeAuthority::Delegating,
+    )));
     pair.verify(pair_root, &bounded, limits(8, 6))?;
 
     // One shared parent: only the edge count can exceed a limit here.

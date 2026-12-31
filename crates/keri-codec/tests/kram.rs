@@ -35,8 +35,12 @@ const WINDOWS: KramWindows = KramWindows {
     exchange_lag: Duration::from_mins(5),
 };
 
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture: constant WINDOWS is statically valid"
+)]
 fn policy() -> KramPolicy {
-    KramPolicy::try_from(WINDOWS).unwrap_or_else(|err| unreachable!("{err}"))
+    KramPolicy::try_from(WINDOWS).expect("valid fixed KRAM windows")
 }
 
 fn at(text: &str) -> Fallible<UtcTimestamp> {

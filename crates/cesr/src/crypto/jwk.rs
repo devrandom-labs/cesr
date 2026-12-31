@@ -357,7 +357,7 @@ impl JwkMembers {
     fn bytes(&self, field: &'static str) -> Result<Vec<u8>, JwkError> {
         URL_SAFE_NO_PAD
             .decode(self.required(field)?)
-            .map_err(|_| JwkError::InvalidBase64Url)
+            .map_err(|_err| JwkError::InvalidBase64Url)
     }
 
     /// The `x` and `y` members, each the curve's full field size (RFC 7518

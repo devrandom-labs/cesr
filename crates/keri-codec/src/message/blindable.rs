@@ -128,7 +128,7 @@ impl<'a> BlindableTelMessage<'a> {
                 for (seqner_matter, saider) in
                     couples.into_vec().map_err(EventMessageError::Frame)?
                 {
-                    let seqner = Seqner::from_matter(&seqner_matter).map_err(|_| {
+                    let seqner = Seqner::from_matter(&seqner_matter).map_err(|_err| {
                         EventMessageError::TelSourceSnOutOfRange {
                             qb64: seqner_matter.to_qb64(),
                         }

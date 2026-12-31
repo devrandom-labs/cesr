@@ -855,7 +855,7 @@ impl NestedSigCursor {
             }
         };
         let actual =
-            usize::try_from(count).map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+            usize::try_from(count).map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
         if actual > max_group_elements {
             return Err(ParseError::LimitExceeded {
                 kind: LimitKind::GroupElements,
@@ -1142,7 +1142,7 @@ impl GroupFrameCursor {
                         {
                             self.signature_total =
                                 self.signature_total
-                                    .checked_add(usize::try_from(count).map_err(|_| {
+                                    .checked_add(usize::try_from(count).map_err(|_err| {
                                         ParseError::Overflow(SpanKind::ElementCount)
                                     })?)
                                     .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
@@ -1225,7 +1225,7 @@ impl GroupFrameCursor {
                         .declared_sigs
                         .map(usize::try_from)
                         .transpose()
-                        .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+                        .map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
                     (outcome, declared)
                 }
                 None => (skip(tail, self.version), Some(signatures_per_element)),
@@ -1252,7 +1252,7 @@ impl GroupFrameCursor {
                     .ok_or(ParseError::Overflow(SpanKind::ElementCount))?;
             }
             let elements = usize::try_from(self.count)
-                .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+                .map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
             if elements > max_group_elements {
                 return Err(ParseError::LimitExceeded {
                     kind: LimitKind::GroupElements,
@@ -1904,7 +1904,7 @@ fn frame_quadlet_count(payload: &[u8]) -> Result<u32, ParseError> {
             unit: 4,
         });
     }
-    u32::try_from(payload.len() / 4).map_err(|_| ParseError::Overflow(SpanKind::QuadletCount))
+    u32::try_from(payload.len() / 4).map_err(|_err| ParseError::Overflow(SpanKind::QuadletCount))
 }
 
 impl<K: V1FrameKind> CesrEncode<V1> for Frame<K> {

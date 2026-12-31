@@ -84,8 +84,14 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(feature = "wire")]
+/// ACDC attribute-aggregate (`AGID`) and bulk-issuance aggregate verification.
+pub mod agid;
 mod authority;
 mod blindable_registry;
+#[cfg(feature = "wire")]
+/// Bounded meet semilattice of capability caveats and delegating-edge folding.
+pub mod caveat;
 /// Credential issuer, registry and TEL-status judgments.
 pub mod credential;
 #[cfg(feature = "wire")]
@@ -94,6 +100,9 @@ pub mod credential_wire;
 pub mod custody;
 /// Delegation validation over typed evidence.
 pub mod delegation;
+#[cfg(feature = "wire")]
+/// Pure sans-IO `did:webs` URI parser, DID Document projector, and equivalence verifier.
+pub mod did_webs;
 /// Discovery reply authentication and replay judgments.
 pub mod discovery;
 /// Duplicity detection and superseding recovery.
@@ -118,18 +127,31 @@ mod wire;
 #[cfg(feature = "wire")]
 pub use wire::{AuthenticatedLogsQuery, DiscoveryJudge};
 
+#[cfg(feature = "wire")]
+pub use agid::{
+    AgidElement, AgidError, AttributeAggregate, BulkCredentialSlot, BulkIssuanceAggregate,
+};
 pub use authority::{
     Authority, Commitment, Establishment, PartialVerification, Verified, Witnessing,
 };
 pub use blindable_registry::{
-    BlindableRegistryRejection, BlindableRegistryState, RegistryHeadState,
+    BlindableRegistryRejection, BlindableRegistryState, RegistryHeadState, StoredBlindableField,
+    StoredBlindableRegistry, StoredStateError,
+};
+#[cfg(feature = "wire")]
+pub use caveat::{
+    AttenuationViolation, AudienceScope, AudienceSet, CaveatCore, CaveatDenial, CaveatError,
+    CaveatRequest, CaveatSet, CaveatVerdict, CeilingSet, CeilingSpend, EvaluatedCaveatAuthority,
+    GrantRoot, MAX_CAVEAT_AUDIENCES, MAX_CAVEAT_CEILINGS, MAX_CAVEAT_PREFIXES, NumericCeiling,
+    OpBitmask, PrefixRelation, PrefixSet, ResourcePrefix, ResourceScope,
 };
 pub use credential::{CredentialError, CredentialVerifier};
 #[cfg(feature = "wire")]
 pub use credential_wire::{
     ChainCredential, CredentialEvidence, CredentialProfile, CredentialVerificationError,
-    CredentialVerificationLimits, Di2iSupport, EdgePolicy, IssueePresence, RegistryRequirement,
-    RulePolicy, VerifiedCredentialGraph, VerifiedGraphEdge, VerifiedGraphNode,
+    CredentialVerificationLimits, Di2iSupport, EdgeAuthority, EdgePolicy, IssueePolicy,
+    IssueePresence, OperatorSource, RegistryRequirement, ResolvedEdgeOperator, RulePolicy,
+    VerifiedCredentialGraph, VerifiedGraphEdge, VerifiedGraphNode,
 };
 pub use custody::{
     Custodian, CustodyError, CustodyPhase, InceptionKeySpec, KeyCommitment, KeyCoordinates,
@@ -137,8 +159,18 @@ pub use custody::{
     StretchedKey,
 };
 pub use delegation::{AnchoredDelegation, DelegationEvidence, VerifiedDelegation};
+#[cfg(feature = "wire")]
+pub use did_webs::{
+    DidLifecycleStatus, DidWebsError, DidWebsLimits, DidWebsPathPolicy, DidWebsProjector,
+    DidWebsResolver, DidWebsUri, VerifiedDidWebsDocument,
+};
 pub use discovery::{
     DiscoveryError, DiscoveryReply, DiscoverySigner, DiscoveryVerdict, ReplyVersion,
+};
+#[cfg(feature = "wire")]
+pub use discovery::{
+    EndpointAuthorizationError, EndpointAuthorizationEvidence, EndpointAuthorizationJudge,
+    EndpointAuthorizationPolicy, VerifiedEndpointAuthorization,
 };
 pub use duplicity::{DelegationContest, DelegationKind, EvidenceError, SameSnVerdict};
 pub use error::{
@@ -148,6 +180,7 @@ pub use error::{
 #[cfg(feature = "wire")]
 pub use ipex::{
     BlindableGrantEvidence, IpexConversation, IpexDecisionError, IpexEvidence, IpexLimits,
+    IpexRecipientEvidence,
 };
 pub use kram::{
     KramAcceptance, KramAuth, KramError, KramPolicy, KramPolicyError, KramRequest, KramTransaction,

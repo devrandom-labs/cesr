@@ -722,7 +722,7 @@ fn lift_block_or_said<'a>(
         }
         AcdcFieldSpan::Block(payload) => {
             let text = core::str::from_utf8(payload)
-                .map_err(|_| InternalError::EventLayout("nested ACDC block is not UTF-8"))?;
+                .map_err(|_err| InternalError::EventLayout("nested ACDC block is not UTF-8"))?;
             Ok(AcdcField::Block(SadBlock::verbatim(Cow::Borrowed(text))))
         }
     }
@@ -837,6 +837,10 @@ impl Deserialize for Exn<'static> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use crate::builder::icp::InceptionBuilder;

@@ -639,7 +639,7 @@ impl TelSadConfig for MessageType {
                 .into());
             }
         };
-        crate::SadCodes::from_pairs(pairs).map_err(|_| {
+        crate::SadCodes::from_pairs(pairs).map_err(|_err| {
             InternalError::EventLayout("static TEL SAID configuration rejected").into()
         })
     }

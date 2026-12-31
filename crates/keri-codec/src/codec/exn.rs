@@ -96,7 +96,7 @@ impl<'a> ParsedExn<'a> {
     /// [`InternalError::EventLayout`] if `SadCodes` rejects the single-slot
     /// configuration (a broken invariant, not wire input).
     pub(crate) fn sad_config(code: DigestCode) -> Result<crate::SadCodes, CodecError> {
-        crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_| {
+        crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_err| {
             InternalError::EventLayout("static exn SAID configuration rejected").into()
         })
     }
@@ -126,7 +126,7 @@ impl<'a> ParsedExn<'a> {
         // the generic machinery verifies without a size slot.
         let code = infer_digest_code(said)?;
         let config: crate::SadCodes = crate::SadCodes::from_pairs(&[("d", code)])
-            .map_err(|_| InternalError::EventLayout("embeds map SAID configuration rejected"))?;
+            .map_err(|_err| InternalError::EventLayout("embeds map SAID configuration rejected"))?;
         config.verify(map.as_bytes()).map(|_| ())?;
         for (_, payload) in entries {
             // Each embedded message is a SAD in its own right: verify its
@@ -223,7 +223,7 @@ impl<'a> ParsedExn<'a> {
                 .get(span)
                 .ok_or(InternalError::EventLayout("object span out of bounds"))?,
         )
-        .map_err(|_| InternalError::EventLayout("object span is not UTF-8").into())
+        .map_err(|_err| InternalError::EventLayout("object span is not UTF-8").into())
     }
 
     /// The `a` (attributes) value: a quoted string span (the ESSR SAID

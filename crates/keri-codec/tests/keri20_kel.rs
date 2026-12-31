@@ -474,7 +474,7 @@ fn keripy_keri20_delegated_frames_carry_their_source_couples_in_genus_2() -> Fal
         };
         assert!(inner.next().is_none(), "frame {index}");
         let [(sn, said)] =
-            <[_; 1]>::try_from(sourced.into_vec()?).map_err(|_| "expected one source couple")?;
+            <[_; 1]>::try_from(sourced.into_vec()?).map_err(|_err| "expected one source couple")?;
         let anchor = delegator_events
             .get(usize::try_from(anchor_sn)?)
             .ok_or("anchor sn names a delegator event")?;
@@ -648,7 +648,7 @@ fn keripy_keri20_nested_attachment_groups_count_quadlets() -> Fallible<()> {
 
     assert_eq!(endorsed.count(), 1);
     let [(prefix, sn, said, sigs)] =
-        <[_; 1]>::try_from(endorsed.into_vec()?).map_err(|_| "expected one endorsement")?;
+        <[_; 1]>::try_from(endorsed.into_vec()?).map_err(|_err| "expected one endorsement")?;
     assert_eq!(prefix.to_qb64(), keripy_str("/nested/endorser/prefix_qb64"));
     assert_eq!(sn.to_qb64(), "MAAB");
     assert_eq!(said.to_qb64(), keripy_str("/nested/endorser/said_qb64"));
