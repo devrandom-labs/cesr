@@ -1236,11 +1236,11 @@ fn route_exn_group(
 fn split_path(raw: &[u8]) -> Result<(String, &[u8]), EventMessageError> {
     let path = MatterBuilder::new()
         .from_qualified_base64(raw)
-        .map_err(|_| EventMessageError::InvalidPathedMaterial {
+        .map_err(|_err| EventMessageError::InvalidPathedMaterial {
             reason: "invalid path primitive",
         })?
         .narrow::<LabelerCode>()
-        .map_err(|_| EventMessageError::InvalidPathedMaterial {
+        .map_err(|_err| EventMessageError::InvalidPathedMaterial {
             reason: "path must be a CESR label",
         })?;
     if !matches!(

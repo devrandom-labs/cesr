@@ -98,7 +98,7 @@ impl Algorithm for Ed25519 {
         Ed25519VerifyingKey::from_bytes(key)
             .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?
             .verify_strict(data, &Ed25519Signature::from_bytes(signature))
-            .map_err(|_| SignatureError::Invalid)
+            .map_err(|_err| SignatureError::Invalid)
     }
 }
 
@@ -122,7 +122,7 @@ impl Algorithm for Secp256k1 {
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
         Self::parse_compressed_key(pubkey)?
             .verify(data, &Self::parse_low_s(sig)?)
-            .map_err(|_| SignatureError::Invalid)
+            .map_err(|_err| SignatureError::Invalid)
     }
 }
 
@@ -146,7 +146,7 @@ impl Algorithm for Secp256r1 {
     fn verify_bytes(pubkey: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
         Self::parse_compressed_key(pubkey)?
             .verify(data, &Self::parse_low_s(sig)?)
-            .map_err(|_| SignatureError::Invalid)
+            .map_err(|_err| SignatureError::Invalid)
     }
 }
 
@@ -162,7 +162,7 @@ pub(crate) trait ExactBytes {
 impl ExactBytes for [u8] {
     fn public_key_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError> {
         self.try_into()
-            .map_err(|_| SignatureError::InvalidPublicKeyLength {
+            .map_err(|_err| SignatureError::InvalidPublicKeyLength {
                 expected: N,
                 actual: self.len(),
             })
@@ -170,7 +170,7 @@ impl ExactBytes for [u8] {
 
     fn signature_array<const N: usize>(&self) -> Result<&[u8; N], SignatureError> {
         self.try_into()
-            .map_err(|_| SignatureError::InvalidSignatureLength {
+            .map_err(|_err| SignatureError::InvalidSignatureLength {
                 expected: N,
                 actual: self.len(),
             })

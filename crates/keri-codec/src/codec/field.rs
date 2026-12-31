@@ -95,9 +95,18 @@ impl<'a, C: CesrCode + TryFrom<MatterCode, Error = ValidationError>> FromWire<&'
     for Matter<'a, C>
 {
     fn from_wire(field: &'static str, s: &'a str) -> Result<Self, DeserializeError> {
-        MatterBuilder::new()
+        let matter = MatterBuilder::new()
             .from_qualified_base64(s.as_bytes())
-            .map_err(|e| map_qb64_error(field, e))?
+            .map_err(|e| map_qb64_error(field, e))?;
+        let frame_len =
+            MatterCode::frame_size(s.as_bytes()).map_err(|e| map_qb64_error(field, e))?;
+        if frame_len != s.len() {
+            return Err(DeserializeError::InvalidPrimitive {
+                field,
+                source: ValidationError::UnknownMatterCode(s.to_owned()),
+            });
+        }
+        matter
             .narrow::<C>()
             .map_err(|source| DeserializeError::InvalidPrimitive { field, source })
     }
@@ -149,7 +158,7 @@ impl<'a> FromWire<&'a str> for BasicPrefix<'a> {
 // Sequence number: lowercase hex u128 (was `parse_sn`).
 impl<'a> FromWire<&'a str> for Number {
     fn from_wire(field: &'static str, s: &'a str) -> Result<Self, DeserializeError> {
-        let n = u128::from_str_radix(s, 16).map_err(|_| DeserializeError::InvalidPrimitive {
+        let n = u128::from_str_radix(s, 16).map_err(|_err| DeserializeError::InvalidPrimitive {
             field,
             source: ValidationError::UnknownMatterCode(format!("invalid hex {field}: {s}")),
         })?;
@@ -163,7 +172,7 @@ impl<'a> FromWire<&'a str> for Number {
 impl<'a> FromWire<&'a str> for ConfigTrait {
     fn from_wire(field: &'static str, s: &'a str) -> Result<Self, DeserializeError> {
         let _ = field;
-        Self::from_code(s).map_err(|_| DeserializeError::UnknownMessageType(s.to_owned()))
+        Self::from_code(s).map_err(|_err| DeserializeError::UnknownMessageType(s.to_owned()))
     }
 }
 

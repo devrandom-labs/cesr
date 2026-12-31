@@ -564,7 +564,7 @@ fn apply_payload<'a>(
         .get(filter_span)
         .ok_or_else(|| sc.err("canonical attribute map"))?;
     let filter_payload =
-        core::str::from_utf8(filter_bytes).map_err(|_| sc.err("canonical attribute map"))?;
+        core::str::from_utf8(filter_bytes).map_err(|_err| sc.err("canonical attribute map"))?;
     let filter = SadBlock::verbatim(Cow::Borrowed(filter_payload));
     sc.expect(",\"i\":")?;
     let recipient = Field::new("i", sc.string()?.value).decode::<Identifier>()?;
@@ -853,7 +853,7 @@ fn render_payload(write: impl FnOnce(&mut Vec<u8>)) -> Result<String, CodecError
     write(&mut buf);
     core::str::from_utf8(&buf)
         .map(str::to_owned)
-        .map_err(|_| crate::InternalError::EventLayout("canonical payload is not UTF-8").into())
+        .map_err(|_err| crate::InternalError::EventLayout("canonical payload is not UTF-8").into())
 }
 
 /// The `{m}` payload shared by offer, agree, admit, and spurn.
@@ -938,7 +938,7 @@ fn embeds_map(
     buf.push(b'}');
 
     // The generic path: per-label configuration over the bare map.
-    let config = crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_| {
+    let config = crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_err| {
         crate::InternalError::EventLayout("static embeds map SAID configuration rejected")
     })?;
     let mut map = buf;

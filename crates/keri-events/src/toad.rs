@@ -57,7 +57,7 @@ impl Toad {
         let threshold = witness_count.min(m_floor).min(m_ceil);
         u32::try_from(threshold)
             .map(Self)
-            .map_err(|_| ToadError::Overflow {
+            .map_err(|_err| ToadError::Overflow {
                 witnesses: witness_count,
             })
     }

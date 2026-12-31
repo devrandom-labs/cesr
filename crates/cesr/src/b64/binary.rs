@@ -22,6 +22,10 @@ pub(crate) struct ZeroLead<'a> {
 #[cfg(feature = "core")]
 impl ZeroLead<'_> {
     /// Encode the aligned value directly into the caller's output slice.
+    #[allow(
+        clippy::unreachable,
+        reason = "caller sizes output slice from the primitive's CESR layout"
+    )]
     pub(crate) fn encode_into(&self, out: &mut [u8]) -> usize {
         let full_zero_groups = self.bytes / 3;
         let prefix = self.bytes % 3;
@@ -45,6 +49,46 @@ impl ZeroLead<'_> {
             unreachable!("CESR output must accommodate the encoded payload")
         };
         written + count
+    }
+
+    fn emit_ascii(bytes: &[u8], to_skip: &mut usize, out: &mut String) {
+        let drop_count = (*to_skip).min(bytes.len());
+        *to_skip -= drop_count;
+        for &byte in &bytes[drop_count..] {
+            out.push(char::from(byte));
+        }
+    }
+
+    /// Append the Base64 characters after `skip_chars` directly to `out` with
+    /// zero intermediate heap allocations.
+    pub(crate) fn push_str_after(&self, skip_chars: usize, out: &mut String) {
+        let zero_chars = (self.bytes / 3) * 4;
+        let mut to_skip = skip_chars;
+        let drop_zeros = to_skip.min(zero_chars);
+        to_skip -= drop_zeros;
+        for _ in 0..(zero_chars - drop_zeros) {
+            out.push('A');
+        }
+
+        let prefix = self.bytes % 3;
+        let mut remaining = self.raw;
+        if prefix != 0 {
+            let take = (3 - prefix).min(remaining.len());
+            let mut first = [0u8; 3];
+            first[prefix..prefix + take].copy_from_slice(&remaining[..take]);
+            let mut quad = [0u8; 4];
+            let count = URL_SAFE_NO_PAD
+                .encode_slice(&first[..prefix + take], &mut quad)
+                .unwrap_or(0);
+            Self::emit_ascii(&quad[..count], &mut to_skip, out);
+            remaining = &remaining[take..];
+        }
+
+        let mut buf = [0u8; 256];
+        for chunk in remaining.chunks(192) {
+            let count = URL_SAFE_NO_PAD.encode_slice(chunk, &mut buf).unwrap_or(0);
+            Self::emit_ascii(&buf[..count], &mut to_skip, out);
+        }
     }
 }
 

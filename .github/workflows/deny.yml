@@ -19,21 +19,25 @@ permissions:
 
 jobs:
   cargo-deny:
-    # Root workspace plus both fuzz workspaces: each carries its own Cargo.lock
+    # Root workspace plus all three fuzz crates: each carries its own Cargo.lock
     # that a root-only scan cannot see.
     name: cargo-deny (${{ matrix.manifest }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        manifest: [Cargo.toml, fuzz/Cargo.toml, fuzz-afl/Cargo.toml]
+        manifest:
+          - Cargo.toml
+          - fuzz/Cargo.toml
+          - fuzz-common/Cargo.toml
+          - fuzz-afl/Cargo.toml
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check advisories and licenses
-        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Check advisories, bans, licenses, and sources
+        uses: EmbarkStudios/cargo-deny-action@b66acf5e9fe20f8aba065be86778a8a4c846f902  # v2
         with:
           command: check
-          command-arguments: advisories licenses
+          command-arguments: advisories bans licenses sources
           manifest-path: ${{ matrix.manifest }}

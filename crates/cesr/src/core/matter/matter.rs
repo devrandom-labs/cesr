@@ -144,10 +144,39 @@ impl<C: CesrCode> Matter<'_, C> {
     /// fail because qb64 bytes are ASCII.
     #[must_use]
     pub fn to_qb64(&self) -> String {
-        let Ok(s) = String::from_utf8(self.to_qb64b()) else {
-            unreachable!("qb64 bytes are ASCII (base64 alphabet + CESR code chars)")
+        let sizage = self.code.get_sizage();
+        let hs = sizage.hs();
+        let ss = sizage.ss();
+        let xs = sizage.xs();
+        let ls = sizage.ls();
+        let cs = hs + ss;
+        let ps = cs % 4;
+        let raw = self.raw();
+        let fs = match sizage.fs() {
+            SizeType::Fixed(fixed) => usize::from(*fixed),
+            SizeType::Small | SizeType::Large => (raw.len() + ls).div_ceil(3) * 4 + cs,
         };
-        s
+        let mut out = String::with_capacity(fs);
+        out.push_str(self.code.as_str());
+        if ss > 0 {
+            for _ in 0..xs {
+                out.push('_');
+            }
+            out.push_str(self.soft());
+        }
+        ZeroLead {
+            raw,
+            bytes: ls + ps,
+        }
+        .push_str_after(ps, &mut out);
+        assert_eq!(
+            out.len(),
+            fs,
+            "qb64 length mismatch for code {}: expected {fs}, got {}",
+            self.code.as_str(),
+            out.len()
+        );
+        out
     }
 
     /// Encodes this primitive into its qualified binary (qb2) CESR wire

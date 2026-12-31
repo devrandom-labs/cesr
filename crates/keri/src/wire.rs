@@ -125,7 +125,7 @@ impl DiscoveryJudge {
         let claim = msg
             .routed()
             .discovery_claim()
-            .map_err(|_| DiscoveryError::MalformedRoute)?
+            .map_err(|_err| DiscoveryError::MalformedRoute)?
             .ok_or(DiscoveryError::UnsupportedRoute)?;
         if matches!(claim, DiscoveryClaim::OobiHint { .. }) {
             return Ok(DiscoveryVerdict::UntrustedHint);
@@ -189,7 +189,7 @@ impl DiscoveryJudge {
         let query = msg
             .routed()
             .logs_query()
-            .map_err(|_| DiscoveryError::MalformedRoute)?
+            .map_err(|_err| DiscoveryError::MalformedRoute)?
             .ok_or(DiscoveryError::UnsupportedRoute)?;
         let (requester, signer) = match (msg.nontransferable_signers(), msg.transferable_signers())
         {

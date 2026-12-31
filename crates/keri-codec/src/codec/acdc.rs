@@ -95,7 +95,7 @@ impl<'a> ParsedAcdc<'a> {
     /// [`InternalError::EventLayout`] if `SadCodes` rejects the single-slot
     /// configuration (a broken invariant, not wire input).
     pub(crate) fn sad_config(code: DigestCode) -> Result<crate::SadCodes, CodecError> {
-        crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_| {
+        crate::SadCodes::from_pairs(&[("d", code)]).map_err(|_err| {
             InternalError::EventLayout("static ACDC SAID configuration rejected").into()
         })
     }

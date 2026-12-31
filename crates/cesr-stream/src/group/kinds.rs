@@ -110,7 +110,7 @@ fn nested_controller_sigs(
 /// checked).
 fn encode_sigers(sigers: &[Siger<'_>]) -> Result<(Bytes, u32), ParseError> {
     let count =
-        u32::try_from(sigers.len()).map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+        u32::try_from(sigers.len()).map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
     let raw: Vec<u8> = sigers
         .iter()
         .flat_map(|siger| siger.to_qb64().into_bytes())
@@ -124,8 +124,8 @@ fn encode_elements<T>(
     elements: &[T],
     mut append: impl FnMut(&T, &mut Vec<u8>) -> Result<(), ParseError>,
 ) -> Result<(Bytes, u32), ParseError> {
-    let count =
-        u32::try_from(elements.len()).map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+    let count = u32::try_from(elements.len())
+        .map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
     let mut raw = Vec::new();
     for element in elements {
         append(element, &mut raw)?;
@@ -758,7 +758,7 @@ impl NonTransReceiptCouples {
     /// Returns [`ParseError::Overflow`] if the couple count exceeds `u32`.
     pub fn from_couples(couples: &[(Prefixer<'_>, Cigar<'_>)]) -> Result<Self, ParseError> {
         let count = u32::try_from(couples.len())
-            .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+            .map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
         let raw: Vec<u8> = couples
             .iter()
             .flat_map(|(prefixer, cigar)| {
@@ -796,7 +796,7 @@ impl TransIdxSigGroups {
         )],
     ) -> Result<Self, ParseError> {
         let count = u32::try_from(groups.len())
-            .map_err(|_| ParseError::Overflow(SpanKind::ElementCount))?;
+            .map_err(|_err| ParseError::Overflow(SpanKind::ElementCount))?;
         let mut version = SequenceVersion {
             group: TransIdxSigGroup::NAME,
             agreed: Some(CesrVersion::V1),

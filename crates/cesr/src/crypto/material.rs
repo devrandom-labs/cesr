@@ -181,10 +181,10 @@ impl VerifyingKeyMaterial {
                 CompactVerifyingKey::SlhDsaShake256s(inline(raw).ok_or_else(error)?),
             ),
             SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa65) => {
-                Self::MlDsa65(FixedBytes::copy_from_slice(raw).map_err(|_| error())?)
+                Self::MlDsa65(FixedBytes::copy_from_slice(raw).map_err(|_err| error())?)
             }
             SignatureAlgorithm::MlDsa(MlDsaParameterSet::MlDsa87) => {
-                Self::MlDsa87(FixedBytes::copy_from_slice(raw).map_err(|_| error())?)
+                Self::MlDsa87(FixedBytes::copy_from_slice(raw).map_err(|_err| error())?)
             }
         })
     }

@@ -295,7 +295,7 @@ impl CounterCodeV2 {
             .ok_or_else(|| CounterCodeError::StreamTooShort {
                 need: hs - stream.len(),
             })?;
-        let hard = core::str::from_utf8(bytes).map_err(|_| {
+        let hard = core::str::from_utf8(bytes).map_err(|_err| {
             CounterCodeError::UnknownCode(String::from_utf8_lossy(bytes).into_owned())
         })?;
         Self::from_hard(hard)

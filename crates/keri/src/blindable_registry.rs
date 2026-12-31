@@ -27,6 +27,9 @@ use keri_codec::error::BlidError;
 #[cfg(feature = "wire")]
 use keri_events::BlidAttributeBlock;
 
+mod encoding;
+pub use encoding::{StoredBlindableField, StoredBlindableRegistry, StoredStateError};
+
 /// Why a blindable registry event or reveal was rejected.
 #[derive(Debug, Error)]
 pub enum BlindableRegistryRejection {
@@ -100,6 +103,39 @@ pub enum BlindableRegistryRejection {
 }
 
 impl BlindableRegistryRejection {
+    /// Whether a contested (`DuplicateInception` or `Stale`) rejection is an
+    /// exact idempotent replay of `state`'s accepted head event.
+    #[must_use]
+    pub fn is_replay_of_head(
+        &self,
+        state: &BlindableRegistryState,
+        event: &BlindableTelEvent<'_>,
+    ) -> bool {
+        let same_slot = match self {
+            Self::DuplicateInception => state.sn().value() == 0,
+            Self::Stale { head, found } => {
+                head.value() == state.sn().value() && found.value() == state.sn().value()
+            }
+            _ => false,
+        };
+        let registry_matches = event.registry() == state.id();
+        let sn_matches = event.sn().value() == state.sn().value();
+        let said_matches = event.said() == state.latest();
+        if !(same_slot && registry_matches && sn_matches && said_matches) {
+            return false;
+        }
+        match (event, state.head()) {
+            (BlindableTelEvent::Inception(_), RegistryHeadState::Incepted) => true,
+            (BlindableTelEvent::BlindedUpdate(bup), RegistryHeadState::Blinded { blid }) => {
+                bup.blid() == blid
+            }
+            (BlindableTelEvent::Update(upd), RegistryHeadState::Disclosed(disclosed)) => {
+                upd.disclosure() == disclosed
+            }
+            _ => false,
+        }
+    }
+
     /// Classify the rejection, as the key-event and V1 registry folds do.
     /// More evidence cures two verdicts: a missing anchor, and a gap, which
     /// waits for the updates before it. An event at a sequence number that

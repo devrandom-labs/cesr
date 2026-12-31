@@ -1,5 +1,6 @@
 [advisories]
 version = 2
+unmaintained = "workspace"
 yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug; cesr never enables the AVX-512 backend (stable 1.95 / serial / fiat / AVX2 are unaffected). Remove once ed25519-dalek updates curve25519-dalek." },

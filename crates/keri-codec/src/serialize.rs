@@ -438,7 +438,7 @@ impl SerializedExn {
             }));
         }
         let quadlets = u32::try_from(attachment.len() / 4)
-            .map_err(|_| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
+            .map_err(|_err| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
         let counter = CounterCodeV1::AttachmentGroup.encode_count_auto(quadlets)?;
         let mut msg = self.raw.clone();
         msg.extend_from_slice(&counter);
@@ -622,7 +622,7 @@ impl VersionSlot {
     /// fit the frame's size field.
     pub(crate) fn backpatch(&self, buf: &mut [u8], size: usize) -> Result<(), CodecError> {
         let rendered = u32::try_from(size)
-            .map_err(|_| VersionError::FieldOverflow {
+            .map_err(|_err| VersionError::FieldOverflow {
                 field: "size",
                 max: VERSION_SIZE_MAX,
             })
@@ -914,7 +914,7 @@ impl SerializedEvent {
             }));
         }
         let quadlets = u32::try_from(attachment.len() / 4)
-            .map_err(|_| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
+            .map_err(|_err| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
         let counter = CounterCodeV1::AttachmentGroup.encode_count_auto(quadlets)?;
         let mut msg = self.raw.clone();
         msg.extend_from_slice(&counter);
@@ -971,7 +971,7 @@ impl SerializedEvent {
             }));
         }
         let quadlets = u32::try_from(attachment.len() / 4)
-            .map_err(|_| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
+            .map_err(|_err| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
         let counter = CounterCodeV1::AttachmentGroup.encode_count_auto(quadlets)?;
         let mut msg = self.raw.clone();
         msg.extend_from_slice(&counter);
@@ -1062,7 +1062,7 @@ impl SerializedReceipt {
             }));
         }
         let quadlets = u32::try_from(attachment.len() / 4)
-            .map_err(|_| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
+            .map_err(|_err| FrameError::Encode(ParseError::Overflow(SpanKind::QuadletCount)))?;
         let counter = CounterCodeV1::AttachmentGroup.encode_count_auto(quadlets)?;
         let mut msg = self.raw.clone();
         msg.extend_from_slice(&counter);

@@ -1,10 +1,12 @@
 name: Coverage
 
-# Runs AFTER a PR merges (push to main) — not on PRs, since coverage
-# instrumentation recompiles the whole crate and would slow the gate.
-# Produces the browsable llvm-cov HTML report as an artifact (and a GitHub
-# Pages deploy) so coverage of `main` is visible after every merge.
+# Builds the browsable llvm-cov HTML report (`nix build .#coverage -L`) as an
+# artifact on PRs and pushes to `main`, and deploys `/coverage/` to GitHub
+# Pages only on pushes to `main`.
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -15,14 +17,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  coverage:
+  build-coverage:
     name: llvm-cov HTML report
     runs-on: ubuntu-latest
     permissions:
       actions: write  # purge obsolete coverage caches after saving the new one
-      # `contents: write` so the report can be published to the `gh-pages`
-      # branch (deployed to GitHub Pages).
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,15 +44,14 @@ jobs:
             nix-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'flake.nix', 'flake.lock', 'rust-toolchain.toml') }}-
             nix-cov-${{ runner.os }}-${{ runner.arch }}-
           gc-max-store-size-linux: 1G
-          purge: true
+          purge: ${{ github.event_name != 'pull_request' }}
           purge-prefixes: nix-cov-${{ runner.os }}-
           purge-created: 0
           purge-primary-key: never
 
       # `.#coverage` is the llvm-cov engine (crane's `cargoLlvmCov`, wired in
-      # flake.nix `packages`), instrumented with `--all-features` so every
-      # feature-gated module (`b64`, `core`, `crypto`, `stream`, `keri`,
-      # `serder`) is built and its tests run. `-L` streams full logs.
+      # flake.nix `packages`), instrumented with `--all-features` via nextest so
+      # every feature-gated module is built and its tests run cleanly.
       - name: Build coverage report
         run: nix build .#coverage -L
 
@@ -74,6 +73,28 @@ jobs:
           path: coverage-html
           if-no-files-found: error
 
+      - name: Job summary
+        run: |
+          {
+            echo "## Coverage @ ${GITHUB_SHA:0:7}"
+            echo ""
+            echo "Uploaded **coverage-html** artifact on this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-pages:
+    name: Deploy coverage to GitHub Pages
+    needs: build-coverage
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download HTML coverage report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage-html
+
       # Publish to the `gh-pages` branch under /coverage/ for a stable browsable
       # URL. `keep_files: true` + `destination_dir: coverage` so it owns ONLY
       # the /coverage/ subtree.
@@ -91,8 +112,7 @@ jobs:
       - name: Job summary
         run: |
           {
-            echo "## Coverage for \`main\` @ ${GITHUB_SHA:0:7}"
+            echo "## Deployed Coverage for \`main\` @ ${GITHUB_SHA:0:7}"
             echo ""
             echo "Browsable report: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/coverage/"
-            echo "(also the **coverage-html** artifact on this run)."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -475,7 +475,7 @@ impl MatterCode {
         }
         let code_str = str::from_utf8(&stream[..hs]).map_err(ParsingError::InvalidUtf8)?;
         let code = Self::from_str(code_str)
-            .map_err(|_| ParsingError::UnknownMatterCode(code_str.to_owned()))?;
+            .map_err(|_err| ParsingError::UnknownMatterCode(code_str.to_owned()))?;
         Ok(code)
     }
 
@@ -505,7 +505,7 @@ impl MatterCode {
         }
         let code_str = encode_binary(stream, hard_size_nz).map_err(ParsingError::Conversion)?;
         let code = Self::from_str(&code_str)
-            .map_err(|_| ParsingError::UnknownMatterCode(code_str.clone()))?;
+            .map_err(|_err| ParsingError::UnknownMatterCode(code_str.clone()))?;
         Ok(code)
     }
 
@@ -968,7 +968,7 @@ fn promote_same_size(
         })?;
     let code_str: &str = matter_code.as_ref();
     let code = format!("{s}{}", &code_str[1..hs]);
-    MatterCode::try_from(code.as_str()).map_err(|_| ValidationError::InvalidPromotionResult {
+    MatterCode::try_from(code.as_str()).map_err(|_err| ValidationError::InvalidPromotionResult {
         from: code_str.to_owned(),
         to: code,
     })
@@ -988,7 +988,7 @@ fn promote_small_to_large(
         })?;
     let code_str: &str = matter_code.as_ref();
     let code = format!("{s}{}{}", &"AAAA"[0..hs - 2], &code_str[1..2]);
-    MatterCode::try_from(code.as_str()).map_err(|_| ValidationError::InvalidPromotionResult {
+    MatterCode::try_from(code.as_str()).map_err(|_err| ValidationError::InvalidPromotionResult {
         from: code_str.to_owned(),
         to: code,
     })

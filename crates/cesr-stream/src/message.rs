@@ -258,7 +258,7 @@ impl JsonVersionHead {
             });
         }
         let size =
-            usize::try_from(head.size).map_err(|_| ParseError::Overflow(SpanKind::EventSize))?;
+            usize::try_from(head.size).map_err(|_err| ParseError::Overflow(SpanKind::EventSize))?;
         let minimum = vs_offset
             .checked_add(head.len)
             .ok_or(ParseError::Overflow(SpanKind::EventSize))?;

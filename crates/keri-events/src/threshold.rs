@@ -191,7 +191,7 @@ impl WeightedThreshold {
         let mut clause_ends: Vec<u32> = Vec::with_capacity(clauses.len());
         for clause in clauses {
             weights.extend_from_slice(&clause);
-            let end = u32::try_from(weights.len()).map_err(|_| {
+            let end = u32::try_from(weights.len()).map_err(|_err| {
                 SigningThresholdError::TooManyWeights {
                     count: weights.len(),
                 }
@@ -247,7 +247,7 @@ impl SigningThreshold {
     pub fn check_well_formed(&self, key_count: usize) -> Result<(), SigningThresholdError> {
         match self {
             Self::Simple(threshold) => {
-                let required = usize::try_from(*threshold).map_err(|_| {
+                let required = usize::try_from(*threshold).map_err(|_err| {
                     SigningThresholdError::ExceedsKeyCount {
                         required: usize::MAX,
                         key_count,

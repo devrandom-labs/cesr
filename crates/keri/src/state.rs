@@ -958,8 +958,8 @@ fn check_next_threshold(threshold: &SigningThreshold, key_count: usize) -> Resul
 /// The TOAD domain law: zero iff the witness set is empty, otherwise positive
 /// and no greater than the resolved count. Shared by inception and rotation.
 fn check_witness_threshold(witness_count: usize, toad: u32) -> Result<(), Rejection> {
-    let _ = u128::try_from(witness_count).map_err(|_| StructuralError::WitnessCountOverflow)?;
-    Toad::exact(toad, witness_count).map_err(|_| {
+    let _ = u128::try_from(witness_count).map_err(|_err| StructuralError::WitnessCountOverflow)?;
+    Toad::exact(toad, witness_count).map_err(|_err| {
         if toad == 0 && witness_count != 0 {
             Rejection::WitnessThresholdZeroWithWitnesses {
                 count: witness_count,

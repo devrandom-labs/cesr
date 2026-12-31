@@ -390,6 +390,7 @@ impl<'a> TextStream<'a> {
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::unreachable,
     clippy::as_conversions,
     reason = "test code: panics and type conversions acceptable"
 )]

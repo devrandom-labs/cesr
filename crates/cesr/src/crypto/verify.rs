@@ -85,7 +85,7 @@ pub fn verify_indexed<'a>(
             index,
             key_count: keys.len(),
         };
-        let position = usize::try_from(index).map_err(|_| out_of_range())?;
+        let position = usize::try_from(index).map_err(|_err| out_of_range())?;
         let key = keys.get(position).ok_or_else(out_of_range)?;
         verify(key, data, sig)?;
         Ok(index)

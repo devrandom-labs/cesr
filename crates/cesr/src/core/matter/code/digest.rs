@@ -94,6 +94,10 @@ impl From<DigestCode> for MatterCode {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use crate::core::matter::code::MatterCode;

@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose as b64};
 
 use super::code::IndexedSigCode;
 use crate::b64::alphabet::B64_ALPHABET;
+use crate::b64::binary::ZeroLead;
 
 /// An indexed CESR primitive container.
 ///
@@ -83,16 +84,47 @@ impl<'a> Indexer<'a> {
     /// size. This indicates a bug in the sizage table or encoding logic.
     #[must_use]
     pub fn to_qb64(&self) -> String {
-        let mut out = Vec::new();
-        self.append_qb64(&mut out);
-        let Ok(text) = String::from_utf8(out) else {
-            unreachable!("CESR code and Base64 output are ASCII")
-        };
-        text
+        let layout = self.code.layout();
+        let xizage = self.code.get_xizage();
+        let mut out = String::with_capacity(layout.qb64_chars());
+        out.push_str(self.code.as_str());
+        Self::push_index_chars(self.index, xizage.ss() - xizage.os(), &mut out);
+        Self::push_index_chars(self.ondex.unwrap_or(0), xizage.os(), &mut out);
+        assert_eq!(
+            self.raw.len(),
+            layout.raw_bytes(),
+            "Indexer raw length mismatch for code {:?}: expected {}, got {}",
+            self.code,
+            layout.raw_bytes(),
+            self.raw.len()
+        );
+        ZeroLead {
+            raw: &self.raw,
+            bytes: layout.pad_size() + layout.lead_bytes(),
+        }
+        .push_str_after(layout.pad_size(), &mut out);
+        assert_eq!(out.len(), layout.qb64_chars());
+        out
+    }
+
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "masked sextet is at most 63 and indexes the 64-byte alphabet"
+    )]
+    fn push_index_chars(value: u32, width: usize, out: &mut String) {
+        for position in 0..width {
+            let shift = (width - position - 1) * 6;
+            out.push(char::from(B64_ALPHABET[((value >> shift) & 63) as usize]));
+        }
     }
 
     /// Append this indexed primitive's canonical qb64 bytes to an existing
     /// buffer without allocating intermediate index strings or padded raw data.
+    #[allow(
+        clippy::unreachable,
+        reason = "Indexer raw length is fixed by its code's layout at construction"
+    )]
     pub fn append_qb64(&self, out: &mut Vec<u8>) {
         let layout = self.code.layout();
         let xizage = self.code.get_xizage();
@@ -127,6 +159,10 @@ impl<'a> Indexer<'a> {
     /// This is the binary counterpart of [`to_qb64`](Self::to_qb64). It
     /// produces the compact binary encoding by base64-decoding the qb64 form.
     #[must_use]
+    #[allow(
+        clippy::unreachable,
+        reason = "append_qb64 writes whole quadlets of the URL-safe alphabet"
+    )]
     pub fn to_qb2(&self) -> Vec<u8> {
         let mut qb64 = Vec::with_capacity(self.full_size());
         self.append_qb64(&mut qb64);

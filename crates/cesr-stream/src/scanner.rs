@@ -1078,7 +1078,7 @@ impl GenusSwitch {
                     return Ok(None);
                 }
                 let soft = u32::try_from(bits & 0x3_ffff)
-                    .map_err(|_| overflow(SpanKind::CounterSoftSize))?;
+                    .map_err(|_err| overflow(SpanKind::CounterSoftSize))?;
                 let genus = UnwrapGeneric::genus_of_soft_value(soft)?;
                 Ok(Some(Self {
                     genus,

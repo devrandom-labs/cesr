@@ -247,6 +247,10 @@ impl<'a> ParsedSeal<'a> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
 

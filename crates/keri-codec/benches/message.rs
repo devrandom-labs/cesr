@@ -9,7 +9,8 @@
     missing_docs,
     clippy::disallowed_methods,
     clippy::significant_drop_tightening,
-    reason = "fire only inside codspeed-criterion-compat macro expansion; not our code"
+    clippy::unreachable,
+    reason = "fire inside codspeed-criterion-compat macro expansion and deterministic benchmark fixture setup"
 )]
 
 #[path = "../tests/common/mod.rs"]

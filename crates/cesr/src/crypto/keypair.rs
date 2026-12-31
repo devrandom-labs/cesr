@@ -124,7 +124,7 @@ impl KeyPair<Ed25519> {
             Zeroizing::new(
                 seed.raw()
                     .try_into()
-                    .map_err(|_| KeyError::InvalidSeedLength {
+                    .map_err(|_err| KeyError::InvalidSeedLength {
                         expected: 32,
                         actual: seed.raw().len(),
                     })?,
@@ -167,12 +167,10 @@ impl KeyPair<Ed25519> {
     pub fn sign(&self, data: &[u8]) -> Result<Cigar<'static>, SignatureError> {
         use ed25519_dalek::{Signer as _, SigningKey};
 
-        let bytes: Zeroizing<[u8; 32]> = Zeroizing::new(
-            self.secret
-                .as_slice()
-                .try_into()
-                .map_err(|_| SignatureError::SigningFailed("invalid secret key length".into()))?,
-        );
+        let bytes: Zeroizing<[u8; 32]> =
+            Zeroizing::new(self.secret.as_slice().try_into().map_err(|_err| {
+                SignatureError::SigningFailed("invalid secret key length".into())
+            })?);
 
         let signing_key = SigningKey::from_bytes(&bytes);
         let sig = signing_key.sign(data);
@@ -208,12 +206,10 @@ impl KeyPair<Ed25519> {
         };
         let code = small_code.for_index(index);
 
-        let bytes: Zeroizing<[u8; 32]> = Zeroizing::new(
-            self.secret
-                .as_slice()
-                .try_into()
-                .map_err(|_| SignatureError::SigningFailed("invalid secret key length".into()))?,
-        );
+        let bytes: Zeroizing<[u8; 32]> =
+            Zeroizing::new(self.secret.as_slice().try_into().map_err(|_err| {
+                SignatureError::SigningFailed("invalid secret key length".into())
+            })?);
 
         let signing_key = SigningKey::from_bytes(&bytes);
         let sig = signing_key.sign(data);

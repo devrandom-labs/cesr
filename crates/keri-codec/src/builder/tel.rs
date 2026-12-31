@@ -63,7 +63,7 @@ fn validate_backer_relations(
     prior: &[BasicPrefix<'_>],
 ) -> Result<(), BuilderError> {
     keri_events::member_set::MemberSet::check_members(prior, "prior backers")
-        .map_err(|_| BuilderError::DuplicatePrefixes("prior backers"))?;
+        .map_err(|_err| BuilderError::DuplicatePrefixes("prior backers"))?;
     keri_events::member_set::MemberSet::check_deltas(cuts, additions, "cuts", "additions")
         .map_err(|error| match error {
             MemberSetError::Duplicate { set } => BuilderError::DuplicatePrefixes(set),

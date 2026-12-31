@@ -33,11 +33,12 @@ pub enum SchemaDisclosure {
     /// Compacted SAID strings and `A` aggregates are rejected with
     /// [`SchemaError::UnsupportedDisclosure`].
     ExpandedOnly,
-    /// Graduated disclosure admitting compacted section SAID strings.
+    /// Graduated disclosure admitting compacted section SAID strings and
+    /// top-level `A` aggregate attributes (`AGID`).
     ///
-    /// Under [`VerifiedSchema`], compacted strings proceed to JSON Schema
-    /// validation so `oneOf` schemas decide whether a compact string is
-    /// permitted; `A` aggregates remain unsupported without an aggregate proof.
+    /// Under [`VerifiedSchema`], compacted strings and `A` aggregates proceed
+    /// to JSON Schema validation so the schema decides which graduated forms
+    /// are permitted.
     Graduated,
 }
 
@@ -173,11 +174,9 @@ fn check_credential_disclosure(
     credential: &Acdc<'_>,
     disclosure: SchemaDisclosure,
 ) -> Result<(), SchemaError> {
-    if credential.aggregate_attributes().is_some() {
-        return Err(SchemaError::UnsupportedDisclosure);
-    }
     if disclosure == SchemaDisclosure::ExpandedOnly
-        && (matches!(credential.attributes(), Some(AcdcField::Said(_)))
+        && (credential.aggregate_attributes().is_some()
+            || matches!(credential.attributes(), Some(AcdcField::Said(_)))
             || matches!(credential.edges(), Some(AcdcField::Said(_)))
             || matches!(credential.rules(), Some(AcdcField::Said(_))))
     {

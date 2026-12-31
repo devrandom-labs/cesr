@@ -130,7 +130,7 @@ impl Expected {
 type Judged = Result<Expected, EvidenceError>;
 
 fn sn_of(index: usize) -> u128 {
-    u128::try_from(index).unwrap_or_else(|err| unreachable!("{err}"))
+    u128::try_from(index).unwrap_or(u128::MAX)
 }
 
 /// The seal approving `event`.

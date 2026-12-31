@@ -44,8 +44,8 @@ use keri_codec::{
 use keri_events::acdc::{Acdc, AcdcField, SadBlock};
 use keri_events::threshold::{Weight, WeightedThreshold};
 use keri_events::{
-    BlindableIlk, BlindableTelEvent, ConfigTrait, Identifier, MessageType, Said, SigningThreshold,
-    ThresholdForm, Toad, TransactionState, VerifyingKey,
+    BlindableIlk, BlindableTelEvent, ConfigTrait, Digest, Identifier, MessageType, Said,
+    SigningThreshold, ThresholdForm, Toad, TransactionState, VerifyingKey,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -1340,38 +1340,67 @@ fn verified_schema_admits_compact_sections_only_when_graduated() -> Fallible<()>
     Ok(())
 }
 
-/// `A` needs an aggregate proof that no disclosure policy can stand in for.
-fn assert_aggregate_refused(schema: &dyn CredentialSchema) -> Fallible<()> {
-    let tail = format!(r#","A":"{}""#, digest_said(0x55)?.to_qb64());
+/// `A` aggregate attributes are rejected under `ExpandedOnly` and admitted
+/// under `Graduated` disclosure when the schema allows `A`.
+fn assert_aggregate_disclosure(schema: &dyn CredentialSchema) -> Fallible<()> {
+    let agid_said = digest_said(0x55)?;
+    let agid = Digest::from_matter(agid_said.as_matter().clone());
+    let tail = format!(r#","A":"{}""#, agid.to_qb64());
     let raw = acdc_with(&schema.said().to_qb64(), &tail)?;
     let credential = Acdc::deserialize(&raw, JSON)?;
-    assert!(credential.aggregate_attributes().is_some());
-    for disclosure in [SchemaDisclosure::ExpandedOnly, SchemaDisclosure::Graduated] {
-        let outcome = schema
-            .validate_credential_with_disclosure(&raw, disclosure, JSON)
-            .map(drop);
-        assert!(
-            matches!(outcome, Err(SchemaError::UnsupportedDisclosure)),
-            "{disclosure:?}: {outcome:?}"
-        );
-    }
+    assert_eq!(credential.aggregate_attributes(), Some(&agid));
+
+    let expanded = schema
+        .validate_credential_with_disclosure(&raw, SchemaDisclosure::ExpandedOnly, JSON)
+        .map(drop);
+    assert!(
+        matches!(expanded, Err(SchemaError::UnsupportedDisclosure)),
+        "ExpandedOnly: {expanded:?}"
+    );
+
+    let graduated =
+        schema.validate_credential_with_disclosure(&raw, SchemaDisclosure::Graduated, JSON)?;
+    assert_eq!(graduated.aggregate_attributes(), Some(&agid));
+    assert_eq!(graduated.serialize()?.as_bytes(), raw);
     Ok(())
 }
 
 #[test]
-fn pinned_schema_refuses_aggregate_attributes() -> Fallible<()> {
+fn pinned_schema_gates_aggregate_attributes_by_disclosure() -> Fallible<()> {
     let document = pinnable_schema()?;
-    assert_aggregate_refused(&SaidPinnedSchema::from_schema_bytes(
-        document.as_bytes(),
+    let pinned = SaidPinnedSchema::from_schema_bytes(document.as_bytes(), JSON)?;
+    assert_aggregate_disclosure(&pinned)?;
+
+    let issuer = aid(0x41)?;
+    let agid = Digest::from_matter(digest_said(0x56)?.as_matter().clone());
+    let built = AcdcBuilder::with_schema_said(issuer.clone(), pinned.said().clone())
+        .aggregate_attributes(agid.clone())
+        .build()?;
+    let validated = pinned.validate_credential_with_disclosure(
+        built.as_bytes(),
+        SchemaDisclosure::Graduated,
         JSON,
-    )?)
+    )?;
+    assert_eq!(validated.aggregate_attributes(), Some(&agid));
+
+    let rejected = AcdcBuilder::with_schema_said(issuer, pinned.said().clone())
+        .subject_nonce(salty_blinder(0x57)?)
+        .aggregate_attributes(agid)
+        .build();
+    assert!(matches!(
+        rejected,
+        Err(CodecError::Builder(
+            BuilderError::AggregateForbidsSubjectNonce
+        ))
+    ));
+    Ok(())
 }
 
 #[cfg(feature = "jsonschema")]
 #[test]
-fn verified_schema_refuses_aggregate_attributes() -> Fallible<()> {
+fn verified_schema_gates_aggregate_attributes_by_disclosure() -> Fallible<()> {
     let (verified, _) = schema(r#"["v","d","i","s"]"#, r#"{"A":{"type":"string"}}"#)?;
-    assert_aggregate_refused(&verified)
+    assert_aggregate_disclosure(&verified)
 }
 
 /// A sealed Draft 2020-12 schema whose `a` is described by `attributes`.

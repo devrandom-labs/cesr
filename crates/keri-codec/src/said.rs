@@ -429,7 +429,7 @@ impl SadCodes {
             // [`Scanner::string`] validated UTF-8 at scan time; a scanned
             // span cannot fail this conversion.
             let claimed = from_utf8(claimed_bytes)
-                .map_err(|_| InternalError::EventLayout("scanned span is not UTF-8"))?;
+                .map_err(|_err| InternalError::EventLayout("scanned span is not UTF-8"))?;
             let computed_qb64 = said_matter.to_qb64();
             if claimed != computed_qb64.as_str() {
                 return Err(SaidError::SaidMismatch {

@@ -146,7 +146,7 @@ fn map_qb64_error(field: &'static str, err: MatterBuildError) -> DeserializeErro
 }
 
 fn parse_sn(s: &str) -> Result<u128, DeserializeError> {
-    u128::from_str_radix(s, 16).map_err(|_| DeserializeError::InvalidPrimitive {
+    u128::from_str_radix(s, 16).map_err(|_err| DeserializeError::InvalidPrimitive {
         field: "s",
         source: ValidationError::UnknownMatterCode(format!("invalid hex sn: {s}")),
     })
@@ -155,7 +155,7 @@ fn parse_sn(s: &str) -> Result<u128, DeserializeError> {
 fn parse_weight(s: &str) -> Result<Weight, CodecError> {
     let decimal = |part: &str| {
         part.parse::<u64>()
-            .map_err(|_| DeserializeError::InvalidPrimitive {
+            .map_err(|_err| DeserializeError::InvalidPrimitive {
                 field: "kt",
                 source: ValidationError::UnknownMatterCode(format!("invalid weight: {s}")),
             })
@@ -187,7 +187,7 @@ pub(crate) fn deserialize_event(raw: &[u8]) -> Result<KeriEvent<'static>, CodecE
     let val: Value = serde_json::from_slice(raw)?;
     let message_type_str = get_str(&val, "t")?;
     let message_type = MessageType::from_code(message_type_str)
-        .map_err(|_| DeserializeError::UnknownMessageType(message_type_str.to_owned()))?;
+        .map_err(|_err| DeserializeError::UnknownMessageType(message_type_str.to_owned()))?;
 
     match message_type {
         MessageType::Icp => Ok(KeriEvent::Inception(deserialize_inception(raw)?)),
@@ -630,7 +630,7 @@ pub(crate) fn tholder_from_json(
     field: &'static str,
 ) -> Result<SigningThreshold, CodecError> {
     if let Some(s) = val.as_str() {
-        let n = u64::from_str_radix(s, 16).map_err(|_| DeserializeError::InvalidPrimitive {
+        let n = u64::from_str_radix(s, 16).map_err(|_err| DeserializeError::InvalidPrimitive {
             field: "kt",
             source: ValidationError::UnknownMatterCode(format!("invalid hex threshold: {s}")),
         })?;
@@ -695,7 +695,7 @@ pub(crate) fn tholder_from_json(
 )]
 pub(crate) fn parse_witness_threshold(val: &Value) -> Result<u32, DeserializeError> {
     if let Some(n) = val.as_u64() {
-        return u32::try_from(n).map_err(|_| DeserializeError::InvalidPrimitive {
+        return u32::try_from(n).map_err(|_err| DeserializeError::InvalidPrimitive {
             field: "bt",
             source: ValidationError::UnknownMatterCode(format!(
                 "witness threshold {n} exceeds u32::MAX"
@@ -703,11 +703,11 @@ pub(crate) fn parse_witness_threshold(val: &Value) -> Result<u32, DeserializeErr
         });
     }
     let s = val.as_str().ok_or(DeserializeError::MissingField("bt"))?;
-    let n = u128::from_str_radix(s, 16).map_err(|_| DeserializeError::InvalidPrimitive {
+    let n = u128::from_str_radix(s, 16).map_err(|_err| DeserializeError::InvalidPrimitive {
         field: "bt",
         source: ValidationError::UnknownMatterCode(format!("invalid hex bt: {s}")),
     })?;
-    u32::try_from(n).map_err(|_| DeserializeError::InvalidPrimitive {
+    u32::try_from(n).map_err(|_err| DeserializeError::InvalidPrimitive {
         field: "bt",
         source: ValidationError::UnknownMatterCode(format!(
             "witness threshold {n} exceeds u32::MAX"
@@ -870,7 +870,7 @@ pub(crate) fn parse_config_array(val: &Value) -> Result<Vec<ConfigTrait>, Deseri
         .map(|v| {
             let s = v.as_str().ok_or(DeserializeError::MissingField("c"))?;
             ConfigTrait::from_code(s)
-                .map_err(|_| DeserializeError::UnknownMessageType(s.to_owned()))
+                .map_err(|_err| DeserializeError::UnknownMessageType(s.to_owned()))
         })
         .collect()
 }
@@ -903,6 +903,10 @@ pub(crate) fn get_field<'a>(val: &'a Value, field: &'static str) -> Result<&'a V
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use crate::traits::Serialize;

@@ -696,7 +696,7 @@ impl VersionField {
             .or_else(|v1| {
                 VersionStringV2::parse(input)
                     .map(|(field, rest)| (Self::V2(field), rest))
-                    .map_err(|_| v1)
+                    .map_err(|_err| v1)
             })
     }
 

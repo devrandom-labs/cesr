@@ -212,7 +212,7 @@ impl<'a> KeyStateNotice<'a> {
         sc.string()?;
         sc.expect(",\"et\":")?;
         let event_type =
-            MessageType::from_code(sc.string()?.value).map_err(|_| sc.err("key event type"))?;
+            MessageType::from_code(sc.string()?.value).map_err(|_err| sc.err("key event type"))?;
         if !matches!(
             event_type,
             MessageType::Icp
@@ -243,7 +243,7 @@ impl<'a> KeyStateNotice<'a> {
         let witness_fields = sc.string_array()?;
         let witnesses = Field::each("b", &witness_fields).decode::<Vec<BasicPrefix>>()?;
         let witness_threshold = Toad::exact(witness_count, witnesses.len())
-            .map_err(|_| sc.err("valid key-state witness threshold"))?;
+            .map_err(|_err| sc.err("valid key-state witness threshold"))?;
         sc.expect(",\"c\":")?;
         let config_fields = sc.string_array()?;
         let config = Field::each("c", &config_fields).decode::<Vec<ConfigTrait>>()?;
@@ -335,10 +335,10 @@ impl<'a> RoutedBody<'a> {
         let payload = str::from_utf8(raw.get(span).ok_or(InternalError::EventLayout(
             "routed payload span out of bounds",
         ))?)
-        .map_err(|_| InternalError::EventLayout("routed payload is not UTF-8"))?;
+        .map_err(|_err| InternalError::EventLayout("routed payload is not UTF-8"))?;
         let code = infer_digest_code(said)?;
         let codes = SadCodes::from_pairs(&[("d", code)])
-            .map_err(|_| InternalError::EventLayout("routed SAID configuration rejected"))?;
+            .map_err(|_err| InternalError::EventLayout("routed SAID configuration rejected"))?;
         codes.verify(raw)?;
         Ok(Self {
             kind,
@@ -413,7 +413,7 @@ impl<'a> RoutedBody<'a> {
         raw.extend_from_slice(draft.payload.as_bytes());
         raw.push(b'}');
         let codes = SadCodes::from_pairs(&[("d", code)])
-            .map_err(|_| InternalError::EventLayout("routed SAID configuration rejected"))?;
+            .map_err(|_err| InternalError::EventLayout("routed SAID configuration rejected"))?;
         codes.saidify(&mut raw)?;
         RoutedBody::<'_>::parse(&raw, limits)?;
         Ok(raw)

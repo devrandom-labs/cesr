@@ -78,7 +78,7 @@ impl IndexerBuilder<IStart> {
             .ok_or_else(|| IndexerParseError::UnknownCode(format!("{first_char}")))?;
 
         let hard = core::str::from_utf8(take(stream, hard_size)?)
-            .map_err(|_| IndexerParseError::InvalidBase64)?;
+            .map_err(|_err| IndexerParseError::InvalidBase64)?;
         let code = IndexedSigCode::from_hard(hard).map_err(IndexerParseError::from)?;
 
         let layout = code.layout();
@@ -168,7 +168,7 @@ fn parse_indices(
         .ok_or(IndexerParseError::SizeOverflow)?;
     let (main, other) = split(soft, main_chars)?;
     let decode = |chars: &[u8]| -> Result<u32, IndexerParseError> {
-        let text = core::str::from_utf8(chars).map_err(|_| IndexerParseError::InvalidBase64)?;
+        let text = core::str::from_utf8(chars).map_err(|_err| IndexerParseError::InvalidBase64)?;
         decode_int(text).map_err(IndexerParseError::from)
     };
     let index = decode(main)?;
@@ -201,7 +201,7 @@ impl IndexedSigCode {
             });
         }
         let hard = core::str::from_utf8(&stream[..hard_size])
-            .map_err(|_| IndexerParseError::InvalidBase64)?;
+            .map_err(|_err| IndexerParseError::InvalidBase64)?;
         Ok(Self::from_hard(hard)
             .map_err(IndexerParseError::from)?
             .layout()

@@ -108,7 +108,7 @@ pub(super) struct SigningAuthority {
 /// `u64` (unreachable on targets where `usize` is 64 bits or narrower).
 pub(super) fn majority(n: usize) -> Result<u64, BuilderError> {
     let m = 1.max(n.div_ceil(2));
-    u64::try_from(m).map_err(|_| BuilderError::MajorityOverflow { keys: n })
+    u64::try_from(m).map_err(|_err| BuilderError::MajorityOverflow { keys: n })
 }
 
 /// Reject a simple threshold too large for integer wire form. keripy renders

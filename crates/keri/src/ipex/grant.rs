@@ -34,6 +34,7 @@ pub(super) struct GrantVerificationContext<'a, 'k> {
     pub(super) expected_schema: Option<&'a Said<'static>>,
     pub(super) prior_offer: PriorOffer<'a>,
     pub(super) evidence: &'a IpexEvidence<'a, 'k>,
+    pub(super) recipient_state: Option<&'a KeyState<'k>>,
     pub(super) blindable: Option<BlindableGrantEvidence<'a>>,
     pub(super) profile: &'a CredentialProfile<'a>,
     pub(super) limits: IpexLimits,
@@ -81,8 +82,11 @@ impl GrantVerificationContext<'_, '_> {
             self.evidence.credential_state,
             self.evidence.issuer_state,
         );
-        let credential_evidence = self.blindable.map_or(base_evidence, |blindable_ev| {
-            base_evidence
+        let with_recipient = self.recipient_state.map_or(base_evidence, |state| {
+            base_evidence.with_issuee_key_state(state)
+        });
+        let credential_evidence = self.blindable.map_or(with_recipient, |blindable_ev| {
+            with_recipient
                 .with_blindable_registry(blindable_ev.registry, blindable_ev.revealed_block)
         });
         let credential = CredentialVerifier::verify_with_profile(
@@ -168,7 +172,7 @@ impl GrantVerificationContext<'_, '_> {
             return Err(IpexDecisionError::InvalidPathedProof);
         }
         let acdc_path = Pather::from_parts(&["e", "acdc"])
-            .map_err(|_| IpexDecisionError::InvalidPathedProof)?
+            .map_err(|_err| IpexDecisionError::InvalidPathedProof)?
             .to_qb64();
         let [attachment] = msg.pathed() else {
             return if msg.pathed().is_empty() {
@@ -245,10 +249,10 @@ fn verify_graduated_reveal(
     });
     let reserialized = reconstructed
         .serialize()
-        .map_err(|_| IpexDecisionError::WrongCredential)?;
+        .map_err(|_err| IpexDecisionError::WrongCredential)?;
     let offered_serialized = offered
         .serialize()
-        .map_err(|_| IpexDecisionError::WrongCredential)?;
+        .map_err(|_err| IpexDecisionError::WrongCredential)?;
     if reserialized.said() != offered.said()
         || reserialized.as_bytes() != offered_serialized.as_bytes()
     {
@@ -283,7 +287,7 @@ fn reconcile_section<'a>(
         }
         (Some(AcdcField::Said(off_s)), Some(AcdcField::Block(gr_b))) => {
             let view = JsonObjectView::parse(gr_b.payload().as_bytes(), limits)
-                .map_err(|_| IpexDecisionError::WrongCredential)?;
+                .map_err(|_err| IpexDecisionError::WrongCredential)?;
             let block_d = view
                 .get_str("d")
                 .ok_or(IpexDecisionError::WrongCredential)?;
@@ -306,23 +310,23 @@ fn verify_revealed_attributes(
     limits: JsonLimits,
 ) -> Result<(), IpexDecisionError> {
     let view = JsonObjectView::parse(attr_block.payload().as_bytes(), limits)
-        .map_err(|_| IpexDecisionError::WrongCredential)?;
+        .map_err(|_err| IpexDecisionError::WrongCredential)?;
     let u_str = view
         .get_str("u")
         .ok_or(IpexDecisionError::WrongCredential)?;
     let matter = MatterBuilder::new()
         .from_qualified_base64(u_str.as_bytes())
-        .map_err(|_| IpexDecisionError::WrongCredential)?;
+        .map_err(|_err| IpexDecisionError::WrongCredential)?;
     if matter.to_qb64().len() != u_str.len() {
         return Err(IpexDecisionError::WrongCredential);
     }
     let sub_blinder = matter
         .narrow::<NoncerCode>()
-        .map_err(|_| IpexDecisionError::WrongCredential)?;
+        .map_err(|_err| IpexDecisionError::WrongCredential)?;
     if *sub_blinder.code() == NoncerCode::Empty {
         return Err(IpexDecisionError::WrongCredential);
     }
-    match IssueePresence::extract(granted).map_err(|_| IpexDecisionError::WrongCredential)? {
+    match IssueePresence::extract(granted).map_err(|_err| IpexDecisionError::WrongCredential)? {
         IssueePresence::Targeted(issuee) if &issuee == expected_recipient => Ok(()),
         _ => Err(IpexDecisionError::WrongCredential),
     }
@@ -332,7 +336,7 @@ fn check_grant_issuee(
     credential: &Acdc<'_>,
     recipient: &Identifier<'_>,
 ) -> Result<(), IpexDecisionError> {
-    match IssueePresence::extract(credential).map_err(|_| IpexDecisionError::WrongCredential)? {
+    match IssueePresence::extract(credential).map_err(|_err| IpexDecisionError::WrongCredential)? {
         IssueePresence::Targeted(issuee) if &issuee != recipient => {
             Err(IpexDecisionError::WrongCredential)
         }
@@ -349,10 +353,10 @@ fn verify_pathed_signature(
 ) -> Result<(), IpexDecisionError> {
     let signatures = attachment
         .controller_signatures()
-        .map_err(|_| IpexDecisionError::InvalidPathedProof)?;
+        .map_err(|_err| IpexDecisionError::InvalidPathedProof)?;
     Authority::new(state.keys(), state.threshold())
         .verify(signed_bytes, &signatures)
-        .map_err(|_| IpexDecisionError::InvalidPathedProof)?;
+        .map_err(|_err| IpexDecisionError::InvalidPathedProof)?;
     Ok(())
 }
 
@@ -370,10 +374,10 @@ fn verify_pathed_grant(
         return Err(IpexDecisionError::MissingPathedProof);
     }
     let acdc_path = Pather::from_parts(&["e", "acdc"])
-        .map_err(|_| IpexDecisionError::InvalidPathedProof)?
+        .map_err(|_err| IpexDecisionError::InvalidPathedProof)?
         .to_qb64();
     let iss_path = Pather::from_parts(&["e", "iss"])
-        .map_err(|_| IpexDecisionError::InvalidPathedProof)?
+        .map_err(|_err| IpexDecisionError::InvalidPathedProof)?
         .to_qb64();
 
     let mut acdc_attachment: Option<&PathedAttachment> = None;
@@ -433,7 +437,7 @@ fn bind_blindable_grant_anchor(
         return Err(IpexDecisionError::IssuanceMismatch);
     }
     let anchor = KeriEvent::deserialize(anchor_raw.payload().as_bytes(), limits)
-        .map_err(|_| IpexDecisionError::AnchorMismatch)?;
+        .map_err(|_err| IpexDecisionError::AnchorMismatch)?;
     let accepted = accepted_anchor.ok_or(IpexDecisionError::MissingAnchorState)?;
     let anchor_is_issuer = anchor.prefix() == credential.issuer();
     let anchor_is_accepted = anchor.prefix() == accepted.prefix();
@@ -492,7 +496,7 @@ fn bind_grant_anchor(
     }
     let anchor_raw = grant.anc().ok_or(IpexDecisionError::IncompleteGrant)?;
     let anchor = KeriEvent::deserialize(anchor_raw.payload().as_bytes(), limits)
-        .map_err(|_| IpexDecisionError::AnchorMismatch)?;
+        .map_err(|_err| IpexDecisionError::AnchorMismatch)?;
     let accepted = accepted_anchor.ok_or(IpexDecisionError::MissingAnchorState)?;
     let anchor_is_issuer = anchor.prefix() == credential.issuer();
     let anchor_is_accepted = anchor.prefix() == accepted.prefix();

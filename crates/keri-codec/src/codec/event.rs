@@ -577,8 +577,9 @@ impl<'a> ParsedEvent<'a> {
         limits: JsonLimits,
     ) -> Result<MessageType, CodecError> {
         let EventHead { message_type, .. } = Self::versioned_head(raw, limits)?;
-        MessageType::from_code(message_type.value)
-            .map_err(|_| DeserializeError::UnknownMessageType(message_type.value.to_owned()).into())
+        MessageType::from_code(message_type.value).map_err(|_err| {
+            DeserializeError::UnknownMessageType(message_type.value.to_owned()).into()
+        })
     }
 }
 
@@ -909,6 +910,10 @@ impl EventRef<'_> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "test code: variant destructuring assertions"
+)]
 mod tests {
     use super::*;
     use crate::traits::Serialize;

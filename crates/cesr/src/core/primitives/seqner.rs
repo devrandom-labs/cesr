@@ -68,7 +68,7 @@ impl Seqner {
                 matter
                     .raw()
                     .try_into()
-                    .map_err(|_| ValidationError::IncorrectRawSize {
+                    .map_err(|_err| ValidationError::IncorrectRawSize {
                         code: matter.code().to_string(),
                         expected: V1_RAW_SIZE,
                         found: matter.raw().len(),
