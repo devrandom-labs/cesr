@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.9.0...cesr-stream-v0.10.0) - 2026-12-31
+
+### Added
+
+- *(keri,keri-codec)* [**breaking**] Wave 0 typed edge authority, CaveatSet, IssueePolicy, stored blindable TEL, endpoint auth, AGID, and did:webs ([#321](https://github.com/devrandom-labs/cesr/pull/321))
+
 ## [0.9.0](https://github.com/devrandom-labs/cesr/compare/cesr-stream-v0.8.0...cesr-stream-v0.9.0) - 2026-12-25
 
 ### Added
